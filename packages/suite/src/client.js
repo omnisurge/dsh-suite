@@ -4,10 +4,12 @@ import {TYPERT_REMOTE as REMOTE} from '../lib/typert.remote-client.js';
 import {developmentReadiness} from './src/readiness.js';
 import {apply as applySearchClient, inject as SEARCH_CLIENT_INJECT} from './src/search/client.js';
 import {applyToolsPanel} from './src/tools/client.js';
+import {applySecretInputClient} from './src/secret-input/client.js';
 import {apply as applyTeamsCard, inject as TEAMS_CARD_INJECT} from './src/teams/client.js';
 import {applyCompactionBudgetCard, BUDGET_CARD_INJECT} from './src/compaction-budget/client.js';
 import {apply as applyOcrCard, inject as OCR_CARD_INJECT} from './src/ocr/client.js';
 import {apply as applyEffortSlider, inject as EFFORT_SLIDER_INJECT} from './src/effort-slider/client/index.tsx';
+import {registerSuiteApprovalComposer} from './src/shared/approval-composer.js';
 import * as SEARCH_FLOW from './src/search/client-flow.js';
 import {fillTemplate} from './src/shared/client-copy.js';
 import {unwrapRemoteResult} from './src/shared/client-remote.js';
@@ -71,6 +73,9 @@ export default {
     // replaces the composer seat. The slot's priority ladder is the seat competition, so disabling this
     // contribution restores the official selector without touching official rows.
     guard('effort slider seat',()=>rootCtx.inject(EFFORT_SLIDER_INJECT,inner=>{applyEffortSlider(inner);}));
+    // ADR-129 / ADR-132: root-owned unified 2B approval composer (`remember_environment` + SSH write tools).
+    // Lives on root Suite apply so `remember_environment` keeps its card even when `omnisurge-agent-teams` is disabled.
+    guard('suite approval composer',()=>rootCtx.effect(()=>registerSuiteApprovalComposer(rootCtx),'omnisurge: suite approval composer'));
     guard('suite ui token sheet',()=>rootCtx.effect(()=>{injectStyles();},'omnisurge: suite ui token sheet'));
     // The owned Remote is one shared capability, not part of one page: both the management surface and the
     // skills · MCP panel read remote.omnisurgeSuiteDev, so it is mounted once, here, at the top level of apply.
@@ -86,6 +91,8 @@ export default {
     // it removes exactly one entry and one page. It never depends on the Remote being mounted: an unreachable
     // Host leaves the page explaining itself, and the page is registered before the read is attempted.
     guard('skills-mcp panel',()=>rootCtx.inject(['slots','locale','remote'],ctx=>applyToolsPanel(ctx,{mountError:()=>remoteState.mountError})));
+    // ADR-136: isolated in-conversation secret input right-sidebar panel, dock recovery, and row indicator.
+    guard('secret-input panel',()=>rootCtx.inject(['slots','locale','remote','sidebarRight','sidebarRightTabs'],ctx=>applySecretInputClient(ctx,{mountError:()=>remoteState.mountError})));
     // The management surface is registered synchronously at the top level of apply. The Remote handle only
     // adds capability; gating this registration on it is what once made the developer switch disappear.
     guard('suite management contribution',()=>rootCtx.effect(()=>{

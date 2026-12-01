@@ -1,4 +1,6 @@
 import type { ReactNode, RefObject } from "react";
+import { trapNextIndex } from "./notify-core.js";
+import { topmostDialog } from "./overlay-stack.js";
 
 export type OverlayCloseReason = "escape" | "backdrop" | "close-button";
 export type OverlaySize = "sm" | "md" | "lg";
@@ -12,6 +14,8 @@ export interface OverlayBaseProps {
   /** Localized accessible label for the close button (e.g. "关闭"). */
   readonly closeLabel: string;
   readonly size?: OverlaySize;
+  /** Optional non-scrolling alert/notice slot anchored directly above the footer. */
+  readonly footerNotice?: ReactNode;
   readonly footer?: ReactNode;
   /** Whether Escape and backdrop click can close the overlay. Default true (locked while `busy`). */
   readonly dismissible?: boolean;
@@ -77,4 +81,86 @@ export function restoreFocusSafe(previous: HTMLElement | null, dialog?: HTMLElem
   if (previous === null || !previous.isConnected) return;
   if (dialog != null && dialog.contains(previous)) return;
   focusElementSafe(previous);
+}
+
+export interface OverlayGuardOptions {
+  readonly dialog: HTMLDialogElement;
+  readonly focusContainer: HTMLElement;
+  readonly isDismissible: () => boolean;
+  readonly isBusy: () => boolean;
+  readonly onEscape: () => void;
+  readonly isClosingInternally: () => boolean;
+  readonly isStillOpen: () => boolean;
+  readonly reopenBeforeEscape?: boolean;
+}
+
+/** Attach document capture Escape/Tab guards and native dialog cancel/close synchronization. */
+export function attachOverlayGuards(options: OverlayGuardOptions): () => void {
+  const {
+    dialog,
+    focusContainer,
+    isDismissible,
+    isBusy,
+    onEscape,
+    isClosingInternally,
+    isStillOpen,
+    reopenBeforeEscape = false,
+  } = options;
+
+  const tryReopen = (): void => {
+    if (dialog.isConnected && !dialog.open) {
+      try {
+        openNativeDialog(dialog);
+      } catch {
+        // Ignore reopen failures if the dialog is detached or mid-transition.
+      }
+    }
+  };
+
+  const handleCancel = (event: Event): void => {
+    event.preventDefault();
+    if (isDismissible() && !isBusy()) onEscape();
+  };
+
+  const handleClose = (): void => {
+    if (isClosingInternally() || !isStillOpen()) return;
+    if (!isDismissible() || isBusy()) {
+      tryReopen();
+      return;
+    }
+    if (reopenBeforeEscape) tryReopen();
+    onEscape();
+  };
+
+  const handleKeydown = (event: KeyboardEvent): void => {
+    if (event.key === "Escape") {
+      if (topmostDialog() !== dialog) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (isDismissible() && !isBusy()) onEscape();
+      return;
+    }
+    if (
+      event.key === "Tab" &&
+      typeof dialog.showModal !== "function" &&
+      topmostDialog() === dialog
+    ) {
+      const stops = getFocusableElements(focusContainer);
+      const current = stops.findIndex((element) => element === document.activeElement);
+      const next = trapNextIndex(stops.length, current, event.shiftKey);
+      if (next < 0) return;
+      event.preventDefault();
+      stops[next]?.focus();
+    }
+  };
+
+  dialog.addEventListener("cancel", handleCancel);
+  dialog.addEventListener("close", handleClose);
+  document.addEventListener("keydown", handleKeydown, true);
+
+  return () => {
+    dialog.removeEventListener("cancel", handleCancel);
+    dialog.removeEventListener("close", handleClose);
+    document.removeEventListener("keydown", handleKeydown, true);
+  };
 }

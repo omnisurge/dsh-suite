@@ -18,9 +18,16 @@ export const GROUP={
   'tools/locale.js':'client',
   'tools/skills-tab.js':'client',
   'tools/mcp-tab.js':'client',
+  'tools/ssh-tab.js':'client',
   'tools/client-format.js':'client',
   'tools/oauth-control.js':'client',
+  'secret-input/locale.js':'client',
+  'secret-input/panel.js':'client',
+  'secret-input/client.js':'client',
   'teams/client.js':'client',
+  'teams/notes-editor.js':'client',
+  'teams/notes-approval.js':'client',
+  'shared/approval-composer.js':'client',
   'compaction-budget/client.js':'client',
   'compaction-budget-settings.ts':'host',
   // ADR-036：OCR 设置卡（配置面）。Client 侧只用官方 remote 与库组件，不碰 node:*。
@@ -64,6 +71,10 @@ export const GROUP={
   // ADR-032: the purpose bypass file and its prompt section are Host-only (node:fs + the official protocol,
   // and the loader/row identification they reuse is the Host catalog's).
   'mcp-purpose.ts':'host',
+  // ADR-127: progressive MCP tool disclosure state store, per-agent controller, and agent tools are Host-only.
+  'mcp-disclosure-store.ts':'host',
+  'mcp-disclosure.ts':'host',
+  'mcp-disclosure-tool.ts':'host',
   // ADR-026: the skill write path is Host-only (node:fs, no Client use).
   'skills-manage.ts':'host',
   // ADR-027: the local-root scan is Host-only for the same reason.
@@ -87,6 +98,10 @@ export const GROUP={
   // 只有类型与联合，无副作用、无 node:*：Client 与 Host 共用。
   'document-parse-types.ts':'shared',
   'ocr-types.ts':'shared',
+  'ssh-types.ts':'shared',
+  'environment-notes-types.ts':'shared',
+  'mcp-disclosure-types.ts':'shared',
+  'secret-input-types.ts':'shared',
   'types.ts':'shared',
 
   'components.ts':'host',
@@ -103,6 +118,18 @@ export const GROUP={
   'mcp-managed.ts':'host',
   // 环境笔记的读写是 Host-only（node:fs），提示段与 mcp-purpose 同款注册纪律。
   'environment-notes.ts':'host',
+  // ADR-120: SSH registry, transport, service, and Agent tools are Host-only (node:fs/child_process/credentials).
+  'approval-policy.ts':'host',
+  'ssh-prompt.ts':'host',
+  'ssh-store.ts':'host',
+  // ADR-130: PTC tools:sdk lossless deduplication on Host system-prompt/assemble waterfall.
+  'ptc-sdk-dedup.ts':'host',
+  'ssh-transport.ts':'host',
+  'ssh-service.ts':'host',
+  'ssh-tool.ts':'host',
+  // ADR-136: Host-owned pending secret prompt service, ephemeral store, and request_secret/run_with_secret tools.
+  'secret-input-service.ts':'host',
+  'secret-input-tool.ts':'host',
 
   'development.ts':'host',
   // ADR-068: the release fetcher is Host-only (node:fs/node:crypto, network, the credentials seam); the
@@ -121,7 +148,8 @@ export const GROUP={
   'search/setup.ts':'host',
   'search/skill.ts':'host',
   'searxng.ts':'host',
-  // ADR-099/100: retired guard and optional single-owner summary delegation are Host-only.
+  // ADR-099/100/128: retired guard, optional single-owner summary delegation, and Basic small-window tuning are Host-only.
+  'compaction-basic-tuning.ts':'host',
   'compaction-budget.ts':'host',
   'compaction-budget-core.ts':'host',
   'compaction-budget-provenance.ts':'host',

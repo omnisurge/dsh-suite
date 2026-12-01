@@ -73,6 +73,7 @@ const rules = [
   { pattern: /^scripts\/tools\/extract-copy\.mjs$/, checks: ['check:copy', 'build', 'test:development'] },
   { pattern: /^scripts\/tools\/(?:check-target|write-target-contract)\.mjs$/, checks: ['check:target', 'test:development'] },
   { pattern: /^scripts\/tools\//, checks: ['test:development'] },
+  { pattern: /^scripts\/release\/check-promote\.mjs$/, checks: ['test:development'] },
   { pattern: /^scripts\/(gates|shared|release)\//, checks: ['test:development'] },
   { pattern: /^test-development\//, checks: ['test:development'] },
   { pattern: /^test-package\//, checks: ['test:package:temp'] },

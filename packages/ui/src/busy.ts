@@ -30,6 +30,7 @@ export function showBusyOverlay(spec: BusyOverlaySpec): BusyOverlayHandle {
 
   const scrim = document.createElement("div");
   scrim.className = BUSY_SCRIM_CLASS;
+  scrim.setAttribute("data-window-drag-exclude", "");
 
   const card = document.createElement("div");
   card.className = "omni-ui-busy";

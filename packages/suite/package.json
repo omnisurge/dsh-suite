@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -60,6 +60,18 @@
     "./document-parse-types": {
       "types": "./lib/document-parse-types.d.ts",
       "default": "./lib/document-parse-types.js"
+    },
+    "./ssh-types": {
+      "types": "./lib/ssh-types.d.ts",
+      "default": "./lib/ssh-types.js"
+    },
+    "./environment-notes-types": {
+      "types": "./lib/environment-notes-types.d.ts",
+      "default": "./lib/environment-notes-types.js"
+    },
+    "./mcp-disclosure-types": {
+      "types": "./lib/mcp-disclosure-types.d.ts",
+      "default": "./lib/mcp-disclosure-types.js"
     }
   },
   "files": [
@@ -70,6 +82,8 @@
     "lib/agent-teams.js",
     "lib/ambient.d.ts",
     "lib/ambient.js",
+    "lib/approval-policy.d.ts",
+    "lib/approval-policy.js",
     "lib/build-protocol.d.ts",
     "lib/build-protocol.js",
     "lib/client.js",
@@ -89,6 +103,8 @@
     "lib/document-parse-tool.js",
     "lib/config.d.ts",
     "lib/config.js",
+    "lib/compaction-basic-tuning.d.ts",
+    "lib/compaction-basic-tuning.js",
     "lib/compaction-budget.d.ts",
     "lib/compaction-budget.js",
     "lib/compaction-budget-settings.d.ts",
@@ -105,6 +121,8 @@
     "lib/development.js",
     "lib/dsh-home.d.ts",
     "lib/dsh-home.js",
+    "lib/environment-notes-types.d.ts",
+    "lib/environment-notes-types.js",
     "lib/environment-notes.d.ts",
     "lib/environment-notes.js",
     "lib/github-release.d.ts",
@@ -126,6 +144,14 @@
     "lib/loopback-origin.js",
     "lib/mcp-dual.d.ts",
     "lib/mcp-dual.js",
+    "lib/mcp-disclosure-store.d.ts",
+    "lib/mcp-disclosure-store.js",
+    "lib/mcp-disclosure-tool.d.ts",
+    "lib/mcp-disclosure-tool.js",
+    "lib/mcp-disclosure-types.d.ts",
+    "lib/mcp-disclosure-types.js",
+    "lib/mcp-disclosure.d.ts",
+    "lib/mcp-disclosure.js",
     "lib/mcp-oauth.d.ts",
     "lib/mcp-oauth.js",
     "lib/mcp-purpose.d.ts",
@@ -152,16 +178,36 @@
     "lib/ocr-usage.js",
     "lib/recovery.d.ts",
     "lib/recovery.js",
+    "lib/ptc-sdk-dedup.d.ts",
+    "lib/ptc-sdk-dedup.js",
     "lib/runtime-guard.d.ts",
     "lib/runtime-guard.js",
     "lib/searxng.d.ts",
     "lib/searxng.js",
+    "lib/secret-input-service.d.ts",
+    "lib/secret-input-service.js",
+    "lib/secret-input-tool.d.ts",
+    "lib/secret-input-tool.js",
+    "lib/secret-input-types.d.ts",
+    "lib/secret-input-types.js",
     "lib/skills-catalog.d.ts",
     "lib/skills-catalog.js",
     "lib/skills-local.d.ts",
     "lib/skills-local.js",
     "lib/skills-manage.d.ts",
     "lib/skills-manage.js",
+    "lib/ssh-prompt.d.ts",
+    "lib/ssh-prompt.js",
+    "lib/ssh-service.d.ts",
+    "lib/ssh-service.js",
+    "lib/ssh-store.d.ts",
+    "lib/ssh-store.js",
+    "lib/ssh-tool.d.ts",
+    "lib/ssh-tool.js",
+    "lib/ssh-transport.d.ts",
+    "lib/ssh-transport.js",
+    "lib/ssh-types.d.ts",
+    "lib/ssh-types.js",
     "lib/tar.d.ts",
     "lib/tar.js",
     "lib/agent-teams-row.d.ts",
@@ -199,7 +245,7 @@
     "verifiedRuntimes": [
       {
         "version": "0.2.2-rc.5",
-        "gateScope": "G1-G5 (isolated loopback native GUI + Batch E 4-viewport Light/Dark matrix)"
+        "gateScope": "G1-G5 (isolated loopback native GUI)"
       }
     ],
     "note": "Runtimes this generation was actually exercised on. The Client compares the official boot manifest's release version against this list and reports anything else as unverified. Admission to load is a separate decision owned by engines.dsh (ADR-015, this repository's own decision log).",
@@ -211,7 +257,7 @@
         "win32",
         "linux"
       ],
-      "note": "This 0.4.0 stable release targets macOS DSH 0.2.2-rc.5; macOS isolated loopback native GUI G5 (verify:gui) and Batch E 4-viewport Light/Dark matrix results are recorded in docs/evidence/release-0.4.0.md and docs/evidence/release-0.4.0-1.md. Production Desktop post-restart G5, Windows and Linux remain unverified; NAS execution is frozen by ADR0048. Earlier rc.3 and stable-release results are historical only, not this candidate."
+      "note": "Suite 0.5.0 stable release targets macOS DSH 0.2.2-rc.5; macOS isolated loopback native GUI G5 (verify:gui) and full release gate receipts are recorded in docs/evidence/release-0.5.0.md. Production Desktop post-update G5, Windows/Linux G6b and real external providers remain unverified; NAS execution is frozen by ADR0048. Earlier 0.5.0-1..0.5.0-7, 0.4.0 and rc.3 results are historical only."
     }
   },
   "dependencies": {

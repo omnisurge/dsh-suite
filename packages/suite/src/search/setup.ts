@@ -26,8 +26,8 @@ export class SearxngSetup extends TypertRemoteService {
     ctx.effect(()=>async()=>{this.lifetime.abort();await this.core.settled();},'searxng setup: abort owned checks and await settlement');
     ctx.tools.register(defineTool({
       name:'searxng_setup',
-      description:'Read-only SearXNG setup discovery and diagnostics. inspect returns installed Config schema/defaults, redacted effective configuration and credential presence. check runs bounded fixed calibration against this plugin own provider (the matching language for en/zh; English and Chinese for default/auto/custom); reports HTTP/JSON/errors/degradation/latency/domain matches. Does not write configuration, expose credentials, deploy or restart servers. Global web provider selection is unknown; a successful check does not prove global web_search dispatch.',
-      parameters:{action:{type:'string',enum:['inspect','check'],required:true,description:'inspect does not access SearXNG; check calibrates the matching language for en/zh and both languages for default/auto/custom. Explicit engines require the configured service catalogue.'}},
+      description:'Read-only SearXNG diagnostics. inspect: schema, defaults, redacted config and credential state. check: bounded provider probe (en/zh matching lang; default/auto/custom both), reporting HTTP/JSON/errors/latency/domain matches. Does not edit config, expose secrets, deploy or prove global web_search routing.',
+      parameters:{action:{type:'string',enum:['inspect','check'],required:true,description:'inspect skips network; check probes provider (explicit engines require configured service catalogue).'}},
       output:{schema:{type:'object',additionalProperties:false,properties:{action:{type:'string',enum:['inspect','check'],required:true},report:{type:'json',required:true}}},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
       timeoutMs:20000,isConcurrencySafe:args=>args.action==='inspect',
       execute:async(args,exec)=>{

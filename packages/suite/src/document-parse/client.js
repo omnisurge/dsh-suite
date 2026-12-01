@@ -5,6 +5,31 @@ import {fillTemplate as fill} from '../shared/client-copy.js';
 import {DiagnosticDisclosure} from '../shared/DiagnosticDisclosure.js';
 
 const roleLabel=role=>role==='apiKey'?'API Key':role==='token'?'Token':role;
+const diagnosticDetail=(raw,code)=>{
+ if(typeof raw!=='string')return null;
+ const text=raw.replace(/\b(?:Bearer|Basic)\s+\S+/gi,'[REDACTED]').replace(/\s+/g,' ').trim();
+ if(!text||text===code)return null;
+ return text.length>300?text.slice(0,297)+'...':text;
+};
+const diagnosticText=(code,detail)=>{
+ const cleanCode=typeof code==='string'&&code.length>0?code:null;
+ const cleanDetail=diagnosticDetail(detail,cleanCode);
+ if(cleanCode&&cleanDetail)return cleanCode+'\n'+cleanDetail;
+ return cleanCode??cleanDetail??null;
+};
+const errorMessageFor=(t,code,mode,timeoutSeconds,fallbackKey)=>{
+ if(code==='DOCUMENT_PARSE_DISABLED')return t('documentParseTestNeedEnabled');
+ if(code==='DOCUMENT_PARSE_AUTH_FAILED'||code==='DOCUMENT_PARSE_CREDENTIAL_MISSING')return t('documentParseTestAuthFailed');
+ if(code==='DOCUMENT_PARSE_PROVIDER_QUEUE_UNAVAILABLE')return t('documentParseTestQueueUnavailable');
+ if(code==='DOCUMENT_PARSE_QUOTA_EXHAUSTED')return t('documentParseTestQuotaExhausted');
+ if(code==='DOCUMENT_PARSE_RATE_LIMITED')return t('documentParseTestRateLimited');
+ if(code==='DOCUMENT_PARSE_TEST_TIMEOUT'||code==='DOCUMENT_PARSE_TIMEOUT'){
+  if(timeoutSeconds!==undefined){
+   return mode==='mineru-agent'?fill(t('documentParseTestTimeoutAgent'),{seconds:String(timeoutSeconds)}):fill(t('documentParseTestTimeout'),{seconds:String(timeoutSeconds)});
+  }
+ }
+ return t(fallbackKey);
+};
 
 /** The second multimodal subcard (ADR-086). Renders a single collapsible SettingsCard containing
  * flush ListRow entries per provider (zero 3rd-layer card borders). */
@@ -96,13 +121,26 @@ export function DocumentParseCard({t,wire}) {
  };
  const testProvider=async option=>{
   const mode=selectedMode(option);
-  if(caps?.enabled!==true){setTests(current=>({...current,[option.id]:{phase:'failed',code:'DOCUMENT_PARSE_DISABLED',mode}}));return;}
-  setTests(current=>({...current,[option.id]:{phase:'busy',mode}}));
+  const timeoutMs=mode==='mineru-agent'?45000:90000;
+  const timeoutSeconds=mode==='mineru-agent'?45:90;
+  if(caps?.enabled!==true){setTests(current=>({...current,[option.id]:{phase:'failed',code:'DOCUMENT_PARSE_DISABLED',detail:null,mode,timeoutSeconds}}));return;}
+  setTests(current=>({...current,[option.id]:{phase:'busy',mode,timeoutSeconds}}));
   try{
-   const answer=await wire.documentParse({url:'https://cdn-mineru.openxlab.org.cn/demo/example.pdf',provider:option.id,mode});
-   if(answer&&answer.error)setTests(current=>({...current,[option.id]:{phase:'failed',code:String(answer.error.code??'DOCUMENT_PARSE_PROVIDER_ERROR'),mode}}));
-   else {const result=answer?.result??answer??{};const pages=result?.pages?.extracted;setTests(current=>({...current,[option.id]:{phase:'done',pages:typeof pages==='number'?pages:null,seconds:((Number(result?.ms)||0)/1000).toFixed(1),mode}}));}
-  }catch(failure){setTests(current=>({...current,[option.id]:{phase:'failed',code:String(failure?.code??'DOCUMENT_PARSE_PROVIDER_ERROR'),mode}}));}
+   const answer=await wire.documentParse({url:'https://cdn-mineru.openxlab.org.cn/demo/example.pdf',provider:option.id,mode,options:{timeoutMs}});
+   if(answer&&answer.error){
+    const code=String(answer.error.code??'DOCUMENT_PARSE_PROVIDER_ERROR');
+    const detail=diagnosticDetail(answer.error.detail??answer.error.message,code);
+    setTests(current=>({...current,[option.id]:{phase:'failed',code,detail,mode,timeoutSeconds}}));
+   }else{
+    const result=answer?.result??answer??{};
+    const pages=result?.pages?.extracted;
+    setTests(current=>({...current,[option.id]:{phase:'done',pages:typeof pages==='number'?pages:null,seconds:((Number(result?.ms)||0)/1000).toFixed(1),mode,timeoutSeconds}}));
+   }
+  }catch(failure){
+   const code=String(failure?.code??'DOCUMENT_PARSE_PROVIDER_ERROR');
+   const detail=diagnosticDetail(failure?.detail??failure?.message,code);
+   setTests(current=>({...current,[option.id]:{phase:'failed',code,detail,mode,timeoutSeconds}}));
+  }
   try{setCaps(await wire.documentParseCapabilities());}catch{}
  };
  const setEnabled=async next=>{
@@ -140,13 +178,16 @@ export function DocumentParseCard({t,wire}) {
   const hasLastError=Boolean(state?.lastError&&state.lastError.mode===mode);
   const rawTest=tests[option.id];
   const test=rawTest!==undefined&&rawTest.mode===mode?rawTest:undefined;
+  const showLastError=hasLastError&&test===undefined;
+  const testDiagnostic=test?diagnosticText(test.code,test.detail):null;
+  const lastErrorDiagnostic=showLastError?diagnosticText(state.lastError?.code,state.lastError?.detail):null;
   const testLine=test===undefined?null:test.phase==='busy'
    ?React.createElement(StatusLine,{tone:'loading','data-testid':'document-parse-test-result-'+option.id},t('documentParseTestRunning'))
    :test.phase==='done'
     ?React.createElement(StatusLine,{tone:'ok','data-testid':'document-parse-test-result-'+option.id},fill(t('documentParseTestDone'),{mode:String(test.mode??''),pages:test.pages===null?t('documentParseTestPagesUnknown'):String(test.pages)+' '+t('documentParseTestPageUnit'),seconds:String(test.seconds??'0.0')}))
     :React.createElement('div',{className:'omni-ui-stack','data-testid':'document-parse-test-failure-'+option.id},
-     React.createElement(StatusLine,{tone:'err',role:'alert','data-testid':'document-parse-test-result-'+option.id},test.code==='DOCUMENT_PARSE_DISABLED'?t('documentParseTestNeedEnabled'):(test.code==='DOCUMENT_PARSE_TEST_TIMEOUT'||test.code==='DOCUMENT_PARSE_TIMEOUT')?(test.mode==='mineru-agent'?fill(t('documentParseTestTimeoutAgent'),{seconds:String(test.timeoutSeconds??300)}):fill(t('documentParseTestTimeout'),{seconds:String(test.timeoutSeconds??300)})):t('documentParseTestFailed')),
-     test.code?React.createElement(DiagnosticDisclosure,{testId:'document-parse-test-raw-'+option.id,title:t('rawDetails'),text:String(test.code)}):null);
+     React.createElement(StatusLine,{tone:'err',role:'alert','data-testid':'document-parse-test-result-'+option.id},errorMessageFor(t,test.code,test.mode,test.timeoutSeconds,'documentParseTestFailed')),
+     testDiagnostic?React.createElement(DiagnosticDisclosure,{testId:'document-parse-test-raw-'+option.id,title:t('rawDetails'),text:testDiagnostic}):null);
   const hasApiKey=state?.credentials?.apiKey?.configured===true;
   const providerBadgeTone=!configured?'warn':'ok';
   const providerBadgeText=option.id==='mineru'
@@ -168,9 +209,9 @@ export function DocumentParseCard({t,wire}) {
    React.createElement('p',{className:'omni-ui-hint'},t('documentParseTestHint')),
    !enabled?React.createElement('p',{className:'omni-ui-hint','data-testid':'document-parse-test-disabled-hint-'+option.id},t('documentParseTestNeedEnabled')):(configured&&modeRequiresCred&&!modeRolesConfigured?React.createElement('p',{className:'omni-ui-hint','data-testid':'document-parse-api-key-hint-'+option.id},t('documentParseApiNeedsKey')):null),
    testLine,
-   hasLastError?React.createElement('div',{className:'omni-ui-stack','data-testid':'document-parse-last-error-block-'+option.id},
-    React.createElement(StatusLine,{tone:'err',role:'alert','data-testid':'document-parse-last-error-'+option.id},t('documentParseLastError')),
-    state.lastError?.code?React.createElement(DiagnosticDisclosure,{testId:'document-parse-last-error-raw-'+option.id,title:t('rawDetails'),text:String(state.lastError.code)}):null):null,
+   showLastError?React.createElement('div',{className:'omni-ui-stack','data-testid':'document-parse-last-error-block-'+option.id},
+    React.createElement(StatusLine,{tone:'err',role:'alert','data-testid':'document-parse-last-error-'+option.id},errorMessageFor(t,state.lastError?.code,mode,undefined,'documentParseLastError')),
+    lastErrorDiagnostic?React.createElement(DiagnosticDisclosure,{testId:'document-parse-last-error-raw-'+option.id,title:t('rawDetails'),text:lastErrorDiagnostic}):null):null,
    open&&state!==undefined?credentialForm(option,state):null));
  });
  const configured=(caps?.providers??[]).some(option=>caps?.providerStates?.[option.id]?.configured===true);

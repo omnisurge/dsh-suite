@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
-import { trapNextIndex } from "./notify-core.js";
 import {
+  attachOverlayGuards,
   closeNativeDialog,
   focusElementSafe,
   getFocusableElements,
@@ -8,7 +8,7 @@ import {
   restoreFocusSafe,
   type OverlayBaseProps,
 } from "./overlay-shared.js";
-import { registerOverlayDialog, topmostDialog, unregisterOverlayDialog } from "./overlay-stack.js";
+import { registerOverlayDialog, unregisterOverlayDialog } from "./overlay-stack.js";
 import { Skeleton } from "./Progress.js";
 import { injectStyles } from "./styles.js";
 
@@ -36,6 +36,7 @@ export function Drawer(props: DrawerProps) {
     closeLabel,
     size = "md",
     placement = "right",
+    footerNotice,
     footer,
     dismissible = true,
     busy = false,
@@ -49,13 +50,15 @@ export function Drawer(props: DrawerProps) {
   const descId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const footerRef = useRef<HTMLElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
   const mouseDownOnBackdropRef = useRef<boolean | null>(null);
-  const latestRef = useRef({ onClose, dismissible, busy });
-  latestRef.current = { onClose, dismissible, busy };
+  const latestRef = useRef({ onClose, dismissible, busy, open });
+  latestRef.current = { onClose, dismissible, busy, open };
 
   const hasEyebrow = hasTextOrNode(eyebrow);
   const hasDesc = hasTextOrNode(description);
+  const hasFooterNotice = hasTextOrNode(footerNotice);
+  const hasFooter = hasTextOrNode(footer);
 
   useEffect(() => {
     if (!open) return;
@@ -69,36 +72,17 @@ export function Drawer(props: DrawerProps) {
     openNativeDialog(dialog);
     registerOverlayDialog(dialog);
 
-    const handleCancel = (event: Event) => {
-      event.preventDefault();
-      const state = latestRef.current;
-      if (state.dismissible && !state.busy) state.onClose("escape");
-    };
-
-    const handleKeydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        if (typeof dialog.showModal === "function") return;
-        if (topmostDialog() !== dialog) return;
-        event.preventDefault();
-        event.stopPropagation();
-        const state = latestRef.current;
-        if (state.dismissible && !state.busy) state.onClose("escape");
-        return;
-      }
-      if (event.key === "Tab" && typeof dialog.showModal !== "function" && topmostDialog() === dialog) {
-        const stops = getFocusableElements(dialog);
-        const current = stops.findIndex((el) => el === document.activeElement);
-        const next = trapNextIndex(stops.length, current, event.shiftKey);
-        if (next < 0) return;
-        event.preventDefault();
-        stops[next]?.focus();
-      }
-    };
-
-    dialog.addEventListener("cancel", handleCancel);
-    if (typeof dialog.showModal !== "function") {
-      document.addEventListener("keydown", handleKeydown, true);
-    }
+    let closingInternally = false;
+    const stopGuards = attachOverlayGuards({
+      dialog,
+      focusContainer: dialog,
+      isDismissible: () => latestRef.current.dismissible,
+      isBusy: () => latestRef.current.busy,
+      onEscape: () => latestRef.current.onClose("escape"),
+      isClosingInternally: () => closingInternally,
+      isStillOpen: () => latestRef.current.open && !closingInternally,
+      reopenBeforeEscape: true,
+    });
 
     const preferred = initialFocusRef?.current;
     if (
@@ -116,10 +100,8 @@ export function Drawer(props: DrawerProps) {
     }
 
     return () => {
-      dialog.removeEventListener("cancel", handleCancel);
-      if (typeof dialog.showModal !== "function") {
-        document.removeEventListener("keydown", handleKeydown, true);
-      }
+      closingInternally = true;
+      stopGuards();
       unregisterOverlayDialog(dialog);
       closeNativeDialog(dialog);
       restoreFocusSafe(previousFocus, dialog);
@@ -132,13 +114,13 @@ export function Drawer(props: DrawerProps) {
     if (dialog === null) return;
 
     const syncFooterHeight = () => {
-      const footerEl = footerRef.current;
-      if (footerEl === null) {
+      const bottomEl = bottomRef.current;
+      if (bottomEl === null) {
         dialog.style.setProperty("--omni-drawer-footer-height", "0px");
         return;
       }
-      const rectHeight = footerEl.getBoundingClientRect().height;
-      const measured = rectHeight > 0 ? rectHeight : footerEl.offsetHeight;
+      const rectHeight = bottomEl.getBoundingClientRect().height;
+      const measured = rectHeight > 0 ? rectHeight : bottomEl.offsetHeight;
       if (measured > 0) {
         dialog.style.setProperty("--omni-drawer-footer-height", `${Math.ceil(measured)}px`);
       } else {
@@ -147,11 +129,11 @@ export function Drawer(props: DrawerProps) {
     };
 
     syncFooterHeight();
-    if (typeof ResizeObserver !== "function" || footerRef.current === null) return;
+    if (typeof ResizeObserver !== "function" || bottomRef.current === null) return;
     const observer = new ResizeObserver(syncFooterHeight);
-    observer.observe(footerRef.current);
+    observer.observe(bottomRef.current);
     return () => observer.disconnect();
-  }, [open, footer]);
+  }, [open, footer, footerNotice]);
 
   const classes = [
     "omni-ui-tokens",
@@ -170,6 +152,7 @@ export function Drawer(props: DrawerProps) {
       data-testid={props["data-testid"]}
       data-busy={busy ? "true" : undefined}
       data-loading={loading ? "true" : undefined}
+      data-window-drag-exclude=""
       tabIndex={-1}
       onMouseDown={(event) => {
         mouseDownOnBackdropRef.current = event.target === event.currentTarget;
@@ -216,8 +199,15 @@ export function Drawer(props: DrawerProps) {
         >
           {loading ? <Skeleton lines={4} /> : children}
         </div>
-        {footer !== undefined && footer !== null && footer !== false ? (
-          <footer ref={footerRef} className="omni-ui-drawerFooter">{footer}</footer>
+        {hasFooterNotice || hasFooter ? (
+          <div ref={bottomRef} className="omni-ui-drawerBottom">
+            {hasFooterNotice ? (
+              <div className="omni-ui-drawerFooterNotice" data-testid="omni-drawer-footer-notice">
+                {footerNotice}
+              </div>
+            ) : null}
+            {hasFooter ? <footer className="omni-ui-drawerFooter">{footer}</footer> : null}
+          </div>
         ) : null}
       </div>
     </dialog>

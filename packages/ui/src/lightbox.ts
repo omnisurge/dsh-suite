@@ -98,6 +98,7 @@ function openLightbox(spec: LightboxSpec): LightboxHandle {
   root.setAttribute("role", "dialog");
   root.setAttribute("aria-modal", "true");
   root.setAttribute("aria-label", spec.labels.dialog);
+  root.setAttribute("data-window-drag-exclude", "");
 
   const mask = document.createElement("div");
   mask.className = "omni-ui-lightboxMask";

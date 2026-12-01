@@ -38,9 +38,8 @@ export const DOCUMENT_PARSE_PRESENCE_TEXT=[
  * Byte and page limits are deliberately absent: their authority is the provider module and the `capabilities`
  * result, and a second copy here would drift without any test going red. */
 export const DOCUMENT_PARSE_TOOL_DESCRIPTION=[
- 'Read a PDF or image document into Markdown, JSON or artifacts.',
- 'Use this rather than shell text extraction when a local extraction comes back empty or fragmentary, or when the answer depends on tables, title blocks, stamps or text drawn inside a figure: pdftotext, PyMuPDF and pdfplumber return empty or fragmentary text for vector drawings and scans, and an empty extraction is not evidence that the page has no content; the read tool refuses these files as binary or non-UTF-8 text.',
- 'capabilities: list providers, modes, credential state, each mode byte and page limits, and local usage. parse: path or url; choose provider and mode explicitly when more than one combination is available -- the service auto-selects only a unique available combination and returns DOCUMENT_PARSE_SELECTION_REQUIRED with the alternatives otherwise.',
- 'MinerU modes: mineru-agent (public token-free queue, may wait) and mineru-api (API key; prefer this when a key is configured). PaddleOCR modes: paddleocr-vl-1.6-async, paddleocr-pp-ocrv6-async and paddleocr-pp-structurev3-async (token).',
- 'If a provider reports quota or rate exhaustion, use alternatives and retry explicitly; this tool never switches providers itself. Answers DOCUMENT_PARSE_DISABLED when document parsing is switched off in settings.',
+ 'Read a PDF or image document into Markdown, JSON or artifacts when local extraction (pdftotext/PyMuPDF/pdfplumber) is empty or fragmentary or answers need tables, title blocks, stamps or figures: scans and vector drawings lack usable text layers, and an empty extraction is not evidence that the page has no content (read tool rejects binary or non-UTF-8 files).',
+ 'capabilities lists providers, modes, credentials, byte/page limits and usage. parse reads path/url; choose provider and mode explicitly when >1 exists (otherwise DOCUMENT_PARSE_SELECTION_REQUIRED lists alternatives).',
+ 'mineru-agent (free queue) vs mineru-api (API key); PaddleOCR: paddleocr-vl-1.6-async, paddleocr-pp-ocrv6-async, paddleocr-pp-structurev3-async.',
+ 'On quota exhaustion retry alternatives explicitly; this tool never switches providers. Returns DOCUMENT_PARSE_DISABLED if off in settings.',
 ].join(' ');

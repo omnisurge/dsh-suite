@@ -5,17 +5,16 @@
  * 顶掉旧的，旧的按取消收场。
  */
 
-import { trapNextIndex } from "./notify-core.js";
 import { injectStyles } from "./styles.js";
 import { documentOwner } from "./document-owner.js";
 import {
+  attachOverlayGuards,
   closeNativeDialog,
   focusElementSafe,
-  getFocusableElements,
   openNativeDialog,
   restoreFocusSafe,
 } from "./overlay-shared.js";
-import { registerOverlayDialog, topmostDialog, unregisterOverlayDialog } from "./overlay-stack.js";
+import { registerOverlayDialog, unregisterOverlayDialog } from "./overlay-stack.js";
 
 export type ConfirmTone = "default" | "danger";
 
@@ -155,39 +154,16 @@ function createConfirmController(): (spec: ConfirmSpec) => ConfirmHandle {
 
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     let closed = false;
+    let closingInternally = false;
     let mouseDownOnBackdrop: boolean | null = null;
-
-    const onCancelEvent = (event: Event): void => {
-      event.preventDefault();
-      if (!isBusy) resolve("cancel");
-    };
-
-    const onKeydown = (event: KeyboardEvent): void => {
-      if (topmostDialog() !== scrim) return;
-      if (event.key === "Escape") {
-        if (typeof scrim.showModal === "function") return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (!isBusy) resolve("cancel");
-        return;
-      }
-      if (event.key !== "Tab" || typeof scrim.showModal === "function") return;
-      const stops = getFocusableElements(card);
-      const current = stops.findIndex((element) => element === document.activeElement);
-      const next = trapNextIndex(stops.length, current, event.shiftKey);
-      if (next < 0) return;
-      event.preventDefault();
-      stops[next]?.focus();
-    };
+    let stopGuards = () => {};
 
     const resolve = (kind: "cancel" | "confirm" | "silent"): void => {
       if (closed) return;
       closed = true;
+      closingInternally = true;
       if (store.active !== null && store.active.resolve === resolve) store.active = null;
-      scrim.removeEventListener("cancel", onCancelEvent);
-      if (typeof scrim.showModal !== "function") {
-        document.removeEventListener("keydown", onKeydown, true);
-      }
+      stopGuards();
       unregisterOverlayDialog(scrim);
       closeNativeDialog(scrim);
       scrim.remove();
@@ -201,6 +177,16 @@ function createConfirmController(): (spec: ConfirmSpec) => ConfirmHandle {
         // consumer callback must not leave a dead scrim behind
       }
     };
+
+    stopGuards = attachOverlayGuards({
+      dialog: scrim,
+      focusContainer: card,
+      isDismissible: () => true,
+      isBusy: () => isBusy,
+      onEscape: () => resolve("cancel"),
+      isClosingInternally: () => closingInternally,
+      isStillOpen: () => !closed,
+    });
 
     cancel.addEventListener("click", () => {
       if (!isBusy) resolve("cancel");
@@ -218,10 +204,6 @@ function createConfirmController(): (spec: ConfirmSpec) => ConfirmHandle {
       if (startedOnBackdrop === false) return;
       if (dismissOnBackdrop && !isBusy) resolve("cancel");
     });
-    scrim.addEventListener("cancel", onCancelEvent);
-    if (typeof scrim.showModal !== "function") {
-      document.addEventListener("keydown", onKeydown, true);
-    }
 
     store.active = { resolve };
     document.body.appendChild(scrim);

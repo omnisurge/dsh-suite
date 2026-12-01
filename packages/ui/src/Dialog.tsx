@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef } from "react";
-import { trapNextIndex } from "./notify-core.js";
 import {
+  attachOverlayGuards,
   closeNativeDialog,
   focusElementSafe,
   getFocusableElements,
@@ -8,7 +8,7 @@ import {
   restoreFocusSafe,
   type OverlayBaseProps,
 } from "./overlay-shared.js";
-import { registerOverlayDialog, topmostDialog, unregisterOverlayDialog } from "./overlay-stack.js";
+import { registerOverlayDialog, unregisterOverlayDialog } from "./overlay-stack.js";
 import { Skeleton } from "./Progress.js";
 import { injectStyles } from "./styles.js";
 
@@ -34,6 +34,7 @@ export function Dialog(props: DialogProps) {
     size = "sm",
     role = "dialog",
     showClose = role !== "alertdialog",
+    footerNotice,
     footer,
     dismissible = true,
     busy = false,
@@ -49,11 +50,12 @@ export function Dialog(props: DialogProps) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLElement>(null);
   const mouseDownOnBackdropRef = useRef<boolean | null>(null);
-  const latestRef = useRef({ onClose, dismissible, busy });
-  latestRef.current = { onClose, dismissible, busy };
+  const latestRef = useRef({ onClose, dismissible, busy, open });
+  latestRef.current = { onClose, dismissible, busy, open };
 
   const hasDesc = hasTextOrNode(description);
   const hasBody = loading || (children !== undefined && children !== null && children !== false);
+  const hasFooterNotice = hasTextOrNode(footerNotice);
   const hasFooter = footer !== undefined && footer !== null && footer !== false;
 
   useEffect(() => {
@@ -68,36 +70,17 @@ export function Dialog(props: DialogProps) {
     openNativeDialog(dialog);
     registerOverlayDialog(dialog);
 
-    const handleCancel = (event: Event) => {
-      event.preventDefault();
-      const state = latestRef.current;
-      if (state.dismissible && !state.busy) state.onClose("escape");
-    };
-
-    const handleKeydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        if (typeof dialog.showModal === "function") return;
-        if (topmostDialog() !== dialog) return;
-        event.preventDefault();
-        event.stopPropagation();
-        const state = latestRef.current;
-        if (state.dismissible && !state.busy) state.onClose("escape");
-        return;
-      }
-      if (event.key === "Tab" && typeof dialog.showModal !== "function" && topmostDialog() === dialog) {
-        const stops = getFocusableElements(dialog);
-        const current = stops.findIndex((el) => el === document.activeElement);
-        const next = trapNextIndex(stops.length, current, event.shiftKey);
-        if (next < 0) return;
-        event.preventDefault();
-        stops[next]?.focus();
-      }
-    };
-
-    dialog.addEventListener("cancel", handleCancel);
-    if (typeof dialog.showModal !== "function") {
-      document.addEventListener("keydown", handleKeydown, true);
-    }
+    let closingInternally = false;
+    const stopGuards = attachOverlayGuards({
+      dialog,
+      focusContainer: dialog,
+      isDismissible: () => latestRef.current.dismissible,
+      isBusy: () => latestRef.current.busy,
+      onEscape: () => latestRef.current.onClose("escape"),
+      isClosingInternally: () => closingInternally,
+      isStillOpen: () => latestRef.current.open && !closingInternally,
+      reopenBeforeEscape: true,
+    });
 
     const preferred = initialFocusRef?.current;
     if (
@@ -121,10 +104,8 @@ export function Dialog(props: DialogProps) {
     }
 
     return () => {
-      dialog.removeEventListener("cancel", handleCancel);
-      if (typeof dialog.showModal !== "function") {
-        document.removeEventListener("keydown", handleKeydown, true);
-      }
+      closingInternally = true;
+      stopGuards();
       unregisterOverlayDialog(dialog);
       closeNativeDialog(dialog);
       restoreFocusSafe(previousFocus, dialog);
@@ -144,6 +125,7 @@ export function Dialog(props: DialogProps) {
       data-testid={props["data-testid"]}
       data-busy={busy ? "true" : undefined}
       data-loading={loading ? "true" : undefined}
+      data-window-drag-exclude=""
       tabIndex={-1}
       onMouseDown={(event) => {
         mouseDownOnBackdropRef.current = event.target === event.currentTarget;
@@ -181,6 +163,11 @@ export function Dialog(props: DialogProps) {
             aria-busy={loading ? "true" : undefined}
           >
             {loading ? <Skeleton lines={3} /> : children}
+          </div>
+        ) : null}
+        {hasFooterNotice ? (
+          <div className="omni-ui-dialogFooterNotice" data-testid="omni-dialog-footer-notice">
+            {footerNotice}
           </div>
         ) : null}
         {hasFooter ? <footer ref={footerRef} className="omni-ui-dialogFooter">{footer}</footer> : null}

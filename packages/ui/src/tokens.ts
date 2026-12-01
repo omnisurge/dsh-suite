@@ -27,6 +27,7 @@ export const TOKEN_SHEET = `
 .omni-ui-lightbox,
 .omni-ui-itemCard,
 .omni-ui-listRow,
+.omni-ui-listGroup,
 .omni-ui-dial,
 .omni-ui-select,
 .omni-ui-toastHost,
@@ -50,6 +51,8 @@ export const TOKEN_SHEET = `
 .omni-ui-galleryThumbSvg,
 .omni-ui-statusLine,
 .omni-ui-banner,
+.omni-ui-secretPane,
+.omni-ui-secretDock,
 .omni-ui-heroChip{
   --omni-label-primary: var(--dsw-alias-label-primary, #0f1115);
   --omni-label-secondary: var(--dsw-alias-label-secondary, #61666b);
@@ -98,6 +101,7 @@ export const TOKEN_SHEET = `
   --omni-danger-label: color-mix(in srgb, var(--omni-danger) 66%, var(--omni-label-primary));
   --omni-info: var(--dsw-alias-state-business-primary, #4176e6);
   --omni-info-soft: color-mix(in srgb, var(--omni-info) 10%, transparent);
+  --omni-info-border: color-mix(in srgb, var(--omni-info) 28%, transparent);
   --omni-focus-ring-width: var(--dsw-focus-ring-width, 2px);
   --omni-focus-ring-color: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4176e6));
   --omni-focus-ring-offset: 2px;

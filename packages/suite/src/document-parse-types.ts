@@ -90,7 +90,7 @@ export interface DocumentParseUsageSnapshot {
 
 export interface DocumentParseState {
   enabled: boolean;
-  lastErrors?: Record<string, { code: string; at: string; retryAfter: number | null; mode?: string | null }>;
+  lastErrors?: Record<string, { code: string; at: string; retryAfter: number | null; mode?: string | null; detail?: string | null; upstreamCode?: string | null }>;
 }
 
 export interface DocumentParseProviderState {
@@ -99,7 +99,7 @@ export interface DocumentParseProviderState {
   readonly configured: boolean;
   readonly credentials: Record<string, { configured: boolean; writable: boolean }> | null;
   readonly usage: DocumentParseUsageSnapshot | null;
-  readonly lastError: { code: string; at: string; retryAfter: number | null; mode?: string | null } | null;
+  readonly lastError: { code: string; at: string; retryAfter: number | null; mode?: string | null; detail?: string | null; upstreamCode?: string | null } | null;
 }
 
 export interface DocumentParseCapabilities {
@@ -112,7 +112,7 @@ export class DocumentParseRefusal extends Error {
   constructor(
     readonly code: string,
     message: string,
-    readonly detail: { provider?: string; mode?: string; alternatives?: string[]; retryAfter?: number | null } = {},
+    readonly detail: { provider?: string; mode?: string; alternatives?: string[]; retryAfter?: number | null; upstreamCode?: string | null } = {},
   ) {
     super(message);
     this.name = 'DocumentParseRefusal';
@@ -121,6 +121,6 @@ export class DocumentParseRefusal extends Error {
 
 export interface DocumentParseService {
   capabilities(): Promise<DocumentParseCapabilities>;
-  parse(input: DocumentParseRequest): Promise<DocumentParseResult>;
+  parse(input: DocumentParseRequest, signal?: AbortSignal): Promise<DocumentParseResult>;
   setEnabled(enabled: boolean): Promise<DocumentParseCapabilities>;
 }

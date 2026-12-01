@@ -12,6 +12,7 @@ export interface CapsuleSwitchProps {
   readonly value: string;
   readonly onChange: (id: string) => void;
   readonly disabled?: boolean;
+  readonly fullWidth?: boolean;
   readonly "aria-label"?: string;
   /** When set, selecting this option reveals a free-form field. */
   readonly customOptionId?: string;
@@ -30,7 +31,7 @@ export function CapsuleSwitch(props: CapsuleSwitchProps): ReactNode {
   return (
     <div className="omni-ui-capsuleBlock">
       <div
-        className="omni-ui-capsule"
+        className={props.fullWidth === true ? "omni-ui-capsule omni-ui-capsule--full" : "omni-ui-capsule"}
         role="radiogroup"
         aria-label={props["aria-label"]}
         aria-disabled={props.disabled === true}

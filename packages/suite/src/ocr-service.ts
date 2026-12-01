@@ -1,7 +1,17 @@
-import {mkdir,mkdtemp,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {basename,join} from 'node:path';
-import {OcrRefusal} from './ocr-contract.js';
+import type {} from '@deepseek-ai/dsh-typert-protocol/types';
+import {OcrRefusal,throwIfOcrAborted} from './ocr-contract.js';
+
+declare module '@deepseek-ai/dsh-typert-protocol/types' {
+ interface RemoteErrorDetailsMap {
+  'ocr/refused': {
+   code: string;
+   detail?: string | null;
+  };
+ }
+}
 import {recognizeOnce,describeProviders} from './ocr-core.js';
 import {DEFAULT_DPI,inspectSource,rasterizePage,renderRegion,parsePageRange,type RasterPage,type RasterSource} from './ocr-raster.js';
 import {TencentOcr} from './ocr-tencent.js';
@@ -44,16 +54,16 @@ export interface OcrServiceDeps{
  /** The card's selected provider is saved in the same state file. */
  writeState?:(next:{enabled:boolean;provider?:string})=>Promise<void>;
  /** The agent tool reads a durable attachment through the official attachment service. */
- readAttachment?:(attachment:OcrImageAttachment)=>Promise<RasterPage>;
+ readAttachment?:(attachment:OcrImageAttachment,signal?:AbortSignal)=>Promise<RasterPage>;
  /** Overridable seams so the service can be tested without a real PDF or a real supplier. */
- inspect?:(path:string)=>Promise<RasterSource>;
- rasterize?:(source:RasterSource,page:number,budget:{maxPages:number})=>Promise<RasterPage>;
- render?:(source:RasterSource,page:number,box:CropBox|undefined,dpi?:number)=>Promise<{bytes:Uint8Array;width:number;height:number}>;
+ inspect?:(path:string,deps?:{signal?:AbortSignal})=>Promise<RasterSource>;
+ rasterize?:(source:RasterSource,page:number,budget:{maxPages:number;signal?:AbortSignal})=>Promise<RasterPage>;
+ render?:(source:RasterSource,page:number,box:CropBox|undefined,dpi?:number,signal?:AbortSignal)=>Promise<{bytes:Uint8Array;width:number;height:number}>;
 }
 export interface OcrService{
  capabilities():Promise<OcrCapabilities>;
- recognize(input:{path?:string;attachment?:OcrImageAttachment;mode:OcrMode;provider?:string;page?:number;pages?:string;reconcile?:boolean}):Promise<OcrRecognizeResult>;
- render(input:{path:string;page:number;box?:CropBox;dpi?:number;polygon?:{x:number;y:number}[];sourceDpi?:number;outputDirectory?:string}):Promise<OcrRenderResult>;
+ recognize(input:{path?:string;attachment?:OcrImageAttachment;mode:OcrMode;provider?:string;page?:number;pages?:string;reconcile?:boolean},signal?:AbortSignal):Promise<OcrRecognizeResult>;
+ render(input:{path:string;page:number;box?:CropBox;dpi?:number;polygon?:{x:number;y:number}[];sourceDpi?:number;outputDirectory?:string},signal?:AbortSignal):Promise<OcrRenderResult>;
 }
 
 export function createOcrService(deps:OcrServiceDeps):OcrService{
@@ -63,8 +73,8 @@ export function createOcrService(deps:OcrServiceDeps):OcrService{
   return typeof profile==='string'&&profile.length>0?join(profile,'omnisurge','ocr'):null;
  };
  const ledgerPath=async():Promise<string|null>=>{const directory=await root();return directory===null?null:join(directory,'usage.json');};
- const inspect=deps.inspect??inspectSource;
- const rasterize=deps.rasterize??((source:RasterSource,page:number,budget:{maxPages:number})=>rasterizePage(source,page,{maxPages:budget.maxPages}));
+ const inspect=(path:string,signal?:AbortSignal)=>deps.inspect!==undefined?deps.inspect(path,{signal}):inspectSource(path,{signal});
+ const rasterize=(source:RasterSource,page:number,budget:{maxPages:number;signal?:AbortSignal})=>deps.rasterize!==undefined?deps.rasterize(source,page,budget):rasterizePage(source,page,{maxPages:budget.maxPages,signal:budget.signal});
  const refsFor=(id:string,config:OcrConfigView):Record<string,string>=>{
   if(id==='baidu')return {apiKey:config.baiduApiKeyRef??'',secretKey:config.baiduSecretKeyRef??''};
   return {secretId:config.secretIdRef,secretKey:config.secretKeyRef};
@@ -113,9 +123,11 @@ export function createOcrService(deps:OcrServiceDeps):OcrService{
     credentials:legacyCredentials,
    };
   },
-  async recognize(input){
+  async recognize(input,signal){
+   throwIfOcrAborted(signal);
    const config=deps.config();
    const state=await (deps.readState??(async()=>({enabled:false})))();
+   throwIfOcrAborted(signal);
    if(!state.enabled)throw new OcrRefusal('OCR_DISABLED','this capability is switched off in settings; turn it on before recognizing');
    const selected=input.provider??selectedProvider(config,state);
    const refs=refsFor(selected,config);
@@ -127,27 +139,32 @@ export function createOcrService(deps:OcrServiceDeps):OcrService{
    let attachmentPage:RasterPage|null=null;
    if(input.attachment!==undefined){
     if(deps.readAttachment===undefined)throw new OcrRefusal('OCR_IMAGE_UNSUPPORTED','this Host cannot read conversation image attachments');
-    attachmentPage=await deps.readAttachment(input.attachment);
+    attachmentPage=await deps.readAttachment(input.attachment,signal);
+    throwIfOcrAborted(signal);
     pages=[1];
    }else{
     if(typeof input.path!=='string'||input.path.length===0)throw new OcrRefusal('PDF_UNREADABLE','recognize requires a file path or a conversation image attachment');
-    source=await inspect(input.path);
+    source=await inspect(input.path,signal);
+    throwIfOcrAborted(signal);
     pages=input.pages!==undefined?parsePageRange(input.pages,source.pages):
      (input.page!==undefined?[input.page]:(source.kind==='image'?[1]:Array.from({length:source.pages},(_,index)=>index+1)));
    }
    if(pages.length>config.maxPages)throw new OcrRefusal('PDF_PAGE_BUDGET_EXCEEDED','this request asks for '+pages.length+' pages, the budget is '+config.maxPages+'; narrow pages (for example 1-20) or raise maxPages');
    const path=await ledgerPath();
+   throwIfOcrAborted(signal);
    const aggregated:Map<OcrChannel,{channel:OcrChannel;lines:OcrLine[];ms:number}>=new Map();
    const reconciled:ReconciledLine[]=[];
    let usageRecorded=false;
    for(const page of pages){
-    const raster=attachmentPage??await rasterize(source!,page,{maxPages:config.maxPages});
+    throwIfOcrAborted(signal);
+    const raster=attachmentPage??await rasterize(source!,page,{maxPages:config.maxPages,signal});
+    throwIfOcrAborted(signal);
     const result=await recognizeOnce({
      providers:()=>providers,
      resolveCredential:deps.resolveCredential,
      recordUsage:path===null?undefined:async entry=>{await recordUsage(path,entry);usageRecorded=true;},
      now:deps.now,
-    },{provider:selected,mode:input.mode,page:raster,refs});
+    },{provider:selected,mode:input.mode,page:raster,refs,signal});
     for(const channel of result.channels){
      const previous=aggregated.get(channel.channel);
      aggregated.set(channel.channel,{channel:channel.channel,lines:[...(previous?.lines??[]),...channel.lines],ms:(previous?.ms??0)+channel.ms});
@@ -157,16 +174,27 @@ export function createOcrService(deps:OcrServiceDeps):OcrService{
    const collected=[...aggregated.values()];
    return {provider:selected,pages,dpi:DEFAULT_DPI,channels:collected,lines:collected.flatMap(channel=>channel.lines),reconciled,usageRecorded};
   },
-  async render(input){
-   const source=await inspect(input.path);
+  async render(input,signal){
+   throwIfOcrAborted(signal);
+   const source=await inspect(input.path,signal);
+   throwIfOcrAborted(signal);
    const temporary=input.outputDirectory===undefined;
    const directory=temporary?await mkdtemp(join(tmpdir(),'omnisurge-ocr-crop-')):String(input.outputDirectory);
-   await mkdir(directory,{recursive:true,mode:0o700});
-   const box=input.box??(Array.isArray(input.polygon)&&input.polygon.length>=3?polygonToPoints(input.polygon,input.sourceDpi??DEFAULT_DPI):undefined);
-   const rendered=await (deps.render??((current:RasterSource,page:number,box:CropBox|undefined,dpi?:number)=>renderRegion(current,page,box,{dpi})))(source,input.page,box,input.dpi);
-   const target=join(directory,basename(input.path).replace(/[^A-Za-z0-9._-]/g,'_')+'-p'+input.page+'-'+Date.now()+'.png');
-   await writeFile(target,Buffer.from(rendered.bytes),{mode:0o600});
-   return {path:target,width:rendered.width,height:rendered.height,dpi:input.dpi??DEFAULT_DPI,box:box??null,temporary};
+   try{
+    await mkdir(directory,{recursive:true,mode:0o700});
+    throwIfOcrAborted(signal);
+    const box=input.box??(Array.isArray(input.polygon)&&input.polygon.length>=3?polygonToPoints(input.polygon,input.sourceDpi??DEFAULT_DPI):undefined);
+    const rendered=await (deps.render!==undefined
+     ?deps.render(source,input.page,box,input.dpi,signal)
+     :renderRegion(source,input.page,box,{dpi:input.dpi,signal}));
+    throwIfOcrAborted(signal);
+    const target=join(directory,basename(input.path).replace(/[^A-Za-z0-9._-]/g,'_')+'-p'+input.page+'-'+Date.now()+'.png');
+    await writeFile(target,Buffer.from(rendered.bytes),{mode:0o600});
+    return {path:target,width:rendered.width,height:rendered.height,dpi:input.dpi??DEFAULT_DPI,box:box??null,temporary};
+   }catch(error){
+    if(temporary)await rm(directory,{recursive:true,force:true}).catch(()=>{});
+    throw error;
+   }
   },
  };
 }

@@ -6,8 +6,15 @@ type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 const JOB_URL = 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs';
 const timeoutRefusal = (message = 'PaddleOCR request timed out') => new DocumentParseRefusal('DOCUMENT_PARSE_TIMEOUT', message);
 const abortRefusal = () => new DocumentParseRefusal('DOCUMENT_PARSE_ABORTED', 'PaddleOCR request was cancelled');
+const MAX_PROVIDER_TIMEOUT_MS = 600_000;
+function clampProviderTimeoutMs(raw: unknown): number | undefined {
+ if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return undefined;
+ return Math.max(1, Math.min(MAX_PROVIDER_TIMEOUT_MS, Math.floor(raw)));
+}
+
 /** Race one provider request against its own deadline. The losing task's later rejection is consumed here. */
 function withTimeout<T>(task: Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
+ task.catch(() => {});
  if (signal?.aborted) return Promise.reject(abortRefusal());
  let timer: ReturnType<typeof setTimeout> | undefined;
  let onAbort: (() => void) | undefined;
@@ -70,6 +77,7 @@ function throwFor(response: Response, payload: any, provider = 'PaddleOCR'): voi
 }
 async function json(fetcher: FetchLike, url: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal): Promise<any> {
  const response = await httpRequest(fetcher, url, init, timeoutMs, signal);
+ if (signal?.aborted) throw abortRefusal();
  let payload: any = null;
  try { payload = await withTimeout(response.json(), timeoutMs, signal); } catch (error) { if (error instanceof DocumentParseRefusal) throw error; payload = null; }
  throwFor(response, payload);
@@ -100,6 +108,7 @@ export class PaddleOcrDocumentParse implements DocumentParseProvider {
  constructor(private readonly fetcher: FetchLike = fetch, private readonly timeoutMs = 300000) {}
 
  async parse(request: DocumentParseRequest, credentials: Record<string, string>, signal?: AbortSignal): Promise<DocumentParseProviderResult> {
+  if (signal?.aborted) throw abortRefusal();
   const started = Date.now();
   const mode = MODES.find(candidate => candidate.id === request.mode);
   if (mode === undefined) throw new DocumentParseRefusal('DOCUMENT_PARSE_MODE_UNKNOWN', 'unknown PaddleOCR mode ' + request.mode);
@@ -107,16 +116,30 @@ export class PaddleOcrDocumentParse implements DocumentParseProvider {
   if (token.length === 0) throw new DocumentParseRefusal('DOCUMENT_PARSE_CREDENTIAL_MISSING', 'PaddleOCR requires a token');
   const model = mode.id === 'paddleocr-vl-1.6-async' ? 'PaddleOCR-VL-1.6' : mode.id === 'paddleocr-pp-ocrv6-async' ? 'PP-OCRv6' : 'PP-StructureV3';
   const options = optionalPayload(request);
-  const timeoutMs = typeof request.options?.timeoutMs === 'number' && Number.isFinite(request.options.timeoutMs) && request.options.timeoutMs > 0 ? request.options.timeoutMs : this.timeoutMs;
+  const timeoutMs = clampProviderTimeoutMs(request.options?.timeoutMs) ?? this.timeoutMs;
   if (!request.path && !request.url) throw new DocumentParseRefusal('DOCUMENT_PARSE_INPUT_REQUIRED', 'PaddleOCR requires a file path or URL');
   const headers: Record<string, string> = {authorization: 'bearer ' + token};
   let submitted: any;
   if (request.url) {
    submitted = await json(this.fetcher, JOB_URL, {method: 'POST', headers: {...headers, 'content-type': 'application/json'}, body: JSON.stringify({fileUrl: request.url, model, optionalPayload: options})}, timeoutMs, signal);
   } else {
-   const info = await stat(request.path!);
+   let info: Awaited<ReturnType<typeof stat>>;
+   try {
+    info = await stat(request.path!);
+   } catch (error) {
+    if (signal?.aborted) throw abortRefusal();
+    throw error;
+   }
+   if (signal?.aborted) throw abortRefusal();
    if (info.size > mode.maxBytes!) throw new DocumentParseRefusal('DOCUMENT_PARSE_TOO_LARGE', 'PaddleOCR accepts up to 200MB');
-   const bytes = await readFile(request.path!);
+   let bytes: Buffer;
+   try {
+    bytes = await readFile(request.path!, signal ? {signal} : undefined);
+   } catch (error) {
+    if (signal?.aborted || (error as {name?: string})?.name === 'AbortError') throw abortRefusal();
+    throw error;
+   }
+   if (signal?.aborted) throw abortRefusal();
    const form = new FormData();
    form.set('model', model);
    form.set('optionalPayload', JSON.stringify(options));
@@ -144,6 +167,7 @@ export class PaddleOcrDocumentParse implements DocumentParseProvider {
   if (jsonUrl === null) throw new DocumentParseRefusal('DOCUMENT_PARSE_PROVIDER_ERROR', 'PaddleOCR returned no result URL');
   const response = await httpRequest(this.fetcher, jsonUrl, {}, timeoutMs, signal);
   if (!response.ok) throw new DocumentParseRefusal('DOCUMENT_PARSE_RESULT_DOWNLOAD_FAILED', 'PaddleOCR result download failed');
+  if (signal?.aborted) throw abortRefusal();
   let body: string;
   try { body = await withTimeout(response.text(), timeoutMs, signal); } catch (error) { if (error instanceof DocumentParseRefusal) throw error; throw new DocumentParseRefusal('DOCUMENT_PARSE_RESULT_DOWNLOAD_FAILED', 'PaddleOCR result download failed'); }
   const lines = body.trim().split('\n').filter(Boolean);

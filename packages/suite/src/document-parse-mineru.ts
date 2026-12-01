@@ -8,7 +8,71 @@ const AGENT_BASE = 'https://mineru.net/api/v1/agent';
 const API_BASE = 'https://mineru.net/api/v4';
 /** The public flash API uses the same source header as the official mineru-open-sdk. */
 const FLASH_SOURCE = 'open-api-sdk-js';
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const timeoutRefusal = (message = 'MinerU request timed out') => new DocumentParseRefusal('DOCUMENT_PARSE_TIMEOUT', message);
+const abortRefusal = () => new DocumentParseRefusal('DOCUMENT_PARSE_ABORTED', 'MinerU request was cancelled');
+
+function sanitizeMessage(text: string, secrets: readonly string[] = []): string {
+ let out = String(text ?? '');
+ const sorted = secrets.filter(s => s.length > 0).sort((a, b) => b.length - a.length);
+ for (const secret of sorted) out = out.split(secret).join('[REDACTED]');
+ out = out.replace(/\b(?:Bearer|Basic)\s+\S+/gi, '[REDACTED]').replace(/\s+/g, ' ').trim();
+ return out.length > 300 ? out.slice(0, 297) + '...' : out;
+}
+
+const MAX_PROVIDER_TIMEOUT_MS = 600_000;
+function clampProviderTimeoutMs(raw: unknown): number | undefined {
+ if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return undefined;
+ return Math.max(1, Math.min(MAX_PROVIDER_TIMEOUT_MS, Math.floor(raw)));
+}
+
+function withTimeout<T>(task: Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
+ task.catch(() => {});
+ if (signal?.aborted) return Promise.reject(abortRefusal());
+ let timer: ReturnType<typeof setTimeout> | undefined;
+ let onAbort: (() => void) | undefined;
+ const guard = new Promise<T>((_resolve, reject) => {
+  timer = setTimeout(() => reject(timeoutRefusal()), timeoutMs);
+  if (signal !== undefined) {
+   onAbort = () => reject(abortRefusal());
+   signal.addEventListener('abort', onAbort, {once: true});
+  }
+ });
+ return Promise.race([task, guard]).finally(() => {
+  if (timer !== undefined) clearTimeout(timer);
+  if (onAbort !== undefined && signal !== undefined) signal.removeEventListener('abort', onAbort);
+ });
+}
+
+async function httpRequest(fetcher: FetchLike, url: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
+ if (signal?.aborted) throw abortRefusal();
+ const controller = new AbortController();
+ const onAbort = () => controller.abort();
+ if (signal !== undefined) {
+  if (signal.aborted) controller.abort();
+  else signal.addEventListener('abort', onAbort, {once: true});
+ }
+ const timer = setTimeout(() => controller.abort(), timeoutMs);
+ try {
+  return await withTimeout(fetcher(url, {...init, signal: controller.signal}), timeoutMs, signal);
+ } catch (error) {
+  if (error instanceof DocumentParseRefusal) throw error;
+  if (signal?.aborted) throw abortRefusal();
+  if (controller.signal.aborted) throw timeoutRefusal();
+  throw error;
+ } finally {
+  clearTimeout(timer);
+  if (signal !== undefined) signal.removeEventListener('abort', onAbort);
+ }
+}
+
+async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+ if (signal?.aborted) throw abortRefusal();
+ await new Promise<void>((resolve, reject) => {
+  const onAbort = () => {clearTimeout(timer); reject(abortRefusal());};
+  const timer = setTimeout(() => {signal?.removeEventListener('abort', onAbort); resolve();}, ms);
+  signal?.addEventListener('abort', onAbort, {once: true});
+ });
+}
 
 const MODE_AGENT: DocumentParseModeDescriptor = {
  id: 'mineru-agent', provider: 'mineru', displayKey: 'modeMineruAgent', auth: 'none', credentialRoles: [],
@@ -48,42 +112,76 @@ const option = (request: DocumentParseRequest): MineruOptions => {
   ...(typeof raw.isOcr === 'boolean' ? {isOcr: raw.isOcr} : {}),
   ...(typeof raw.enableTable === 'boolean' ? {enableTable: raw.enableTable} : {}),
   ...(typeof raw.enableFormula === 'boolean' ? {enableFormula: raw.enableFormula} : {}),
-  ...(typeof raw.timeoutMs === 'number' && Number.isFinite(raw.timeoutMs) && raw.timeoutMs > 0 ? {timeoutMs: raw.timeoutMs} : {}),
+  ...(typeof raw.timeoutMs === 'number' && Number.isFinite(raw.timeoutMs) && raw.timeoutMs > 0 ? {timeoutMs: clampProviderTimeoutMs(raw.timeoutMs)} : {}),
  };
 };
 
-function throwFor(response: Response, payload: any): void {
- if (response.ok && (!payload || payload.code === undefined || payload.code === 0 || payload.code === '0')) return;
+function throwFor(response: Response, payload: any, secrets: readonly string[] = []): void {
+ const rawCode = (payload?.code !== undefined && payload?.code !== null && payload?.code !== 0 && payload?.code !== '0')
+  ? payload.code
+  : (payload?.msgCode ?? payload?.code);
+ const hasCode = rawCode !== undefined && rawCode !== null && String(rawCode).length > 0;
+ const codeOk = !hasCode || rawCode === 0 || rawCode === '0';
+ if (response.ok && payload?.success !== false && codeOk) return;
+ const upstreamCode = hasCode ? String(rawCode) : null;
  const status = response.status;
- const business = payload?.code === undefined ? undefined : BUSINESS_ERRORS[String(payload.code)];
+ const business = upstreamCode === null ? undefined : BUSINESS_ERRORS[upstreamCode];
  const code = business?.code ?? (status === 401 || status === 403 ? 'DOCUMENT_PARSE_AUTH_FAILED' : status === 429 ? 'DOCUMENT_PARSE_RATE_LIMITED' : 'DOCUMENT_PARSE_PROVIDER_ERROR');
  const retryAfter = business?.retryAfter ?? (status === 429 ? 60 : null);
- throw new DocumentParseRefusal(code, 'MinerU refused with HTTP ' + status + (payload?.msg ? ': ' + String(payload.msg) : ''), retryAfter === null ? undefined : {retryAfter});
+ const rawMsg = typeof payload?.msg === 'string' ? payload.msg : (typeof payload?.message === 'string' ? payload.message : '');
+ const cleanMsg = rawMsg ? sanitizeMessage(rawMsg, secrets) : '';
+ const summary = 'MinerU refused with HTTP ' + status + (upstreamCode !== null ? ' [' + upstreamCode + ']' : '') + (cleanMsg ? ': ' + cleanMsg : '');
+ throw new DocumentParseRefusal(code, sanitizeMessage(summary, secrets), {
+  ...(retryAfter === null ? {} : {retryAfter}),
+  upstreamCode,
+ });
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
- let timer: ReturnType<typeof setTimeout> | undefined;
- try { return await Promise.race([promise, new Promise<T>((_resolve, reject) => { timer = setTimeout(() => reject(new DocumentParseRefusal('DOCUMENT_PARSE_TIMEOUT', 'MinerU request timed out')), timeoutMs); })]);}
- finally { if (timer !== undefined) clearTimeout(timer); }
-}
-
-async function json(fetcher: FetchLike, url: string, init: RequestInit, timeoutMs = 300000): Promise<any> {
- const response = await withTimeout(fetcher(url, init), timeoutMs);
+async function json(fetcher: FetchLike, url: string, init: RequestInit, timeoutMs = 300000, signal?: AbortSignal, secrets: readonly string[] = []): Promise<any> {
+ const response = await httpRequest(fetcher, url, init, timeoutMs, signal);
+ if (signal?.aborted) throw abortRefusal();
  let payload: any = null;
- try { payload = await withTimeout(response.json(), timeoutMs); } catch (error) { if (error instanceof DocumentParseRefusal) throw error; payload = null; }
- throwFor(response, payload);
+ try { payload = await withTimeout(response.json(), timeoutMs, signal); } catch (error) { if (error instanceof DocumentParseRefusal) throw error; payload = null; }
+ throwFor(response, payload, secrets);
  return payload;
 }
 
-async function putBytes(fetcher: FetchLike, url: string, bytes: Uint8Array, timeoutMs = 300000): Promise<void> {
- const response = await withTimeout(fetcher(url, {method: 'PUT', body: bytes as unknown as BodyInit}), timeoutMs);
+async function submitJson(
+ fetcher: FetchLike,
+ url: string,
+ init: RequestInit,
+ deadline: number,
+ queueRetryDelaysMs: readonly number[],
+ signal?: AbortSignal,
+ secrets: readonly string[] = [],
+): Promise<any> {
+ for (let attempt = 0; ; attempt += 1) {
+  if (signal?.aborted) throw abortRefusal();
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw timeoutRefusal();
+  try {
+   return await json(fetcher, url, init, remaining, signal, secrets);
+  } catch (error) {
+   const retryable = error instanceof DocumentParseRefusal && error.code === 'DOCUMENT_PARSE_PROVIDER_QUEUE_UNAVAILABLE';
+   const delay = queueRetryDelaysMs[attempt];
+   if (!retryable || delay === undefined || !Number.isFinite(delay) || delay < 0 || signal?.aborted) throw error;
+   const left = deadline - Date.now();
+   if (left <= delay) throw error;
+   await sleep(delay, signal);
+  }
+ }
+}
+
+async function putBytes(fetcher: FetchLike, url: string, bytes: Uint8Array, timeoutMs = 300000, signal?: AbortSignal): Promise<void> {
+ const response = await httpRequest(fetcher, url, {method: 'PUT', body: bytes as unknown as BodyInit}, timeoutMs, signal);
  if (!response.ok) throw new DocumentParseRefusal('DOCUMENT_PARSE_UPLOAD_FAILED', 'MinerU file upload failed with HTTP ' + response.status);
 }
 
-async function downloadText(fetcher: FetchLike, url: string, timeoutMs: number): Promise<string> {
- const response = await withTimeout(fetcher(url), timeoutMs);
+async function downloadText(fetcher: FetchLike, url: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
+ const response = await httpRequest(fetcher, url, {}, timeoutMs, signal);
  if (!response.ok) throw new DocumentParseRefusal('DOCUMENT_PARSE_RESULT_DOWNLOAD_FAILED', 'MinerU markdown download failed');
- return withTimeout(response.text(), timeoutMs);
+ if (signal?.aborted) throw abortRefusal();
+ return withTimeout(response.text(), timeoutMs, signal);
 }
 
 /** A result ZIP can contain the source PDF; cap what we pull into memory. */
@@ -177,27 +275,50 @@ function zipPages(bytes:Uint8Array,entries:ZipEntry[]): {extracted:number;total:
  return null;
 }
 
-async function downloadBytes(fetcher:FetchLike,url:string,timeoutMs:number):Promise<Uint8Array>{
+async function downloadBytes(fetcher:FetchLike,url:string,timeoutMs:number,signal?:AbortSignal):Promise<Uint8Array>{
  let response:Response;
- try{response=await withTimeout(fetcher(url),timeoutMs);}
+ try{response=await httpRequest(fetcher,url,{},timeoutMs,signal);}
  catch(error){if(error instanceof DocumentParseRefusal)throw error;throw new DocumentParseRefusal('DOCUMENT_PARSE_RESULT_DOWNLOAD_FAILED','MinerU result ZIP download failed');}
  if(!response.ok)throw new DocumentParseRefusal('DOCUMENT_PARSE_RESULT_DOWNLOAD_FAILED','MinerU result ZIP download failed');
  const declared=Number(response.headers.get('content-length')??0);
  if(Number.isFinite(declared)&&declared>MAX_RESULT_ZIP_BYTES)throw new DocumentParseRefusal('DOCUMENT_PARSE_RESULT_DOWNLOAD_FAILED','MinerU result ZIP is too large');
+ if(signal?.aborted)throw abortRefusal();
  let buffer:ArrayBuffer;
- try{buffer=await withTimeout(response.arrayBuffer(),timeoutMs);}
+ try{buffer=await withTimeout(response.arrayBuffer(),timeoutMs,signal);}
  catch(error){if(error instanceof DocumentParseRefusal)throw error;throw new DocumentParseRefusal('DOCUMENT_PARSE_RESULT_DOWNLOAD_FAILED','MinerU result ZIP download failed');}
  if(buffer.byteLength>MAX_RESULT_ZIP_BYTES)throw new DocumentParseRefusal('DOCUMENT_PARSE_RESULT_DOWNLOAD_FAILED','MinerU result ZIP is too large');
  return new Uint8Array(buffer);
 }
 
+function nonEmptyUrl(...candidates: unknown[]): string | null {
+ for (const value of candidates) {
+  if (typeof value === 'string') {
+   const trimmed = value.trim();
+   if (trimmed.length > 0) return trimmed;
+  }
+ }
+ return null;
+}
+
 interface Polled {state: string; markdownUrl: string | null; zipUrl: string | null; pages: {extracted: number; total: number} | null; error: string | null; errorCode: string | null; requestId: string | null;}
-async function poll(fetcher: FetchLike, url: string, headers: Record<string, string>, timeoutMs: number, batch = false, queueMessage = 'MinerU task stayed in the provider queue and did not start in time'): Promise<Polled> {
+async function poll(
+ fetcher: FetchLike,
+ url: string,
+ headers: Record<string, string>,
+ deadline: number,
+ batch = false,
+ queueMessage = 'MinerU task stayed in the provider queue and did not start in time',
+ signal?: AbortSignal,
+ secrets: readonly string[] = [],
+): Promise<Polled> {
  const started = Date.now();
  let lastState = '';
  let lastPages: {extracted: number; total: number} | null = null;
- while (Date.now() - started <= timeoutMs) {
-  const payload = await json(fetcher, url, {headers}, timeoutMs);
+ while (true) {
+  if (signal?.aborted) throw abortRefusal();
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) break;
+  const payload = await json(fetcher, url, {headers}, remaining, signal, secrets);
   const envelope = payload?.data ?? {};
   const data = batch ? (Array.isArray(envelope.extract_result) ? envelope.extract_result[0] ?? {} : {}) : envelope;
   const state = String(data.state ?? '');
@@ -205,24 +326,38 @@ async function poll(fetcher: FetchLike, url: string, headers: Record<string, str
   const progress = data.extract_progress ?? data.extractProgress;
   const pages: {extracted: number; total: number} | null = progress === undefined ? lastPages : {extracted: Number(progress.extracted_pages ?? progress.extractedPages ?? 0) || 0, total: Number(progress.total_pages ?? progress.totalPages ?? 0) || 0};
   lastPages = pages;
-  if (state === 'done') return {state, markdownUrl: typeof data.markdown_url === 'string' ? data.markdown_url : (typeof data.markdownUrl === 'string' ? data.markdownUrl : null), zipUrl: typeof data.full_zip_url === 'string' ? data.full_zip_url : (typeof data.zipUrl === 'string' ? data.zipUrl : null), pages, error: null, errorCode: null, requestId: typeof data.task_id === 'string' ? data.task_id : (typeof envelope.batch_id === 'string' ? envelope.batch_id : null)};
+  if (state === 'done') return {state, markdownUrl: nonEmptyUrl(data.markdown_url, data.markdownUrl), zipUrl: nonEmptyUrl(data.full_zip_url, data.zipUrl), pages, error: null, errorCode: null, requestId: typeof data.task_id === 'string' ? data.task_id : (typeof envelope.batch_id === 'string' ? envelope.batch_id : null)};
   if (state === 'failed') return {state, markdownUrl: null, zipUrl: null, pages, error: String(data.err_msg ?? data.errorMsg ?? 'MinerU task failed'), errorCode: data.err_code === undefined && data.errorCode === undefined ? null : String(data.err_code ?? data.errorCode), requestId: typeof data.task_id === 'string' ? data.task_id : null};
-  await sleep(3000);
+  const left = deadline - Date.now();
+  if (left <= 0) break;
+  const waitMs = Math.min(3000, left);
+  await sleep(waitMs, signal);
+  if (waitMs === left) break;
  }
- if (lastState === 'pending') throw new DocumentParseRefusal('DOCUMENT_PARSE_PROVIDER_QUEUE_UNAVAILABLE', queueMessage, {retryAfter: 300});
- throw new DocumentParseRefusal('DOCUMENT_PARSE_TIMEOUT', 'MinerU task did not finish in time');
+ const elapsedSeconds = ((Date.now() - started) / 1000).toFixed(1);
+ const stateLabel = lastState || 'unknown';
+ if (lastState === 'pending') throw new DocumentParseRefusal('DOCUMENT_PARSE_PROVIDER_QUEUE_UNAVAILABLE', `${queueMessage} (state=${stateLabel}, elapsed=${elapsedSeconds}s)`, {retryAfter: 300});
+ throw new DocumentParseRefusal('DOCUMENT_PARSE_TIMEOUT', `MinerU task did not finish in time (state=${stateLabel}, elapsed=${elapsedSeconds}s)`);
 }
 
 export class MineruDocumentParse implements DocumentParseProvider {
  readonly descriptor = MINERU_DESCRIPTOR;
- constructor(private readonly fetcher: FetchLike = fetch, private readonly timeoutMs = 300000) {}
+ constructor(
+  private readonly fetcher: FetchLike = fetch,
+  private readonly timeoutMs = 300000,
+  private readonly queueRetryDelaysMs: readonly number[] = [2000, 4000],
+ ) {}
 
- async parse(request: DocumentParseRequest, credentials: Record<string, string>): Promise<DocumentParseProviderResult> {
+ async parse(request: DocumentParseRequest, credentials: Record<string, string>, signal?: AbortSignal): Promise<DocumentParseProviderResult> {
+  if (signal?.aborted) throw abortRefusal();
   const started = Date.now();
   const mode = request.mode;
   if (mode !== 'mineru-agent' && mode !== 'mineru-api') throw new DocumentParseRefusal('DOCUMENT_PARSE_MODE_UNKNOWN', 'unknown MinerU mode ' + mode);
   const opts = option(request);
   const timeoutMs = opts.timeoutMs ?? this.timeoutMs;
+  const deadline = started + timeoutMs;
+  const remainingBudget = () => Math.max(1, deadline - Date.now());
+  const secrets = mode === 'mineru-api' && typeof credentials.apiKey === 'string' && credentials.apiKey.length > 0 ? [credentials.apiKey] : [];
   const modelVersion = mode === 'mineru-api' ? (opts.modelVersion ?? 'pipeline') : 'pipeline';
   const agentCommon: Record<string, unknown> = {
    ...(opts.language === undefined ? {} : {language: opts.language}),
@@ -246,59 +381,66 @@ export class MineruDocumentParse implements DocumentParseProvider {
   let task: Polled;
   if (mode === 'mineru-agent') {
    if (request.url) {
-    const submitted = await json(this.fetcher, AGENT_BASE + '/parse/url', {method: 'POST', headers: {'content-type': 'application/json', source: FLASH_SOURCE, accept: '*/*'}, body: JSON.stringify({url: request.url, file_name: basename(new URL(request.url).pathname), ...agentCommon})}, timeoutMs);
+    const submitted = await submitJson(this.fetcher, AGENT_BASE + '/parse/url', {method: 'POST', headers: {'content-type': 'application/json', source: FLASH_SOURCE, accept: '*/*'}, body: JSON.stringify({url: request.url, file_name: basename(new URL(request.url).pathname), ...agentCommon})}, deadline, this.queueRetryDelaysMs, signal, secrets);
     const taskId = String(submitted?.data?.task_id ?? '');
     if (!taskId) throw new DocumentParseRefusal('DOCUMENT_PARSE_PROVIDER_ERROR', 'MinerU did not return a task id');
-    task = await poll(this.fetcher, AGENT_BASE + '/parse/' + encodeURIComponent(taskId), {}, timeoutMs, false, 'MinerU public Agent queue did not start the task in time');
+    task = await poll(this.fetcher, AGENT_BASE + '/parse/' + encodeURIComponent(taskId), {}, deadline, false, 'MinerU public Agent queue did not start the task in time', signal, secrets);
    } else {
     if (!request.path) throw new DocumentParseRefusal('DOCUMENT_PARSE_INPUT_REQUIRED', 'MinerU requires a file path or URL');
     const info = await stat(request.path);
     if (info.size > MODE_AGENT.maxBytes!) throw new DocumentParseRefusal('DOCUMENT_PARSE_TOO_LARGE', 'MinerU agent mode accepts up to 10MB');
     const bytes = await readFile(request.path);
-    const submitted = await json(this.fetcher, AGENT_BASE + '/parse/file', {method: 'POST', headers: {'content-type': 'application/json', source: FLASH_SOURCE, accept: '*/*'}, body: JSON.stringify({file_name: basename(request.path), ...agentCommon})}, timeoutMs);
+    if (signal?.aborted) throw abortRefusal();
+    const submitted = await submitJson(this.fetcher, AGENT_BASE + '/parse/file', {method: 'POST', headers: {'content-type': 'application/json', source: FLASH_SOURCE, accept: '*/*'}, body: JSON.stringify({file_name: basename(request.path), ...agentCommon})}, deadline, this.queueRetryDelaysMs, signal, secrets);
     const taskId = String(submitted?.data?.task_id ?? '');
     const uploadUrl = String(submitted?.data?.file_url ?? '');
     if (!taskId || !uploadUrl) throw new DocumentParseRefusal('DOCUMENT_PARSE_PROVIDER_ERROR', 'MinerU did not return an upload URL');
-    await putBytes(this.fetcher, uploadUrl, bytes, timeoutMs);
-    task = await poll(this.fetcher, AGENT_BASE + '/parse/' + encodeURIComponent(taskId), {}, timeoutMs, false, 'MinerU public Agent queue did not start the task in time');
+    await putBytes(this.fetcher, uploadUrl, bytes, remainingBudget(), signal);
+    task = await poll(this.fetcher, AGENT_BASE + '/parse/' + encodeURIComponent(taskId), {}, deadline, false, 'MinerU public Agent queue did not start the task in time', signal, secrets);
    }
   } else {
    const headers: Record<string, string> = {'content-type': 'application/json', authorization: 'Bearer ' + (credentials.apiKey ?? '')};
    if (request.url) {
-    const submitted = await json(this.fetcher, API_BASE + '/extract/task', {method: 'POST', headers, body: JSON.stringify({url: request.url, model_version: modelVersion, ...apiCommon})}, timeoutMs);
+    const submitted = await submitJson(this.fetcher, API_BASE + '/extract/task', {method: 'POST', headers, body: JSON.stringify({url: request.url, model_version: modelVersion, ...apiCommon})}, deadline, this.queueRetryDelaysMs, signal, secrets);
     const taskId = String(submitted?.data?.task_id ?? '');
     if (!taskId) throw new DocumentParseRefusal('DOCUMENT_PARSE_PROVIDER_ERROR', 'MinerU did not return a task id');
-    task = await poll(this.fetcher, API_BASE + '/extract/task/' + encodeURIComponent(taskId), {authorization: headers.authorization}, timeoutMs);
+    task = await poll(this.fetcher, API_BASE + '/extract/task/' + encodeURIComponent(taskId), {authorization: headers.authorization}, deadline, false, undefined, signal, secrets);
    } else {
     if (!request.path) throw new DocumentParseRefusal('DOCUMENT_PARSE_INPUT_REQUIRED', 'MinerU requires a file path or URL');
     const info = await stat(request.path);
     if (info.size > MODE_API.maxBytes!) throw new DocumentParseRefusal('DOCUMENT_PARSE_TOO_LARGE', 'MinerU API mode accepts up to 200MB');
     const bytes = await readFile(request.path);
-    const submitted = await json(this.fetcher, API_BASE + '/file-urls/batch', {method: 'POST', headers, body: JSON.stringify({files: [{
+    if (signal?.aborted) throw abortRefusal();
+    const submitted = await submitJson(this.fetcher, API_BASE + '/file-urls/batch', {method: 'POST', headers, body: JSON.stringify({files: [{
      name: basename(request.path),
      ...(opts.pageRange === undefined ? {} : {page_ranges: opts.pageRange}),
      ...(opts.isOcr === undefined ? {} : {is_ocr: opts.isOcr}),
-    }], model_version: modelVersion, ...apiBatchCommon})}, timeoutMs);
+    }], model_version: modelVersion, ...apiBatchCommon})}, deadline, this.queueRetryDelaysMs, signal, secrets);
     const batchId = String(submitted?.data?.batch_id ?? '');
     const uploadUrl = String(submitted?.data?.file_urls?.[0] ?? '');
     if (!batchId || !uploadUrl) throw new DocumentParseRefusal('DOCUMENT_PARSE_PROVIDER_ERROR', 'MinerU did not return an upload URL');
-    await putBytes(this.fetcher, uploadUrl, bytes, timeoutMs);
-    task = await poll(this.fetcher, API_BASE + '/extract-results/batch/' + encodeURIComponent(batchId), {authorization: headers.authorization}, timeoutMs, true);
+    await putBytes(this.fetcher, uploadUrl, bytes, remainingBudget(), signal);
+    task = await poll(this.fetcher, API_BASE + '/extract-results/batch/' + encodeURIComponent(batchId), {authorization: headers.authorization}, deadline, true, undefined, signal, secrets);
    }
   }
   if (task.error !== null) {
    const mapped = task.errorCode === null ? undefined : BUSINESS_ERRORS[task.errorCode];
-   throw new DocumentParseRefusal(mapped?.code ?? 'DOCUMENT_PARSE_TASK_FAILED', task.error, mapped?.retryAfter === undefined ? undefined : {retryAfter: mapped.retryAfter});
+   throw new DocumentParseRefusal(mapped?.code ?? 'DOCUMENT_PARSE_TASK_FAILED', sanitizeMessage(task.error, secrets), {
+    ...(mapped?.retryAfter === undefined ? {} : {retryAfter: mapped.retryAfter}),
+    upstreamCode: task.errorCode,
+   });
   }
-  if ((task.markdownUrl === null || task.markdownUrl.trim().length === 0) && (task.zipUrl === null || task.zipUrl.trim().length === 0)) throw new DocumentParseRefusal('DOCUMENT_PARSE_RESULT_MISSING', 'MinerU reported done without a markdown or zip result URL');
+  const markdownUrl = nonEmptyUrl(task.markdownUrl);
+  const zipUrl = nonEmptyUrl(task.zipUrl);
+  if (markdownUrl === null && zipUrl === null) throw new DocumentParseRefusal('DOCUMENT_PARSE_RESULT_MISSING', 'MinerU reported done without a markdown or zip result URL');
   const maxPages = mode === 'mineru-agent' ? MODE_AGENT.maxPages : MODE_API.maxPages;
   if (task.pages !== null && maxPages !== null && task.pages.total > maxPages) throw new DocumentParseRefusal('DOCUMENT_PARSE_TOO_MANY_PAGES', 'MinerU document exceeds the mode page limit');
-  let markdown = task.markdownUrl === null ? null : await downloadText(this.fetcher, task.markdownUrl, timeoutMs);
+  let markdown = markdownUrl === null ? null : await downloadText(this.fetcher, markdownUrl, remainingBudget(), signal);
   let pages = task.pages;
   const warnings: string[] = [];
-  if (markdown === null && task.zipUrl !== null) {
+  if (markdown === null && zipUrl !== null) {
    try {
-    const bytes = await downloadBytes(this.fetcher, task.zipUrl, timeoutMs);
+    const bytes = await downloadBytes(this.fetcher, zipUrl, remainingBudget(), signal);
     const entries = zipEntries(bytes);
     const full = zipText(bytes, entries, name => /(^|\/)full\.md$/i.test(name));
     if (full === null || full.text.trim().length === 0) throw new Error('MinerU result ZIP has no full.md');
@@ -314,6 +456,6 @@ export class MineruDocumentParse implements DocumentParseProvider {
     warnings.push('DOCUMENT_PARSE_ZIP_EXTRACT_FAILED');
    }
   }
-  return {pages, markdown, artifacts: task.zipUrl === null ? [] : [{name: 'mineru-result.zip', url: task.zipUrl, mediaType: 'application/zip'}], requestId: task.requestId, ms: Date.now() - started, ...(warnings.length === 0 ? {} : {warnings})};
+  return {pages, markdown, artifacts: zipUrl === null ? [] : [{name: 'mineru-result.zip', url: zipUrl, mediaType: 'application/zip'}], requestId: task.requestId, ms: Date.now() - started, ...(warnings.length === 0 ? {} : {warnings})};
  }
 }

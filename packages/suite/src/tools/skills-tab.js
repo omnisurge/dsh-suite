@@ -1,6 +1,6 @@
 /** Skills management tab for the Capabilities & Connections panel (ADR-026/027/051/123). Extracted per ADR-117 D4. */
 import * as React from 'react';
-import {ActionGroup,Badge,Banner,Button,Card,Disclosure,Drawer,EmptyState,Field,KeyValueList,ListRow,SearchInput,Select,StatusLine,Switch,TextArea,TextInput,showConfirm,showToast} from '@omnisurge/dsh-ui';
+import {ActionGroup,Badge,Banner,Button,CapsuleSwitch,Card,Disclosure,Drawer,EmptyState,Field,KeyValueList,ListGroup,ListRow,SearchInput,Select,StatusLine,Switch,TextArea,TextInput,showConfirm,showToast,useListGroupCollapse} from '@omnisurge/dsh-ui';
 import {fillTemplate as fill} from '../shared/client-copy.js';
 import {DiagnosticDisclosure} from '../shared/DiagnosticDisclosure.js';
 import {SOURCE_WORDS,maskedSkillPath,mutationRaw,skillsFormDirty,skillsMutationSentence,skillsReadOnlyReasonKey,skillsSentence} from './client-format.js';
@@ -18,6 +18,19 @@ const skillWritable=skill=>{
 /** The source also names the root. removeSkill/readSkill without a scope search the user root only, so a project
  * row must pass 'project' or the Host answers skills/not-editable. Unwritable sources never reach these calls. */
 const skillScopeOf=source=>source==='user-dsh'?'user':source==='project-dsh'?'project':undefined;
+const skillSourceGroup=skill=>{
+  const source=typeof skill?.source==='string'?skill.source:'';
+  if(source==='user-dsh'||source==='user-agents')return 'user';
+  if(source==='project-dsh'||source==='project-agents')return 'project';
+  if(source==='custom')return 'custom';
+  return 'builtin';
+};
+const SKILLS_GROUP_DEFS=[
+  {key:'user',titleKey:'skillsGroupUser',metaKey:'skillsGroupUserMeta'},
+  {key:'project',titleKey:'skillsGroupProject',metaKey:'skillsGroupProjectMeta'},
+  {key:'custom',titleKey:'skillsGroupCustom',metaKey:null},
+  {key:'builtin',titleKey:'skillsGroupBuiltin',metaKey:'skillsGroupBuiltinMeta'},
+];
 
 /**
  * The skills tab: two-card overview + list structure (ADR-123) with create/edit/delete.
@@ -31,6 +44,7 @@ const skillScopeOf=source=>source==='user-dsh'?'user':source==='project-dsh'?'pr
 export function SkillsTab(props){
   const t=props.t,skillsT=props.skillsT,slot=props.panel,start=props.start,mutate=props.mutate;
   const [filter,setFilter]=React.useState('');
+  const [sourceFilter,setSourceFilter]=React.useState('all');
   const [form,setForm]=React.useState(null);
   const [values,setValues]=React.useState(null);
   const [initialValues,setInitialValues]=React.useState(null);
@@ -41,6 +55,7 @@ export function SkillsTab(props){
   const [removing,setRemoving]=React.useState(null);
   const confirmRef=React.useRef(null);
   const openerRef=React.useRef(null);
+  const topErrorRef=React.useRef(null);
   const wasFormOpenRef=React.useRef(false);
   const onDirtyChangeRef=React.useRef(props.onDirtyChange);
   onDirtyChangeRef.current=props.onDirtyChange;
@@ -70,10 +85,29 @@ export function SkillsTab(props){
   const roots=catalog!==null&&catalog.roots!==null&&typeof catalog.roots==='object'?catalog.roots:{};
   const userRoot=typeof roots.user==='string'&&roots.user.length>0?roots.user:null;
   const projectRoot=typeof roots.project==='string'&&roots.project.length>0?roots.project:null;
+  const sourceCounts={user:0,project:0,custom:0,builtin:0};
+  for(const skill of skills){sourceCounts[skillSourceGroup(skill)]+=1;}
+  const effectiveSourceFilter=sourceFilter==='custom'&&sourceCounts.custom===0?'all':sourceFilter;
+  React.useEffect(()=>{if(sourceFilter==='custom'&&sourceCounts.custom===0)setSourceFilter('all');},[sourceFilter,sourceCounts.custom]);
+  const sourceFiltered=effectiveSourceFilter==='all'?skills:skills.filter(skill=>skillSourceGroup(skill)===effectiveSourceFilter);
   const query=filter.trim().toLowerCase();
-  const visible=query.length===0?skills:skills.filter(skill=>{
-    const haystack=[skill.name,skill.description,skill.whenToUse].filter(value=>typeof value==='string').join('\n').toLowerCase();
+  const visible=query.length===0?sourceFiltered:sourceFiltered.filter(skill=>{
+    const haystack=[skill.name,skill.description,skill.whenToUse,skill.path].filter(value=>typeof value==='string').join('\n').toLowerCase();
     return haystack.includes(query);
+  });
+  const visibleGroups=SKILLS_GROUP_DEFS
+    .map(def=>({
+      key:def.key,
+      title:t(def.titleKey),
+      meta:def.metaKey?t(def.metaKey):undefined,
+      items:visible.filter(skill=>skillSourceGroup(skill)===def.key),
+    }))
+    .filter(group=>group.items.length>0);
+  const skillsGrouped=effectiveSourceFilter==='all'&&visibleGroups.length>=2;
+  const collapse=useListGroupCollapse({
+    groupKeys:visibleGroups.map(group=>group.key),
+    defaultCollapsedKeys:['builtin'],
+    searchActive:query.length>0,
   });
   const sentence=skillsSentence(skillsT,slot.issue);
   const sources=new Set(skills.filter(skill=>typeof skill.source==='string'&&skill.source.length>0).map(skill=>skill.source)).size;
@@ -107,6 +141,21 @@ export function SkillsTab(props){
     setInitialValues(snapshot);
     setForm({mode:'add',document:null});
   };
+  const notifyActionFailure=sentence=>{
+    showToast({
+      text:sentence,
+      kind:'skills-inline-error',
+      tone:'danger',
+      closeLabel:t('closeToast'),
+      action:{
+        label:t('viewDetails'),
+        run:()=>{
+          const reduced=typeof window!=='undefined'&&typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          topErrorRef.current?.scrollIntoView?.({behavior:reduced?'auto':'smooth',block:'center'});
+        },
+      },
+    });
+  };
   const openEdit=async(skill,event)=>{
     openerRef.current=event?.currentTarget instanceof HTMLElement?event.currentTarget:null;
     setActionIssue(null);setSaveIssue(null);setOpening(String(skill.name));
@@ -127,7 +176,9 @@ export function SkillsTab(props){
       setForm({mode:'edit',document});
     }catch(failed){
       openerRef.current=null;
-      setActionIssue({sentence:skillsMutationSentence(t,failed),raw:mutationRaw(failed)});
+      const sentence=skillsMutationSentence(t,failed);
+      setActionIssue({sentence,raw:mutationRaw(failed)});
+      notifyActionFailure(sentence);
     }finally{
       setOpening(null);
     }
@@ -172,7 +223,9 @@ export function SkillsTab(props){
       showToast({text:fill(t('skillsRemovedToast'),{action:t('skillsDeleted'),name}),kind:'skills-mutation',tone:'ok',closeLabel:t('closeToast')});
       start();
     }catch(failed){
-      setActionIssue({sentence:skillsMutationSentence(t,failed),raw:mutationRaw(failed)});
+      const sentence=skillsMutationSentence(t,failed);
+      setActionIssue({sentence,raw:mutationRaw(failed)});
+      notifyActionFailure(sentence);
     }finally{
       setRemoving(null);
     }
@@ -207,6 +260,9 @@ export function SkillsTab(props){
       closeLabel:t('closeToast'),
       busy:savePhase==='saving',
       onClose:()=>requestCloseForm(),
+      footerNotice:saveIssue===null?undefined:h(Banner,{tone:'err',role:'alert','data-testid':'skills-save-failure'},
+        h('span',{'data-testid':'skills-save-error'},saveIssue.sentence),
+        h(DiagnosticDisclosure,{testId:'skills-save-raw',title:t('rawDetails'),text:saveIssue.raw})),
       footer:h(ActionGroup,{align:'end',stackOnMobile:true},
         h(Button,{variant:'ghost',disabled:savePhase==='saving',onClick:requestCloseForm,'data-testid':'skills-form-cancel'},t('cancel')),
         h(Button,{variant:'primary',busy:savePhase==='saving',onClick:()=>{void submit();},'data-testid':'skills-form-save'},savePhase==='saving'?t('saving'):t('save'))),
@@ -232,10 +288,7 @@ export function SkillsTab(props){
             scopeRoot===null?null:h('p',{className:'omni-ui-hint'},h('code',{className:'omni-ui-mono','data-testid':'skills-form-scope-path'},scopeRoot)),
             values.scope==='project'?h('p',{className:'omni-ui-hint','data-testid':'skills-form-scope-note'},skillsT('scopeProjectNote')):null,
             add&&projectRoot===null?h('p',{className:'omni-ui-hint','data-testid':'skills-form-scope-unavailable'},skillsT('scopeProjectUnavailable')):null),
-          document!==null&&typeof document.path==='string'&&document.path.length>0?h(KeyValueList,{items:[{label:skillsT('path'),value:document.path,mono:true,copy:document.path,copyLabel:skillsT('copyPath'),copiedLabel:skillsT('copiedPath'),'data-value-testid':'skills-form-path'}]}):null),
-        saveIssue===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'skills-save-failure'},
-          h('span',{'data-testid':'skills-save-error'},saveIssue.sentence),
-          h(DiagnosticDisclosure,{testId:'skills-save-raw',title:t('rawDetails'),text:saveIssue.raw}))));
+          document!==null&&typeof document.path==='string'&&document.path.length>0?h(KeyValueList,{items:[{label:skillsT('path'),value:document.path,mono:true,copy:document.path,copyLabel:skillsT('copyPath'),copiedLabel:skillsT('copiedPath'),'data-value-testid':'skills-form-path'}]}):null)));
   };
   const skillsProviderWord=skill=>{
     const provider=typeof skill.provider==='string'&&skill.provider.length>0?skill.provider:null;
@@ -307,17 +360,17 @@ export function SkillsTab(props){
     },
       writable?null:h('p',{key:'ro-hint',id:'skills-ro-hint-'+name,className:'omni-ui-hint','data-testid':'skills-readonly-'+name},t(readOnlyReason)),
       h('div',{key:'facts-zone',className:'omni-ui-listFacts','data-testid':'skills-facts-zone-'+name},
-        when===null?null:h('p',{className:'omni-ui-hint','data-testid':'skills-when-'+name},t('whenToUse')+': '+when),
-        path===null?null:h(KeyValueList,{items:[{
-          label:skillsT('path'),
-          value:path,
-          mono:true,
-          copy:path,
-          copyLabel:skillsT('copyPath'),
-          copiedLabel:skillsT('copiedPath'),
-          'data-value-testid':'skills-path-'+name,
-        }]}),
         h(Disclosure,{'data-testid':'skills-details-'+name,title:t('details')},
+          when===null?null:h('p',{className:'omni-ui-hint','data-testid':'skills-when-'+name},t('whenToUse')+': '+when),
+          path===null?null:h(KeyValueList,{items:[{
+            label:skillsT('path'),
+            value:path,
+            mono:true,
+            copy:path,
+            copyLabel:skillsT('copyPath'),
+            copiedLabel:skillsT('copiedPath'),
+            'data-value-testid':'skills-path-'+name,
+          }]}),
           h(KeyValueList,{'data-testid':'skills-facts-'+name,items:facts}))));
   };
   return h('section',{className:'omni-ui-stack','data-testid':'skills-section','aria-label':t('title')},
@@ -332,9 +385,10 @@ export function SkillsTab(props){
       sentence===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'skills-failure-block'},
         h('span',{'data-testid':'skills-failure'},sentence),
         h(DiagnosticDisclosure,{testId:'skills-failure-raw',title:t('rawDetails'),text:String(slot.issue?.raw??'')})),
-      actionIssue===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'skills-action-failure'},
-        h('span',{'data-testid':'skills-action-error'},actionIssue.sentence),
-        h(DiagnosticDisclosure,{testId:'skills-action-raw',title:t('rawDetails'),text:actionIssue.raw}))),
+      actionIssue===null?null:h('div',{ref:topErrorRef,className:'omni-ui-stack'},
+        h(Banner,{tone:'err',role:'alert','data-testid':'skills-action-failure'},
+          h('span',{'data-testid':'skills-action-error'},actionIssue.sentence),
+          h(DiagnosticDisclosure,{testId:'skills-action-raw',title:t('rawDetails'),text:actionIssue.raw})))),
     h(Card,{
       'data-testid':'skills-list-card',
       title:t('skillsListTitle'),
@@ -349,23 +403,60 @@ export function SkillsTab(props){
           ?h('p',{className:'omni-ui-hint','data-testid':'skills-read-failed-hint'},t('skillsReadFailedBody'))
           :skills.length>0
             ?h(React.Fragment,null,
-              h(SearchInput,{
-                name:'skills-filter',
-                'aria-label':skillsT('filterLabel'),
-                placeholder:skillsT('filterPlaceholder'),
-                value:filter,
-                onChange:event=>setFilter(event.target.value),
-                'data-testid':'skills-filter',
-              }),
+              h('div',{className:'omni-ui-filterBar','data-testid':'skills-filter-bar'},
+                h(SearchInput,{
+                  name:'skills-filter',
+                  'aria-label':skillsT('filterLabel'),
+                  placeholder:skillsT('filterPlaceholder'),
+                  value:filter,
+                  onChange:event=>setFilter(event.target.value),
+                  'data-testid':'skills-filter',
+                }),
+                h('div',{className:'omni-ui-filterRow'},
+                  h('div',{'data-testid':'skills-source-filter'},
+                    h(CapsuleSwitch,{
+                      value:effectiveSourceFilter,
+                      'aria-label':t('skillsSourceFilterLabel'),
+                      options:[
+                        {id:'all',label:fill(t('skillsFilterAll'),{count:String(skills.length)})},
+                        {id:'user',label:fill(t('skillsFilterUser'),{count:String(sourceCounts.user)})},
+                        {id:'project',label:fill(t('skillsFilterProject'),{count:String(sourceCounts.project)})},
+                        ...(sourceCounts.custom>0?[{id:'custom',label:fill(t('skillsFilterCustom'),{count:String(sourceCounts.custom)})}]:[]),
+                        {id:'builtin',label:fill(t('skillsFilterBuiltin'),{count:String(sourceCounts.builtin)})},
+                      ],
+                      onChange:id=>setSourceFilter(id),
+                    })),
+                  skillsGrouped&&query.length===0
+                    ?h(Button,{
+                      variant:'ghost',
+                      size:'sm',
+                      onClick:()=>collapse.anyExpanded?collapse.collapseAll():collapse.expandAll(),
+                      'data-testid':'skills-toggle-all',
+                    },collapse.anyExpanded?t('collapseAllGroups'):t('expandAllGroups'))
+                    :null)),
               visible.length>0
-                ?h('ul',{className:'omni-ui-list omni-ui-list--flush','data-testid':'skills-list'},visible.map(row))
+                ?(skillsGrouped
+                  ?h('div',{className:'omni-ui-stack','data-testid':'skills-list'},
+                    visibleGroups.map(group=>h(ListGroup,{
+                      key:group.key,
+                      'data-testid':'skills-group-'+group.key,
+                      titleTestId:'skills-group-label-'+group.key,
+                      collapsible:true,
+                      collapsed:collapse.isCollapsed(group.key),
+                      onCollapsedChange:c=>collapse.setCollapsed(group.key,c),
+                      title:group.title,
+                      count:group.items.length,
+                      meta:group.meta,
+                    },
+                      h('ul',{className:'omni-ui-list omni-ui-list--flush','data-testid':'skills-list-'+group.key},group.items.map(row)))))
+                  :h('ul',{className:'omni-ui-list omni-ui-list--flush','data-testid':'skills-list'},visible.map(row)))
                 :h('div',{'data-testid':'skills-filter-empty'},
                   h(EmptyState,{
                     surface:'inline',
                     align:'center',
                     title:t('skillsFilterEmptyTitle'),
                     description:t('skillsFilterEmptyDesc'),
-                    action:h(Button,{variant:'default',onClick:()=>setFilter(''),'data-testid':'skills-filter-clear'},t('skillsClearFilter')),
+                    action:h(Button,{variant:'default',onClick:()=>{setFilter('');setSourceFilter('all');},'data-testid':'skills-filter-clear'},t('skillsClearFilter')),
                   })))
             :catalog!==null&&skills.length===0&&slot.complete===true&&sentence===null
               ?h('div',{'data-testid':'skills-empty'},

@@ -1,13 +1,14 @@
 import * as React from 'react';
 import {
-  ActionGroup, Badge, Banner, Button, KeyValueList, NotesPad,
-  StatusLine, Switch, injectStyles, registerSettingsPluginCard, showToast,
+  ActionGroup, Badge, Banner, Button, Disclosure, KeyValueList, NotesPad,
+  StatusLine, Switch, injectStyles, registerSettingsPluginCard, showConfirm, showToast,
 } from '@omnisurge/dsh-ui';
 // 卡片用的常量只有一处声明（limits.json）：Client 侧就地校验与 Host 侧 schema/写入闸门读同一份数据。
 import limits from '../limits.json' with { type: 'json' };
 import { DiagnosticDisclosure } from '../shared/DiagnosticDisclosure.js';
 import { fillTemplate as fill } from '../shared/client-copy.js';
-import { createRemoteCaller } from '../shared/client-remote.js';
+import { assertRemoteEnvelope, createRemoteCaller } from '../shared/client-remote.js';
+import { NotesEntryDrawer, NotesMigrationDrawer, NotesStructuredView } from './notes-editor.js';
 
 /**
  * Agent Teams 设置：三张独立设置卡（ADR-093 退役成员上限卡后；ADR-097 增加团队模式卡；ADR-121 Batch B1 UI 2.0）。
@@ -41,6 +42,53 @@ const utf8Bytes = (text) => {
 const makeCall = (wire) => createRemoteCaller(wire, { timeoutMs: READ_TIMEOUT_MS });
 // Reads are bounded; writes stay unbounded so a slow profile write is never misreported as a read timeout.
 const makeWriteCall = (wire) => createRemoteCaller(wire, { timeoutMs: 0 });
+const callStructuredNotes = async (wire, method, ...args) => {
+  const namespace = wire && wire.namespace;
+  if (!namespace || typeof namespace[method] !== 'function') {
+    throw Object.assign(new Error('SUITE_NAMESPACE_MISSING ' + method), { code: 'SUITE_NAMESPACE_MISSING' });
+  }
+  let result;
+  try {
+    result = await namespace[method](...args);
+  } catch (issue) {
+    if (issue && typeof issue === 'object' && typeof issue.code === 'string' && issue.code.length > 0) {
+      throw issue;
+    }
+    throw new Error('SUITE_CARRIER_FAILED ' + method + ' → ' + REASON(issue));
+  }
+  const value = assertRemoteEnvelope(result, method, {
+    onInvalid: () => new Error('SUITE_RESULT_INVALID ' + method),
+    onRefused: (remoteErr) => {
+      const code = (remoteErr?.details && typeof remoteErr.details.code === 'string' && remoteErr.details.code)
+        || (remoteErr && typeof remoteErr.code === 'string' && remoteErr.code)
+        || 'SUITE_HOST_REFUSED';
+      const detail = (remoteErr?.details && typeof remoteErr.details.detail === 'string' && remoteErr.details.detail)
+        || (remoteErr && typeof remoteErr.message === 'string' && remoteErr.message)
+        || code;
+      const err = new Error(detail);
+      err.code = code;
+      err.detail = detail;
+      err.details = remoteErr?.details;
+      err.raw = code === detail ? code : `${code}\n${detail}`;
+      return err;
+    },
+  });
+  if (value && typeof value === 'object' && (value.available === false || value.saved === false || (typeof value.code === 'string' && value.code.length > 0))) {
+    const code = typeof value.code === 'string' && value.code.length > 0 ? value.code : 'ENVIRONMENT_NOTES_WRITE_FAILED';
+    const detail = typeof value.message === 'string' && value.message.length > 0 ? value.message : code;
+    const failedEntryId = typeof value.failedEntryId === 'string' && value.failedEntryId.length > 0 ? value.failedEntryId : null;
+    const failedEntryName = typeof value.failedEntryName === 'string' && value.failedEntryName.length > 0 ? value.failedEntryName : null;
+    const err = new Error(detail);
+    err.code = code;
+    err.detail = detail;
+    if (failedEntryId !== null) err.failedEntryId = failedEntryId;
+    if (failedEntryName !== null) err.failedEntryName = failedEntryName;
+    const entryTag = failedEntryId !== null ? ` [${failedEntryName ?? failedEntryId} (${failedEntryId})]` : '';
+    err.raw = (code === detail ? code : `${code}\n${detail}`) + entryTag;
+    throw err;
+  }
+  return value;
+};
 
 const en = {
   save: 'Save',
@@ -87,13 +135,150 @@ const en = {
   limitReloadedToast: 'Latest settings reloaded.',
   reloadLatest: 'Reload',
   notesTitle: 'Environment notes',
-  notesSummary: 'Notes added to every session',
-  notesSummaryUsed: 'Notes added to every session ({bytes} / {max} bytes used)',
-  notesDesc: 'Write project conventions and environment facts to add to every session’s system prompt. Applies from the next step after saving without restarting; text is added verbatim.',
-  notesBadge: 'all sessions',
+  notesSummary: 'Structured environment notes & project conventions',
+  notesSummaryUsed: 'Environment notes ({bytes} / {max} bytes used)',
+  notesDesc: 'Maintain structured environment facts and project conventions (secrets belong under Capabilities & Connections → SSH). Applies from the next step after saving without restarting.',
+  notesBadge: 'Scoped by project',
   notesTooLarge: 'Content exceeds the {max} UTF-8 byte limit. Shorten it before saving.',
   notesUnavailable: 'Cannot read environment notes right now. Reload to try again.',
   notesSavedToast: 'Environment notes saved.',
+  notesAddEntry: 'Add fact',
+  notesEditEntry: 'Edit',
+  notesEntryMigrateAction: 'Migrate',
+  notesDeleteAction: 'Delete',
+  notesStructuredCount: '{active} active · {historical} historical',
+  notesEmptyTitle: 'No structured facts yet',
+  notesEmptyDesc: 'Add reusable facts by scope and category, or edit the raw Markdown below.',
+  notesActiveEmpty: 'No active facts right now; check historical entries below or add a new fact.',
+  notesRawSectionTitle: 'View / edit Markdown source (advanced)',
+  notesRawDisclosureMeta: '{bytes} / {max} bytes',
+  notesRawSectionHint: 'Shares the same source file as the structured list above with no duplicate loading. Active entries load by current project; archived historical entries stay out of session context. Byte count covers the full file.',
+  notesSearchPlaceholder: 'Search facts, summaries, commands, or paths...',
+  notesFilterAll: 'All ({count})',
+  notesKindFilterOption: '{label} ({count})',
+  notesFilterEmptyTitle: 'No matching environment facts',
+  notesFilterEmptyDesc: 'Try another keyword or category filter, or clear filters to show all active facts.',
+  notesClearFilter: 'Clear filters',
+  notesExpandAll: 'Expand all',
+  notesCollapseAll: 'Collapse all',
+  notesBadgeSshDangling: 'SSH link missing',
+  notesSshMetaDangling: 'SSH: {id} (missing)',
+  notesDanglingSshBanner: '{count} active notes link to a deleted or unavailable SSH connection (for example, {example}). Note contents were kept; click Edit to pick another connection or clear the link.',
+  notesPreambleBanner: 'Freeform preamble text ({bytes} bytes) is attached verbatim at the top of sessions alongside structured entries. Consider moving key facts into structured entries and clearing the preamble in the raw Markdown editor below.',
+  notesHistoricalNotLoaded: 'Not loaded into sessions',
+  notesScopeGlobal: 'Global',
+  notesScopeProject: 'Specific project',
+  notesScopeProjectLabel: 'Project: {key}',
+  notesKindServer: 'Server',
+  notesKindCli: 'CLI',
+  notesKindPath: 'Path',
+  notesKindConvention: 'Convention',
+  notesKindProject: 'Project',
+  notesBadgeServerRetired: 'Moved to SSH',
+  notesBadgePinned: 'Pinned',
+  notesBadgeLegacy: 'Legacy',
+  notesLegacyMeta: 'Legacy format',
+  notesNoSummary: 'No summary yet',
+  notesHistoricalTitle: 'Historical entries ({count})',
+  notesMigrationBanner: '{count} legacy or retired server note(s) found. Migrate servers to SSH, convert, delete, or archive.',
+  notesOpenMigration: 'Review legacy notes',
+  notesDrawerAddTitle: 'Add environment fact',
+  notesDrawerEditTitle: 'Edit {name}',
+  notesDrawerDesc: 'Keep entries concise and secret-free; manage SSH connections under Capabilities & Connections → SSH.',
+  notesCloseDrawer: 'Close',
+  notesUnsavedBadge: 'Unsaved',
+  notesUnsavedTitle: 'Discard unsaved changes?',
+  notesUnsavedText: 'Your changes to this environment fact have not been saved.',
+  notesKeepEditing: 'Keep editing',
+  notesDiscardChanges: 'Discard',
+  notesOptional: 'Optional',
+  notesFieldKind: 'Category',
+  notesFieldName: 'Name',
+  notesFieldNamePlaceholder: 'prod-web',
+  notesFieldScope: 'Scope',
+  notesFieldProjectKey: 'Project key',
+  notesFieldProjectKeyHint: 'Lowercase letters, digits, dots, underscores, or hyphens (e.g. my-app).',
+  notesFieldConnectionId: 'Linked SSH connection',
+  notesFieldConnectionIdHint: 'Optional: pick an existing SSH connection from Capabilities & Connections → SSH.',
+  notesSshNoneOption: '(No linked SSH connection)',
+  notesSshDanglingOption: '{id} (deleted or unavailable)',
+  notesSshDanglingDrawerBanner: 'The previously linked SSH connection "{id}" was deleted or is unavailable. The link was kept rather than silently cleared — pick an available connection or choose "(No linked SSH connection)".',
+  notesFieldStatus: 'Status',
+  notesStatusActive: 'Active',
+  notesStatusHistorical: 'Historical',
+  notesPinnedLabel: 'Pin to always-included summary',
+  notesPinnedDesc: 'Up to {max} pinned facts are included in full; other active facts appear as one-line summaries.',
+  notesFieldSummary: 'One-line summary',
+  notesFieldSummaryHint: 'At most {max} characters; shown in the index so assistants know when to read details.',
+  notesSummaryOverLimit: 'Summary exceeds {max} characters; shorten it before saving.',
+  notesFieldBody: 'Details',
+  notesFieldBodyHint: 'Optional extra context (at most {max} characters, read on demand).',
+  notesBodyOverLimit: 'Details exceed {max} characters; shorten or move long logs to project docs.',
+  notesFieldTooLong: 'Field exceeds {max} characters; shorten it before saving.',
+  notesFieldPurpose: 'Purpose',
+  notesFieldCommand: 'Command',
+  notesFieldUse: 'When to use',
+  notesFieldCaveat: 'Caveat',
+  notesFieldPath: 'Path',
+  notesFieldRule: 'Convention rule',
+  notesFieldPointer: 'Project doc pointer',
+  notesDeleteConfirmTitle: 'Delete environment fact?',
+  notesDeleteConfirmText: 'Remove "{name}" from environment notes? This updates the notes file immediately.',
+  notesEntrySavedToast: 'Saved "{name}".',
+  notesEntryDeletedToast: 'Deleted "{name}".',
+  notesEntrySaveFailed: 'Could not save this entry. Check the fields and try again.',
+  notesEntryDeleteFailed: 'Could not delete this entry. Please try again.',
+  notesErrTooVerbose: 'The entry is too long. Shorten the summary, fields, or details, or move history to project docs.',
+  notesErrSecretRejected: 'Secrets, private keys, or inline tokens cannot be saved in environment notes. Use an environment variable name instead, and manage SSH connections under Capabilities & Connections → SSH.',
+  notesErrPinLimit: 'Pinned limit reached ({max}). Unpin another fact before pinning this one.',
+  notesErrSshConnectionUnknown: 'The selected SSH connection ID does not exist. Choose a valid connection or clear it.',
+  notesErrServerRetired: 'Server entries are retired in environment notes. Manage servers under Capabilities & Connections → SSH, or record rules as a convention or path.',
+  notesErrNoiseRejected: 'Timestamps, commit hashes, test logs, or bare version/path noise cannot be saved. Keep only reusable environment facts.',
+  notesErrActiveLimit: 'Active facts limit reached ({max}). Archive or delete older entries before adding a new one.',
+  notesErrInvalidFields: 'Required fields are missing or formatted incorrectly for this category.',
+  notesErrConflict: 'Another fact with this category, scope, and name already exists. Use a different name or edit the existing entry.',
+  notesMigrationTitle: 'Organize legacy notes',
+  notesMigrationDesc: 'Review each legacy entry and choose how to handle it before applying.',
+  notesMigrationSafetyNotice: 'A backup of your original notes file is created automatically before applying, and nothing is removed silently.',
+  notesMigrationEmptyTitle: 'No legacy notes to organize',
+  notesMigrationEmptyDesc: 'All current entries already use the structured format.',
+  notesMigrationActionLabel: 'Action',
+  notesMigrationActionKeep: 'Keep as structured fact',
+  notesMigrationActionConvertConvention: 'Convert to convention',
+  notesMigrationActionConvertPath: 'Convert to path',
+  notesMigrationActionMove: 'Move to project docs',
+  notesMigrationActionArchive: 'Archive as historical',
+  notesMigrationActionMigrateSsh: 'Migrate to SSH connection',
+  notesMigrationActionDelete: 'Delete note',
+  notesMigrationSshLabel: 'Display label',
+  notesMigrationSshHost: 'Server host',
+  notesMigrationSshPort: 'Port',
+  notesMigrationSshUser: 'Username',
+  notesMigrationSshPurpose: 'Purpose',
+  notesMigrationSshExistingMatch: 'Matches existing SSH connection ({id}); confirm migration to remove duplicate server note or adjust fields.',
+  notesMigrationSshSecretReminder: 'Only non-secret address fields are migrated here. Configure private keys or passphrases afterwards under Capabilities & Connections → SSH.',
+  notesMigrationReasonSshCandidate: 'Server host and user details detected; recommended to migrate directly into SSH Connections.',
+  notesMigrationReasonSshMatch: 'Matches existing SSH connection; confirm migration to remove the retired server note.',
+  notesMigrationReasonServerHistorical: 'Historical retired server note without complete SSH address fields; archive or delete.',
+  notesMigrationReasonServerNoSsh: 'Retired server category; complete host/port/user to migrate to SSH, or convert rules to convention.',
+  notesMigrationReasonLegacyHistorical: 'Contains historical verification or one-time details; archive as historical convention.',
+  notesMigrationReasonLegacyProject: 'Project-specific or lengthy text belongs in project docs with a short pointer.',
+  notesMigrationReasonLegacyOverBytes: 'Formatted entry exceeds the 900-byte single-note limit; move to project docs or archive.',
+  notesMigrationReasonLegacyKeep: 'Reusable cross-project fact suitable for keeping as structured format.',
+  notesErrSshServiceUnavailable: 'SSH storage is unavailable; server notes could not be migrated.',
+  notesErrSshInvalidDraft: 'Check the SSH label, host, port, username, and purpose fields and try again.',
+  notesErrSshCreateFailed: 'Creating the SSH connection failed; changes were rolled back and your notes file was untouched.',
+  notesMigrationFailedEntry: 'Failed entry: {name} ({id})',
+  notesMigrationLocateFailed: 'Locate failed entry',
+  notesMigrationFailedBadge: 'Needs adjustment',
+  notesViewDetails: 'View details',
+  notesMigrationApply: 'Apply migration',
+  notesMigrationPreviewFailed: 'Could not inspect legacy notes right now. Please try again.',
+  notesMigrationApplyFailed: 'Migration could not be applied. Your original notes file was not changed.',
+  notesMigrationDone: 'Organized {count} note(s).',
+  notesMigrationDoneWithBackup: 'Organized {count} note(s) (backup: {backup}).',
+  notesApprovalAllow: 'Approve',
+  notesApprovalFallbackTitle: 'Approve saving environment note',
   saved: 'Saved.',
   loadFailed: 'This section could not be read.',
   loadFailedNamespace: 'The page is not connected to the background. Reopen plugin settings and try again.',
@@ -148,13 +333,150 @@ const zh = {
   limitReloadedToast: '已重新载入最新配置',
   reloadLatest: '重新载入',
   notesTitle: '环境笔记',
-  notesSummary: '添加到所有会话的环境笔记',
-  notesSummaryUsed: '添加到所有会话的环境笔记（已用 {bytes} / {max} 字节）',
-  notesDesc: '写入项目约定与环境事实，添加到所有会话的系统提示中；保存后从下一步生效，无需重启，按原文添加，不改写。',
-  notesBadge: '对所有会话生效',
+  notesSummary: '结构化环境笔记与项目约定',
+  notesSummaryUsed: '环境笔记（已用 {bytes} / {max} 字节）',
+  notesDesc: '管理结构化环境事实与项目约定（密钥与连接请在「能力与连接 → SSH」中配置）。保存后从下一步起生效，无需重启，按当前项目按需提供摘要并读取详情。',
+  notesBadge: '按作用域加载',
   notesTooLarge: '内容超出 {max} 字节上限，请精简后再保存。',
   notesUnavailable: '暂时无法读取环境笔记，请重新载入重试。',
   notesSavedToast: '环境笔记已保存',
+  notesAddEntry: '新增事实',
+  notesEditEntry: '编辑',
+  notesEntryMigrateAction: '迁移处理',
+  notesDeleteAction: '删除',
+  notesStructuredCount: '当前 {active} 条 · 历史 {historical} 条',
+  notesEmptyTitle: '还没有结构化环境事实',
+  notesEmptyDesc: '可按作用域与类别添加环境事实，或直接在下方编辑原始笔记。',
+  notesActiveEmpty: '当前没有生效中的条目；可展开下方历史条目或新增事实。',
+  notesRawSectionTitle: '查看 / 编辑 Markdown 源文件（高级）',
+  notesRawDisclosureMeta: '{bytes} / {max} 字节',
+  notesRawSectionHint: '此处与上方列表读写同一份源文件，不会重复加载；系统按当前项目加载有效条目索引，已归档历史条目不会进入会话上下文。字节统计覆盖源文件全部内容。',
+  notesSearchPlaceholder: '搜索事实名称、摘要、命令或路径...',
+  notesFilterAll: '全部（{count}）',
+  notesKindFilterOption: '{label}（{count}）',
+  notesFilterEmptyTitle: '没有匹配的环境事实',
+  notesFilterEmptyDesc: '可尝试更换关键词或类别筛选，或清空条件查看全部生效条目。',
+  notesClearFilter: '清空筛选',
+  notesExpandAll: '全部展开',
+  notesCollapseAll: '全部收起',
+  notesBadgeSshDangling: '关联连接已删除',
+  notesSshMetaDangling: 'SSH: {id}（已失效）',
+  notesDanglingSshBanner: '有 {count} 条启用笔记关联的 SSH 连接已删除或不可用（例如 {example}），笔记内容已保留，可点右侧「编辑」改选可用连接或清除关联。',
+  notesPreambleBanner: '检测到顶部保留了自由前言文本（{bytes} 字节），会与结构化条目一起原样附带进会话。建议将其整理为结构化条目后，在下方「原始 Markdown 编辑兜底」中清空前言。',
+  notesHistoricalNotLoaded: '不进入会话上下文',
+  notesScopeGlobal: '全局',
+  notesScopeProject: '特定项目',
+  notesScopeProjectLabel: '项目：{key}',
+  notesKindServer: '服务器',
+  notesKindCli: '命令行',
+  notesKindPath: '路径',
+  notesKindConvention: '约定',
+  notesKindProject: '项目',
+  notesBadgeServerRetired: '已迁移至 SSH',
+  notesBadgePinned: '置顶',
+  notesBadgeLegacy: '旧格式',
+  notesLegacyMeta: '旧格式条目',
+  notesNoSummary: '暂无摘要',
+  notesHistoricalTitle: '历史条目（{count}）',
+  notesMigrationBanner: '发现 {count} 条旧格式或已停用服务器笔记，可迁移至「能力与连接 → SSH」、转为约定/路径、删除或归档。',
+  notesOpenMigration: '梳理旧笔记',
+  notesDrawerAddTitle: '新增环境事实',
+  notesDrawerEditTitle: '编辑 {name}',
+  notesDrawerDesc: '保持条目简短且不含明文密钥；SSH 连接请在「能力与连接 → SSH」管理。',
+  notesCloseDrawer: '关闭',
+  notesUnsavedBadge: '未保存',
+  notesUnsavedTitle: '放弃未保存的更改？',
+  notesUnsavedText: '当前环境事实的修改尚未保存，确定放弃吗？',
+  notesKeepEditing: '继续编辑',
+  notesDiscardChanges: '放弃修改',
+  notesOptional: '可选',
+  notesFieldKind: '类别',
+  notesFieldName: '名称',
+  notesFieldNamePlaceholder: '例如：prod-web',
+  notesFieldScope: '作用域',
+  notesFieldProjectKey: '项目标识',
+  notesFieldProjectKeyHint: '仅限小写字母、数字、点、下划线或连字符（如 my-app）。',
+  notesFieldConnectionId: '关联 SSH 连接',
+  notesFieldConnectionIdHint: '可选：从「能力与连接 → SSH」已配置连接中选择，避免手写出错。',
+  notesSshNoneOption: '（无关联 SSH 连接）',
+  notesSshDanglingOption: '{id}（已删除或不可用）',
+  notesSshDanglingDrawerBanner: '原关联的 SSH 连接「{id}」已删除或不可用。系统已保留原有绑定关系且不会静默清空，请改选可用连接或改为「（无关联 SSH 连接）」。',
+  notesFieldStatus: '状态',
+  notesStatusActive: '生效中',
+  notesStatusHistorical: '已归档',
+  notesPinnedLabel: '置顶为常用事实',
+  notesPinnedDesc: '最多可置顶 {max} 条常用事实全文携带；其余生效条目仅展示单行摘要。',
+  notesFieldSummary: '单行摘要',
+  notesFieldSummaryHint: '不超过 {max} 字，用于索引展示与按需检索判断。',
+  notesSummaryOverLimit: '单行摘要超出 {max} 字上限，请精简后再保存。',
+  notesFieldBody: '补充详情',
+  notesFieldBodyHint: '可选补充说明（不超过 {max} 字，仅在需要时按需读取）。',
+  notesBodyOverLimit: '补充详情超出 {max} 字上限，请精简或移至项目文档。',
+  notesFieldTooLong: '字段内容超出 {max} 字上限，请精简后再保存。',
+  notesFieldPurpose: '用途',
+  notesFieldCommand: '命令',
+  notesFieldUse: '用途说明',
+  notesFieldCaveat: '注意事项',
+  notesFieldPath: '路径',
+  notesFieldRule: '约定规则',
+  notesFieldPointer: '项目文档指引',
+  notesDeleteConfirmTitle: '删除环境事实？',
+  notesDeleteConfirmText: '确定从环境笔记中删除「{name}」吗？保存后会立即更新笔记文件。',
+  notesEntrySavedToast: '已保存「{name}」。',
+  notesEntryDeletedToast: '已删除「{name}」。',
+  notesEntrySaveFailed: '这条环境事实未保存成功，请检查字段后重试。',
+  notesEntryDeleteFailed: '未能删除该条目，请稍后重试。',
+  notesErrTooVerbose: '内容过长未保存，请精简摘要、字段或详情，或将过程记录移至项目文档。',
+  notesErrSecretRejected: '环境笔记禁止保存明文私钥、口令或令牌，请改填环境变量名；SSH 连接请到「能力与连接 → SSH」管理。',
+  notesErrPinLimit: '置顶条目已达上限（{max} 条），请先取消一条置顶再试。',
+  notesErrSshConnectionUnknown: '所选 SSH 连接标识不存在，请重新选择或清空连接标识。',
+  notesErrServerRetired: '环境笔记不再新建或编辑服务器条目；请到「能力与连接 → SSH」管理服务器，或改用约定/路径记录规则。',
+  notesErrNoiseRejected: '时间戳、提交哈希、测试日志或无说明的版本/路径流水账不能保存为环境事实，请提炼可复用结论。',
+  notesErrActiveLimit: '生效中的环境事实已达上限（{max} 条），请先归档或删除旧条目后再新增。',
+  notesErrInvalidFields: '当前类别的必填字段缺失或格式不正确，请核对后重试。',
+  notesErrConflict: '同作用域与类别下已存在同名事实，请更换名称或直接编辑原有条目。',
+  notesMigrationTitle: '旧版笔记迁移梳理',
+  notesMigrationDesc: '逐项确认旧版笔记的处理方式，确认后再写入文件。',
+  notesMigrationSafetyNotice: '执行迁移前会自动备份原笔记文件，不会静默删改您的内容。',
+  notesMigrationEmptyTitle: '没有需要迁移的旧版条目',
+  notesMigrationEmptyDesc: '当前条目均已为结构化格式。',
+  notesMigrationActionLabel: '处理方式',
+  notesMigrationActionKeep: '保留并转为结构化事实',
+  notesMigrationActionConvertConvention: '转为约定',
+  notesMigrationActionConvertPath: '转为路径',
+  notesMigrationActionMove: '标记为移至项目文档',
+  notesMigrationActionArchive: '归档为历史条目',
+  notesMigrationActionMigrateSsh: '迁移至 SSH 连接',
+  notesMigrationActionDelete: '删除此条目',
+  notesMigrationSshLabel: '连接名称',
+  notesMigrationSshHost: '主机地址',
+  notesMigrationSshPort: '端口',
+  notesMigrationSshUser: '用户名',
+  notesMigrationSshPurpose: '用途说明',
+  notesMigrationSshExistingMatch: '已匹配现有 SSH 连接（{id}）；确认迁移可移除重复的服务器笔记，或调整上方字段。',
+  notesMigrationSshSecretReminder: '此处仅迁移非密地址字段，私钥与口令不会写入文本；请在迁移后前往「能力与连接 → SSH」补全凭据。',
+  notesMigrationReasonSshCandidate: '已提取到主机与用户名，建议直接迁移为 SSH 连接。',
+  notesMigrationReasonSshMatch: '检测到已有对应 SSH 连接，建议确认迁移并清理已停用的服务器笔记。',
+  notesMigrationReasonServerHistorical: '属于历史记录的已停用服务器条目且缺少完整 SSH 地址字段，建议归档或删除。',
+  notesMigrationReasonServerNoSsh: '已停用服务器类别；可补全主机与用户名迁移至 SSH，或将可复用规则转为约定。',
+  notesMigrationReasonLegacyHistorical: '包含历史验证或一次性记录信息，建议归档为历史约定。',
+  notesMigrationReasonLegacyProject: '包含项目专属或较长内容，建议标记为移至项目文档。',
+  notesMigrationReasonLegacyOverBytes: '转换后超过单条 900 字节上限，建议移至项目文档或归档。',
+  notesMigrationReasonLegacyKeep: '属于可跨项目复用的环境事实，可保留为结构化条目。',
+  notesErrSshServiceUnavailable: 'SSH 存储当前暂不可用，无法执行向 SSH 的迁移。',
+  notesErrSshInvalidDraft: 'SSH 迁移字段不合法，请检查名称、主机、端口、用户名与用途说明后重试。',
+  notesErrSshCreateFailed: '创建 SSH 连接失败，已回滚本次已创建的连接且原笔记文件保持不变。',
+  notesMigrationFailedEntry: '失败条目：{name}（{id}）',
+  notesMigrationLocateFailed: '定位到失败条目',
+  notesMigrationFailedBadge: '待调整',
+  notesViewDetails: '查看详情',
+  notesMigrationApply: '应用迁移',
+  notesMigrationPreviewFailed: '暂时无法读取旧笔记迁移建议，请重试。',
+  notesMigrationApplyFailed: '迁移未应用成功，原笔记文件保持不变。',
+  notesMigrationDone: '已完成 {count} 条笔记迁移。',
+  notesMigrationDoneWithBackup: '已完成 {count} 条笔记迁移（已备份为 {backup}）。',
+  notesApprovalAllow: '同意',
+  notesApprovalFallbackTitle: '确认保存环境笔记',
   saved: '已保存。',
   loadFailed: '此分区无法读取。',
   loadFailedNamespace: '页面没有连接到后台，未读取任何设置；请重新打开插件设置后再试。',
@@ -534,10 +856,24 @@ function NotesCard({ t, wire, view }) {
   const [notes, setNotes] = React.useState(null);
   const [text, setText] = React.useState('');
   const [save, setSave] = React.useState(null);
+  const [entryDrawer, setEntryDrawer] = React.useState({ open: false, entry: null, opener: null });
+  const [migrationDrawer, setMigrationDrawer] = React.useState({ open: false, opener: null });
+  const [structuredBusy, setStructuredBusy] = React.useState(false);
+  const [structuredIssue, setStructuredIssue] = React.useState(null);
+  const confirmRef = React.useRef(null);
+  const structuredErrorRef = React.useRef(null);
+
+  React.useEffect(() => () => {
+    if (confirmRef.current !== null) {
+      confirmRef.current.close();
+      confirmRef.current = null;
+    }
+  }, []);
 
   const load = React.useCallback(async () => {
     st.setPhase('loading');
     st.setIssue(null);
+    setStructuredIssue(null);
     try {
       const value = await call('environmentNotes');
       if (!st.alive.current) return;
@@ -555,12 +891,65 @@ function NotesCard({ t, wire, view }) {
 
   React.useEffect(() => { void load(); }, [load]);
 
+  const applyNotesSnapshot = React.useCallback((payload, fallbackText) => {
+    const nextText = payload && typeof payload.text === 'string' ? payload.text : (fallbackText ?? '');
+    const nextBytes = payload && typeof payload.bytes === 'number' ? payload.bytes : utf8Bytes(nextText);
+    const hasStructuredEntries = Array.isArray(payload?.entries);
+    setNotes((current) => {
+      const next = {
+        ...(current || {}),
+        available: true,
+        code: null,
+        text: nextText,
+        bytes: nextBytes,
+        ...(hasStructuredEntries ? { entries: payload.entries } : {}),
+        ...(typeof payload?.preamble === 'string' ? { preamble: payload.preamble } : {}),
+        ...(typeof payload?.legacyCount === 'number' ? { legacyCount: payload.legacyCount } : {}),
+        ...(typeof payload?.retiredServerCount === 'number' ? { retiredServerCount: payload.retiredServerCount } : {}),
+        ...(typeof payload?.migrationNeededCount === 'number' ? { migrationNeededCount: payload.migrationNeededCount } : {}),
+      };
+      if (Array.isArray(payload?.sshConnections)) {
+        next.sshConnections = payload.sshConnections;
+      } else if (hasStructuredEntries) {
+        delete next.sshConnections;
+      }
+      return next;
+    });
+    return { nextText, nextBytes };
+  }, []);
+
+  const syncStructuredAfterMutation = React.useCallback(async (payload) => {
+    const needsSshRefresh =
+      Array.isArray(payload?.migratedSshIds)
+      && payload.migratedSshIds.length > 0
+      && !Array.isArray(payload?.sshConnections);
+    if (payload && (Array.isArray(payload.entries) || typeof payload.text === 'string')) {
+      const { nextText } = applyNotesSnapshot(payload, notes?.text ?? '');
+      if (typeof payload.text === 'string') setText(nextText);
+      setSave(null);
+      setStructuredIssue(null);
+      if (!needsSshRefresh) return;
+    }
+    try {
+      const fresh = await call('environmentNotes');
+      if (!st.alive.current) return;
+      if (fresh && fresh.available !== false) {
+        const { nextText } = applyNotesSnapshot(fresh, fresh.text ?? '');
+        setText(nextText);
+        setSave(null);
+      }
+    } catch {
+      // Keep the latest known snapshot when background reload fails after a confirmed mutation.
+    }
+  }, [applyNotesSnapshot, call, notes?.text]);
+
   const bytes = utf8Bytes(text);
   const overLimit = bytes > NOTES_MAX_BYTES;
 
   const saveNotes = async () => {
-    if (overLimit) return;
+    if (overLimit || structuredBusy) return;
     setSave({ state: 'saving' });
+    setStructuredIssue(null);
     try {
       const written = await writeCall('saveEnvironmentNotes', text);
       if (!st.alive.current) return;
@@ -568,15 +957,79 @@ function NotesCard({ t, wire, view }) {
         setSave({ state: 'refused', code: written.code || 'ENVIRONMENT_NOTES_WRITE_FAILED' });
         return;
       }
-      const nextText = written && typeof written.text === 'string' ? written.text : text;
-      const nextBytes = written && typeof written.bytes === 'number' ? written.bytes : utf8Bytes(nextText);
-      setNotes((current) => ({ ...(current || {}), available: true, code: null, text: nextText, bytes: nextBytes }));
+      const { nextText } = applyNotesSnapshot(written, text);
       setText(nextText);
       setSave({ state: 'saved' });
       showToast({ kind: NS + '-notes', text: t('notesSavedToast'), tone: 'ok', closeLabel: t('closeToast') });
+      if (written?.entries === undefined && Array.isArray(notes?.entries)) {
+        try {
+          const fresh = await call('environmentNotes');
+          if (st.alive.current && fresh && fresh.available !== false && fresh.text === nextText) {
+            applyNotesSnapshot(fresh, nextText);
+          }
+        } catch {
+          // Ignore optional metadata refresh error when raw save already succeeded.
+        }
+      }
     } catch (failure) {
       if (st.alive.current) setSave({ state: 'refused', code: REASON(failure) });
     }
+  };
+
+  const handleInlineDelete = (entry, triggerEl) => {
+    if (!entry || structuredBusy) return;
+    const targetName = entry.name || entry.id;
+    if (confirmRef.current !== null) confirmRef.current.close();
+    confirmRef.current = showConfirm({
+      title: t('notesDeleteConfirmTitle'),
+      text: fill(t('notesDeleteConfirmText'), { name: targetName }),
+      cancelLabel: t('cancel'),
+      confirmLabel: t('notesDeleteAction'),
+      tone: 'danger',
+      returnFocusTo: triggerEl,
+      onCancel: () => { confirmRef.current = null; },
+      onConfirm: async () => {
+        confirmRef.current = null;
+        setStructuredBusy(true);
+        setStructuredIssue(null);
+        try {
+          const res = await callStructuredNotes(wire, 'deleteEnvironmentNoteEntry', entry.id);
+          if (!st.alive.current) return;
+          await syncStructuredAfterMutation(res);
+          if (!st.alive.current) return;
+          showToast({ kind: NS + '-notes', text: fill(t('notesEntryDeletedToast'), { name: targetName }), tone: 'neutral', closeLabel: t('closeToast') });
+        } catch (failure) {
+          if (st.alive.current) {
+            const sentence = t('notesEntryDeleteFailed');
+            setStructuredIssue({
+              sentence,
+              raw: failure && typeof failure.raw === 'string' ? failure.raw : REASON(failure),
+            });
+            showToast({
+              kind: NS + '-notes-error',
+              text: sentence,
+              tone: 'danger',
+              closeLabel: t('closeToast'),
+              action: {
+                label: t('notesViewDetails'),
+                run: () => {
+                  const reduced =
+                    typeof window !== 'undefined' &&
+                    typeof window.matchMedia === 'function' &&
+                    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                  structuredErrorRef.current?.scrollIntoView?.({
+                    behavior: reduced ? 'auto' : 'smooth',
+                    block: 'center',
+                  });
+                },
+              },
+            });
+          }
+        } finally {
+          if (st.alive.current) setStructuredBusy(false);
+        }
+      },
+    });
   };
 
   const available = st.phase === 'ready' && notes !== null && notes.available !== false;
@@ -593,6 +1046,16 @@ function NotesCard({ t, wire, view }) {
   const persistedText = notes && typeof notes.text === 'string' ? notes.text : '';
   const dirty = text !== persistedText;
   const saving = save !== null && save.state === 'saving';
+  const entries = Array.isArray(notes?.entries) ? notes.entries : [];
+  const legacyCount = typeof notes?.legacyCount === 'number'
+    ? notes.legacyCount
+    : entries.filter((item) => item && item.format === 'legacy').length;
+  const retiredServerCount = typeof notes?.retiredServerCount === 'number'
+    ? notes.retiredServerCount
+    : entries.filter((item) => item && item.kind === 'server').length;
+  const migrationNeededCount = typeof notes?.migrationNeededCount === 'number'
+    ? notes.migrationNeededCount
+    : undefined;
 
   const feedback = save === null ? null
     : save.state === 'saved' ? h(StatusLine, { tone: 'ok', 'data-testid': 'notes-receipt' }, t('saved'))
@@ -605,34 +1068,89 @@ function NotesCard({ t, wire, view }) {
     available
       ? h(React.Fragment, null,
           h('p', { className: 'omni-ui-hint' }, t('notesDesc')),
-          h(NotesPad, {
-            value: text,
-            rows: 7,
-            'aria-label': t('notesTitle'),
-            'aria-invalid': overLimit ? 'true' : undefined,
-            maxChars: NOTES_MAX_BYTES,
-            usedChars: bytes,
-            disabled: saving,
-            status: h(Badge, { tone: 'muted' }, t('notesBadge')),
-            'data-testid': 'environment-notes-pad',
-            onChange: (event) => { setText(event.target.value); setSave(null); },
+          structuredIssue !== null
+            ? h('div', { ref: structuredErrorRef, className: 'omni-ui-stack' },
+                h(Banner, { tone: 'err', role: 'alert', 'data-testid': 'notes-structured-action-error' },
+                  h('p', null, structuredIssue.sentence),
+                  structuredIssue.raw ? h(DiagnosticDisclosure, { testId: 'notes-structured-action-raw', title: t('rawDetails'), text: String(structuredIssue.raw) }) : null))
+            : null,
+          h(NotesStructuredView, {
+            t,
+            entries,
+            preamble: typeof notes?.preamble === 'string' ? notes.preamble : '',
+            legacyCount,
+            retiredServerCount,
+            migrationNeededCount,
+            editingEntryId: entryDrawer.open && entryDrawer.entry ? entryDrawer.entry.id : null,
+            busy: saving || structuredBusy,
+            onAdd: (opener) => setEntryDrawer({ open: true, entry: null, opener: opener ?? null }),
+            onEdit: (entry, opener) => {
+              if (entry?.kind === 'server') {
+                setMigrationDrawer({ open: true, opener: opener ?? null });
+                return;
+              }
+              setEntryDrawer({ open: true, entry, opener: opener ?? null });
+            },
+            onDelete: handleInlineDelete,
+            onOpenMigration: (opener) => setMigrationDrawer({ open: true, opener: opener ?? null }),
           }),
-          overLimit ? h(StatusLine, { tone: 'err', role: 'alert', 'data-testid': 'environment-notes-overlimit' }, fill(t('notesTooLarge'), { max: NOTES_MAX_BYTES })) : null,
-          feedback,
-          h(ActionGroup, { align: 'end' },
-            h(Button, {
-              variant: 'ghost',
-              'data-testid': 'environment-notes-cancel',
-              disabled: !dirty || saving,
-              onClick: () => { setText(persistedText); setSave(null); },
-            }, t('cancel')),
-            h(Button, {
-              variant: 'primary',
-              'data-testid': 'environment-notes-save',
-              busy: saving,
-              disabled: !dirty || overLimit,
-              onClick: () => void saveNotes(),
-            }, t('save'))))
+          h(Disclosure, {
+            'data-testid': 'notes-raw-disclosure',
+            defaultOpen: false,
+            title: t('notesRawSectionTitle'),
+            meta: fill(t('notesRawDisclosureMeta'), { bytes: String(bytes), max: String(NOTES_MAX_BYTES) }),
+          },
+          h('section', { className: 'omni-ui-stack', 'data-testid': 'notes-raw-section' },
+            h('p', { className: 'omni-ui-hint' }, t('notesRawSectionHint')),
+            h(NotesPad, {
+              value: text,
+              rows: 7,
+              'aria-label': t('notesTitle'),
+              'aria-invalid': overLimit ? 'true' : undefined,
+              maxChars: NOTES_MAX_BYTES,
+              usedChars: bytes,
+              disabled: saving || structuredBusy,
+              status: h(Badge, { tone: 'muted' }, t('notesBadge')),
+              'data-testid': 'environment-notes-pad',
+              onChange: (event) => { setText(event.target.value); setSave(null); },
+            }),
+            overLimit ? h(StatusLine, { tone: 'err', role: 'alert', 'data-testid': 'environment-notes-overlimit' }, fill(t('notesTooLarge'), { max: NOTES_MAX_BYTES })) : null,
+            feedback,
+            h(ActionGroup, { align: 'end' },
+              h(Button, {
+                variant: 'ghost',
+                'data-testid': 'environment-notes-cancel',
+                disabled: !dirty || saving || structuredBusy,
+                onClick: () => { setText(persistedText); setSave(null); },
+              }, t('cancel')),
+              h(Button, {
+                variant: 'primary',
+                'data-testid': 'environment-notes-save',
+                busy: saving,
+                disabled: !dirty || overLimit || structuredBusy,
+                onClick: () => void saveNotes(),
+              }, t('save'))))),
+          h(NotesEntryDrawer, {
+            open: entryDrawer.open,
+            t,
+            entry: entryDrawer.entry,
+            sshConnections: Array.isArray(notes?.sshConnections) ? notes.sshConnections : undefined,
+            returnFocusTo: entryDrawer.opener,
+            onClose: () => setEntryDrawer((current) => ({ ...current, open: false })),
+            onSaved: (res) => syncStructuredAfterMutation(res),
+            onDeleted: (res) => syncStructuredAfterMutation(res),
+            saveEntry: (draft) => callStructuredNotes(wire, 'upsertEnvironmentNoteEntry', draft),
+            deleteEntry: (id) => callStructuredNotes(wire, 'deleteEnvironmentNoteEntry', id),
+          }),
+          h(NotesMigrationDrawer, {
+            open: migrationDrawer.open,
+            t,
+            returnFocusTo: migrationDrawer.opener,
+            onClose: () => setMigrationDrawer((current) => ({ ...current, open: false })),
+            onApplied: (res) => syncStructuredAfterMutation(res),
+            previewMigration: () => callStructuredNotes(wire, 'previewEnvironmentNotesMigration'),
+            applyMigration: (decisions) => callStructuredNotes(wire, 'applyEnvironmentNotesMigration', decisions),
+          }))
       : h(React.Fragment, null,
           h(Banner, { tone: 'err', role: 'alert', 'data-testid': 'notes-unavailable' },
             h('p', null, t('notesUnavailable')),

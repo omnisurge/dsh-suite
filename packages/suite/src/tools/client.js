@@ -19,7 +19,7 @@
  * failed to mount its generated Remote still leaves the user a page that names the reason (AGENTS 5.8).
  */
 import * as React from 'react';
-import {Badge,Card,EmptyState,PageHead,SectionTabs,injectStyles,showConfirm} from '@omnisurge/dsh-ui';
+import {PageHead,SectionTabs,injectStyles,showConfirm} from '@omnisurge/dsh-ui';
 import {CLIENT_ACTION_TIMEOUT_MS,CLIENT_READ_TIMEOUT_MS,RemoteTimeoutError,boundedRemoteCall} from '../remote-timeout.js';
 import {assertRemoteEnvelope} from '../shared/client-remote.js';
 import {clock,codeOf,failure,reason,refusalKind} from './client-format.js';
@@ -27,6 +27,7 @@ import {MCP_OAUTH_REQUEST_TIMEOUT_MS,mcpOauthCall} from './oauth-control.js';
 import {en,zh,skillsEn,skillsZh} from './locale.js';
 import {SkillsTab} from './skills-tab.js';
 import {McpTab} from './mcp-tab.js';
+import {SshTab} from './ssh-tab.js';
 
 export {MCP_OAUTH_REQUEST_TIMEOUT_MS,mcpOauthCall};
 
@@ -41,6 +42,7 @@ const NAMESPACE_INJECT=['remote','remote.omnisurgeSuiteDev'];
 const SKILLS_METHOD='listSkills';
 const MCP_METHOD='listMcpServers';
 const MCP_PURPOSES_METHOD='readMcpPurposes';
+const SSH_METHOD='listSshConnections';
 const SIDEBAR_SLOT='sidebar.panellist';
 const MAIN_SLOT='main';
 
@@ -68,11 +70,11 @@ export function ToolsPanelIcon({size=18,active=false}){
 
 /** No reader face (a headless fixture mounted the page without its contribution): render and name it. */
 const DETACHED_ISSUE={kind:'namespace',raw:'SUITE_NAMESPACE_MISSING tools panel (the page was mounted without its reader)'};
-const DETACHED={tab:'skills',skills:{data:null,complete:null,lastRead:null,phase:'idle',started:true,issue:DETACHED_ISSUE},mcp:{data:null,purposes:null,purposesIssue:DETACHED_ISSUE,lastRead:null,phase:'idle',started:true,issue:DETACHED_ISSUE}};
+const DETACHED={tab:'skills',skills:{data:null,complete:null,lastRead:null,phase:'idle',started:true,issue:DETACHED_ISSUE},mcp:{data:null,purposes:null,purposesIssue:DETACHED_ISSUE,lastRead:null,phase:'idle',started:true,issue:DETACHED_ISSUE},ssh:{data:null,lastRead:null,phase:'idle',started:true,issue:DETACHED_ISSUE}};
 const noopSubscribe=()=>()=>{};
 const zeroRevision=()=>0;
 
-/** The whole page: one head, two tabs (plus optional gated SSH placeholder), and each tab's own read chain. */
+/** The whole page: one head, three tabs (Skills, MCP, SSH), and each tab's own read chain. */
 export function ToolsPanel(props){
   const t=typeof props.t==='function'?props.t:key=>typeof en[key]==='string'?en[key]:key;
   const tSkills=typeof props.tSkills==='function'?props.tSkills:key=>typeof skillsEn[key]==='string'?skillsEn[key]:key;
@@ -84,7 +86,7 @@ export function ToolsPanel(props){
   const mutate=typeof props.mutate==='function'?props.mutate:async()=>{throw failure('namespace','SUITE_MUTATE_MISSING the page was mounted without its writer');};
   // The registration-time state object is the only store: switching tabs re-renders, it never re-reads.
   React.useSyncExternalStore(subscribe,getRevision,getRevision);
-  const sshEnabled=props.sshEnabled===true;
+  const sshEnabled=props.sshEnabled!==false;
   const tab=sshEnabled&&panel.tab==='ssh'?'ssh':panel.tab==='mcp'?'mcp':'skills';
   const dirtyRef=React.useRef(false);
   const confirmRef=React.useRef(null);
@@ -93,9 +95,8 @@ export function ToolsPanel(props){
   // "This tab already ran its first read" is this page's own fact, keyed by tab: it must not depend on the identity
   // of the slot object the Host/registration store owns, and it must survive switching tabs (this component stays
   // mounted while the tab content swaps). The slot keeps its own started flag for the store's readers.
-  const firstReadRef=React.useRef({skills:false,mcp:false});
+  const firstReadRef=React.useRef({skills:false,mcp:false,ssh:false});
   React.useEffect(()=>{
-    if(tab==='ssh')return;
     const slot=panel[tab];
     if(slot&&firstReadRef.current[tab]!==true){
       firstReadRef.current[tab]=true;
@@ -109,7 +110,7 @@ export function ToolsPanel(props){
       if(confirmRef.current!==null)confirmRef.current.close();
       confirmRef.current=showConfirm({
         title:t('unsavedTitle'),
-        text:tab==='mcp'?t('unsavedMcpText'):t('unsavedSkillsText'),
+        text:tab==='ssh'?t('sshUnsavedText'):tab==='mcp'?t('unsavedMcpText'):t('unsavedSkillsText'),
         cancelLabel:t('keepEditing'),
         confirmLabel:t('discardChanges'),
         tone:'danger',
@@ -132,15 +133,15 @@ export function ToolsPanel(props){
   // A main-panel page root, not the settings column: .omni-ui-page fills the panel and carries the page
   // padding (.omni-ui is the 760px settings bar width — using it here is what shifted 0.1.4's content).
   return h('div',{className:'omni-ui-tokens omni-ui-page','data-testid':'tools-panel'},
-    h('div',{'data-testid':'skills-page-head'},h(PageHead,{title:t('title'),description:t('intro')})),
-    h(SectionTabs,{value:tab,ariaLabel:t('tabsLabel'),panelIdPrefix:'tools',options:tabOptions,onChange:select}),
-    h('div',{role:'tabpanel',id:'tools-panel-'+tab,'aria-labelledby':'tools-tab-'+tab,className:'omni-ui-stack'},
-      tab==='ssh'
-        ?h(Card,{'data-testid':'ssh-placeholder-card',title:t('sshCardTitle'),badge:h(Badge,{tone:'muted'},t('sshPlannedBadge'))},
-          h(EmptyState,{surface:'inline',align:'center',title:t('sshEmptyTitle'),description:t('sshEmptyDesc')}))
-        :tab==='mcp'
-          ?h(McpTab,{t,panel:panel.mcp,start:()=>start('mcp'),mutate,onDirtyChange:handleDirtyChange})
-          :h(SkillsTab,{t,skillsT:tSkills,panel:panel.skills,start:()=>start('skills'),mutate,onDirtyChange:handleDirtyChange})));
+    h(PageHead,{title:t('title'),description:t('intro'),windowDrag:true,'data-testid':'skills-page-head'}),
+    h('div',{className:'omni-ui-pageInner','data-testid':'tools-panel-inner'},
+      h(SectionTabs,{value:tab,ariaLabel:t('tabsLabel'),panelIdPrefix:'tools',options:tabOptions,onChange:select}),
+      h('div',{role:'tabpanel',id:'tools-panel-'+tab,'aria-labelledby':'tools-tab-'+tab,className:'omni-ui-stack'},
+        tab==='ssh'
+          ?h(SshTab,{t,panel:panel.ssh,start:()=>start('ssh'),mutate,onDirtyChange:handleDirtyChange})
+          :tab==='mcp'
+            ?h(McpTab,{t,panel:panel.mcp,start:()=>start('mcp'),mutate,onDirtyChange:handleDirtyChange})
+            :h(SkillsTab,{t,skillsT:tSkills,panel:panel.skills,start:()=>start('skills'),mutate,onDirtyChange:handleDirtyChange}))));
 }
 
 /**
@@ -171,10 +172,12 @@ export function applyToolsPanel(ctx,options={}){
   let disposed=false,revision=0;
   const listeners=new Set();
   const controllers=new Set();
+  const queuedReads=new Set();
   const panel={
     tab:'skills',
     skills:{data:null,complete:null,lastRead:null,phase:'idle',started:false,issue:null},
     mcp:{data:null,purposes:null,purposesIssue:null,lastRead:null,phase:'idle',started:false,issue:null},
+    ssh:{data:null,lastRead:null,phase:'idle',started:false,issue:null},
   };
   const subscribe=listener=>{listeners.add(listener);return()=>{listeners.delete(listener);};};
   const getRevision=()=>revision;
@@ -192,6 +195,7 @@ export function applyToolsPanel(ctx,options={}){
   // Owner-level cancellation: a disabled or unloaded component stops its in-flight reads and keeps no timer.
   ctx.effect(()=>()=>{
     disposed=true;
+    queuedReads.clear();
     for(const controller of controllers)controller.abort();
     controllers.clear();
     listeners.clear();
@@ -263,37 +267,52 @@ export function applyToolsPanel(ctx,options={}){
     try{return {servers,purposes:await readMcpPurposes(signal),purposesIssue:null};}
     catch(failed){return {servers,purposes:null,purposesIssue:failed&&failed.failure?failed.failure:{kind:'refused',raw:String(failed&&failed.message?failed.message:failed)}};}
   };
+  const readSshConnections=async signal=>{
+    const value=await callInternal(SSH_METHOD,[],signal,CLIENT_READ_TIMEOUT_MS);
+    if(!value||typeof value!=='object'||!Array.isArray(value.connections))throw failure('answer','SUITE_RESULT_INVALID '+SSH_METHOD+' answered without a connections array');
+    return {
+      available:value.available!==false,
+      code:typeof value.code==='string'?value.code:null,
+      connections:value.connections,
+    };
+  };
 
-  /** One user-visible read chain per tab: in place, no polling, failure keeps the last good result. */
+  /** One user-visible read chain per tab: in place, coalescing concurrent invalidations cleanly. */
   const read=tab=>{
     const slot=panel[tab];
-    if(disposed||slot===undefined||slot.phase==='loading')return;
+    if(disposed||slot===undefined)return;
+    if(slot.phase==='loading'){queuedReads.add(tab);return;}
+    queuedReads.delete(tab);
     slot.started=true;
     slot.phase='loading';
     notify();
     const controller=new AbortController();
     controllers.add(controller);
     const settle=()=>{controllers.delete(controller);};
-    const pending=tab==='skills'?readSkills(controller.signal):readMcpTab(controller.signal);
+    const pending=tab==='skills'?readSkills(controller.signal):tab==='mcp'?readMcpTab(controller.signal):readSshConnections(controller.signal);
     pending.then(value=>{
       settle();
       if(disposed||controller.signal.aborted)return;
       if(tab==='skills'){slot.data={skills:value.skills,roots:value.roots};slot.complete=value.complete;}
-      else{
+      else if(tab==='mcp'){
         slot.data={servers:value.servers.servers,reload:value.servers.reload,authority:value.servers.authority,issue:value.servers.issue};
         slot.purposes=value.purposes;
         slot.purposesIssue=value.purposesIssue;
+      }else{
+        slot.data=value;
       }
       slot.issue=null;
       slot.lastRead=clock();
       slot.phase='idle';
       notify();
+      if(!disposed&&queuedReads.delete(tab))read(tab);
     },failed=>{
       settle();
       if(disposed||controller.signal.aborted)return;
       slot.issue=failed&&failed.failure?failed.failure:{kind:'refused',raw:String(failed&&failed.message?failed.message:failed)};
       slot.phase='idle';
       notify();
+      if(!disposed&&queuedReads.delete(tab))read(tab);
     });
   };
 

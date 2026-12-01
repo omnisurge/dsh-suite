@@ -1,4 +1,4 @@
-import {OcrRefusal} from './ocr-contract.js';
+import {DEFAULT_OCR_REQUEST_TIMEOUT_MS,OcrRefusal,fetchOcrJson,sleepOcrWithSignal,throwIfOcrAborted} from './ocr-contract.js';
 import type {OcrChannel,OcrImage,OcrLine,OcrProvider,OcrProviderDescriptor,OcrRefusalCode} from './ocr-types.js';
 
 /** Baidu Intelligent Cloud OCR over the public `rest/2.0/ocr/v1` endpoints. The bearer form is the
@@ -49,6 +49,7 @@ export interface BaiduDeps{
  now?:()=>number;
  sleep?:(ms:number)=>Promise<void>;
  maxAttempts?:number;
+ timeoutMs?:number;
  host?:string;
 }
 
@@ -56,7 +57,8 @@ export class BaiduOcr implements OcrProvider{
  readonly descriptor=BAIDU_DESCRIPTOR;
  constructor(private readonly deps:BaiduDeps={}){}
 
- async recognize(request:{channel:OcrChannel;image:OcrImage;credentials:Record<string,string>}):Promise<{channel:OcrChannel;lines:OcrLine[];requestId:string|null;ms:number}>{
+ async recognize(request:{channel:OcrChannel;image:OcrImage;credentials:Record<string,string>;signal?:AbortSignal}):Promise<{channel:OcrChannel;lines:OcrLine[];requestId:string|null;ms:number}>{
+  throwIfOcrAborted(request.signal);
   const apiKey=request.credentials['apiKey'];
   const secretKey=request.credentials['secretKey'];
   if(typeof apiKey!=='string'||apiKey.length===0||typeof secretKey!=='string'||secretKey.length===0){
@@ -66,6 +68,7 @@ export class BaiduOcr implements OcrProvider{
   const now=this.deps.now??(()=>Date.now());
   const sleep=this.deps.sleep??((ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms)));
   const attempts=Math.max(1,this.deps.maxAttempts??4);
+  const timeoutMs=typeof this.deps.timeoutMs==='number'&&Number.isFinite(this.deps.timeoutMs)&&this.deps.timeoutMs>0?Math.max(1,Math.floor(this.deps.timeoutMs)):DEFAULT_OCR_REQUEST_TIMEOUT_MS;
   const body=new URLSearchParams({
    image:Buffer.from(request.image.bytes).toString('base64'),
    language_type:'CHN_ENG',
@@ -75,19 +78,20 @@ export class BaiduOcr implements OcrProvider{
   const url='https://'+(this.deps.host??BAIDU_HOST)+'/rest/2.0/ocr/v1/'+ENDPOINTS[request.channel];
   let lastCode=0;
   for(let attempt=0;attempt<attempts;attempt+=1){
+   throwIfOcrAborted(request.signal);
    const started=now();
    let envelope:BaiduEnvelope;
    try{
-    const response=await transport(url,{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded',authorization:'Bearer bce-v3/ALTAK-'+apiKey+'/'+secretKey},body});
-    envelope=await response.json() as BaiduEnvelope;
+    envelope=await fetchOcrJson<BaiduEnvelope>(transport,url,{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded',authorization:'Bearer bce-v3/ALTAK-'+apiKey+'/'+secretKey},body},timeoutMs,request.signal);
    }catch(error){
-    if(attempt+1<attempts){await sleep(250*2**attempt);continue;}
+    if(error instanceof OcrRefusal)throw error;
+    if(attempt+1<attempts){await sleepOcrWithSignal(250*2**attempt,sleep,request.signal);continue;}
     throw new OcrRefusal('OCR_UPSTREAM_ERROR','the baidu endpoint could not be reached ('+(error as Error).message+')');
    }
    const code=typeof envelope.error_code==='number'?envelope.error_code:Number(envelope.error_code??0);
    if(Number.isFinite(code)&&code!==0){
     lastCode=code;
-    if(RETRYABLE.has(code)&&attempt+1<attempts){await sleep(250*2**attempt);continue;}
+    if(RETRYABLE.has(code)&&attempt+1<attempts){await sleepOcrWithSignal(250*2**attempt,sleep,request.signal);continue;}
     const detail=typeof envelope.error_msg==='string'?envelope.error_msg:'provider refusal';
     throw new OcrRefusal(refusalForBaidu(code),'baidu refused with '+code+': '+detail);
    }

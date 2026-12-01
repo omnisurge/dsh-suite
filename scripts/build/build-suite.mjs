@@ -47,13 +47,13 @@ export async function buildSuite(root,state,env,signal){
   await run(process.execPath,[createRequire(join(root,'package.json')).resolve('typescript/bin/tsc'),'-p',join(business,'tsconfig.json'),'--outDir',lib],{cwd:root,env:compilerEnv,signal});
   // Every owned Client source is checked, not only the entry: the carried module's sources are what the
   // entry imports, and an esbuild failure is a worse diagnostic than the syntax error itself.
-  for(const name of ['client.js','suite/locale.js','suite/upgrade-flow.js','suite/capability-overview.js','suite/diagnostics-redact.js','shared/client-copy.js','shared/client-remote.js','shared/DiagnosticDisclosure.js','search/client.js','search/client-flow.js','tools/client.js','tools/locale.js','tools/skills-tab.js','tools/mcp-tab.js','tools/client-format.js','tools/oauth-control.js','compaction-budget/client.js'])await run(process.execPath,['--check',join(business,'src',name)],{cwd:root,env:compilerEnv,signal});
+  await Promise.all(['client.js','suite/locale.js','suite/upgrade-flow.js','suite/capability-overview.js','suite/diagnostics-redact.js','shared/client-copy.js','shared/client-remote.js','shared/DiagnosticDisclosure.js','shared/approval-composer.js','search/client.js','search/client-flow.js','tools/client.js','tools/locale.js','tools/skills-tab.js','tools/mcp-tab.js','tools/ssh-tab.js','tools/client-format.js','tools/oauth-control.js','secret-input/locale.js','secret-input/panel.js','secret-input/client.js','teams/client.js','teams/notes-editor.js','teams/notes-approval.js','compaction-budget/client.js'].map(name=>run(process.execPath,['--check',join(business,'src',name)],{cwd:root,env:compilerEnv,signal})));
   // The loaded manager freezes a generated projection of the one canonical source.
   // Host modules that carry a third-party library are bundled in place: the profile loader resolves
   // '@deepseek-ai/*' for plugins but not arbitrary packages, and the Suite ships no runtime dependencies
   // (only a bundle). Everything else stays plain tsc output.
   const bundledHostModules=['mcp-servers.js','skills-manage.js'];
-  for(const name of bundledHostModules){
+  await Promise.all(bundledHostModules.map(async name=>{
    // The bundled CommonJS dependency reaches for Node builtins through `require`; ESM output has no
    // `require`, so the banner gives esbuild's shim a real one anchored at this module.
    // Bundled through stdin, not as an entry file: esbuild writes the resolved entry path into the output as a
@@ -75,7 +75,7 @@ export async function buildSuite(root,state,env,signal){
    const source=stripRoot(await readFile(join(lib,name),'utf8'));
    const bundled=await esbuild({stdin:{contents:source,resolveDir:lib,sourcefile:name,loader:'js'},bundle:true,write:false,format:'esm',platform:'node',target:'node22',legalComments:'none',logLevel:'silent',external:['@deepseek-ai/*','node:*'],banner:{js:"import { createRequire as __omnisurgeCreateRequire } from 'node:module'; const require = __omnisurgeCreateRequire(import.meta.url);"}});
    await writeFile(join(lib,name),stripRoot(bundled.outputFiles[0].text));
-  }
+  }));
   await writeFile(join(lib,'build-protocol.js'),await readFile(join(root,'scripts/shared/build-protocol.mjs')));
   await writeFile(join(lib,'build-protocol.d.ts'),await readFile(join(business,'src/build-protocol.d.ts')));
   await installTypertArtifacts(root,lib,'suite');await buildManagementClient(root,lib,'suite');
@@ -113,10 +113,10 @@ export async function buildSuite(root,state,env,signal){
   // build time (the profile loader resolves only '@deepseek-ai/*'), cordis/schemastery stay external like
   // every other plugin module. The tsc per-file outputs under lib/clients are removed afterwards and only
   // the declarations stay: the published generation stays flat and no unbundled copy can be imported.
-  for(const [directory,file] of [['dual','mcp-dual'],['login-gateway','login-gateway'],['oauth','mcp-oauth'],['agent-teams','agent-teams']]){
+  await Promise.all([['dual','mcp-dual'],['login-gateway','login-gateway'],['oauth','mcp-oauth'],['agent-teams','agent-teams']].map(async([directory,file])=>{
    const carried=await esbuild({entryPoints:[join(business,'src/clients',directory,'index.ts')],bundle:true,write:false,format:'esm',platform:'node',target:'node22',legalComments:'none',logLevel:'silent',external:['@deepseek-ai/*','node:*']});
    await writeFile(join(lib,file+'.js'),carried.outputFiles[0].text);
-  }
+  }));
   // The carried module is served only as that single bundled entry, so the per-file outputs of the
   // same tree are removed: the owned generation stays flat and nothing stale is published.
   await rm(join(lib,'search'),{recursive:true,force:true});

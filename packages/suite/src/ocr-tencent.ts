@@ -1,5 +1,5 @@
 import {createHash,createHmac} from 'node:crypto';
-import {OcrRefusal} from './ocr-contract.js';
+import {DEFAULT_OCR_REQUEST_TIMEOUT_MS,OcrRefusal,fetchOcrJson,sleepOcrWithSignal,throwIfOcrAborted} from './ocr-contract.js';
 import type {OcrChannel,OcrImage,OcrLine,OcrProvider,OcrProviderDescriptor,OcrRefusalCode} from './ocr-types.js';
 
 /** Tencent Cloud OCR over the official JSON API (TC3-HMAC-SHA256). The private switches ADR-036 D2 keeps
@@ -80,6 +80,7 @@ export interface TencentDeps{
  now?:()=>number;
  sleep?:(ms:number)=>Promise<void>;
  maxAttempts?:number;
+ timeoutMs?:number;
  host?:string;
 }
 
@@ -87,7 +88,8 @@ export class TencentOcr implements OcrProvider{
  readonly descriptor=TENCENT_DESCRIPTOR;
  constructor(private readonly deps:TencentDeps={}){}
 
- async recognize(request:{channel:OcrChannel;image:OcrImage;credentials:Record<string,string>}):Promise<{channel:OcrChannel;lines:OcrLine[];requestId:string|null;ms:number}>{
+ async recognize(request:{channel:OcrChannel;image:OcrImage;credentials:Record<string,string>;signal?:AbortSignal}):Promise<{channel:OcrChannel;lines:OcrLine[];requestId:string|null;ms:number}>{
+  throwIfOcrAborted(request.signal);
   const secretId=request.credentials['secretId'];
   const secretKey=request.credentials['secretKey'];
   if(typeof secretId!=='string'||secretId.length===0||typeof secretKey!=='string'||secretKey.length===0){
@@ -97,19 +99,21 @@ export class TencentOcr implements OcrProvider{
   const now=this.deps.now??(()=>Date.now());
   const sleep=this.deps.sleep??((ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms)));
   const attempts=Math.max(1,this.deps.maxAttempts??4);
+  const timeoutMs=typeof this.deps.timeoutMs==='number'&&Number.isFinite(this.deps.timeoutMs)&&this.deps.timeoutMs>0?Math.max(1,Math.floor(this.deps.timeoutMs)):DEFAULT_OCR_REQUEST_TIMEOUT_MS;
   const payload=JSON.stringify({ImageBase64:Buffer.from(request.image.bytes).toString('base64')});
   const url='https://'+(this.deps.host??TENCENT_HOST)+'/';
   let lastCode='ResponseFailure';
   for(let attempt=0;attempt<attempts;attempt+=1){
+   throwIfOcrAborted(request.signal);
    const started=now();
    const signed=signTencent({secretId,secretKey,action:ACTIONS[request.channel],payload,timestamp:Math.floor(now()/1000),host:this.deps.host});
    let envelope:Envelope;
    try{
-    const response=await transport(url,{method:'POST',headers:signed.headers,body:signed.body});
-    envelope=await response.json() as Envelope;
+    envelope=await fetchOcrJson<Envelope>(transport,url,{method:'POST',headers:signed.headers,body:signed.body},timeoutMs,request.signal);
    }catch(error){
+    if(error instanceof OcrRefusal)throw error;
     lastCode='TransportFailure';
-    if(attempt+1<attempts){await sleep(250*2**attempt);continue;}
+    if(attempt+1<attempts){await sleepOcrWithSignal(250*2**attempt,sleep,request.signal);continue;}
     throw new OcrRefusal('OCR_UPSTREAM_ERROR','the tencent endpoint could not be reached ('+(error as Error).message+')');
    }
    const error=envelope.Response?.Error;
@@ -123,7 +127,7 @@ export class TencentOcr implements OcrProvider{
     return {channel:request.channel,lines,requestId,ms:now()-started};
    }
    lastCode=code;
-   if(RETRYABLE.has(code)&&attempt+1<attempts){await sleep(250*2**attempt);continue;}
+   if(RETRYABLE.has(code)&&attempt+1<attempts){await sleepOcrWithSignal(250*2**attempt,sleep,request.signal);continue;}
    throw new OcrRefusal(refusalFor(code),'tencent refused with '+code);
   }
   throw new OcrRefusal(refusalFor(lastCode),'tencent failed after '+attempts+' attempts with '+lastCode);

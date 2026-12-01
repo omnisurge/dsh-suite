@@ -238,9 +238,10 @@ export function skillsReadOnlyReasonKey(skill){
   return 'skillsManagedElsewhere';
 }
 
-/** Pick the honest origin summary key for an MCP row (ADR-123 D3). */
+/** Pick the honest origin summary key for an MCP row (ADR-123 D3 / ADR-126 D1). */
 export function mcpSourceKey(server,loaded){
   if(server&&server.managed===true)return 'mcpSourceOfficial';
+  if(server&&server.origin==='profile'&&server.editable===true)return 'mcpSourceProfile';
   if(loaded)return 'mcpSourceLoaded';
   if(server&&server.editable!==true)return 'mcpSourceReadonly';
   return null;

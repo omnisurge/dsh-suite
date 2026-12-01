@@ -19,7 +19,9 @@ export type OcrRefusalCode=
  |'PDF_PAGE_OUT_OF_RANGE'
  |'PDF_PAGE_RANGE_INVALID'
  |'PDF_UNREADABLE'
- |'PDF_PAGE_BUDGET_EXCEEDED';
+ |'PDF_PAGE_BUDGET_EXCEEDED'
+ |'OCR_ABORTED'
+ |'OCR_TIMEOUT';
 
 export interface OcrProviderDescriptor{
  /** Stable id used in config keys and results. */
@@ -57,7 +59,7 @@ export interface OcrImageAttachment{
 /** What a provider must be able to do; checked before a request is sent (ADR-036 D1). */
 export interface OcrProvider{
  readonly descriptor:OcrProviderDescriptor;
- recognize(request:{channel:OcrChannel;image:OcrImage;credentials:Record<string,string>}):Promise<OcrChannelOutcome>;
+ recognize(request:{channel:OcrChannel;image:OcrImage;credentials:Record<string,string>;signal?:AbortSignal}):Promise<OcrChannelOutcome>;
 }
 
 /** Boundary types for the three OCR Remote methods. typert requires the return type of a Remote to be

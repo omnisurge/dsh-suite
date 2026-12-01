@@ -280,13 +280,13 @@
       "kind": "value",
       "entry": "lib/index.d.ts",
       "from": "./Layout.js",
-      "declaration": "export declare function ListRow({ title, description, badge, actions, children, className, ...rest }: ListRowProps): import(\"react\").JSX.Element;"
+      "declaration": "export declare function ListRow({ title, description, badge, meta, actions, loading, disabled, selected, error, children, className, ...rest }: ListRowProps): import(\"react\").JSX.Element;"
     },
     "ListRowProps": {
       "kind": "type",
       "entry": "lib/index.d.ts",
       "from": "./Layout.js",
-      "declaration": "export interface ListRowProps extends Omit<HTMLAttributes<HTMLLIElement>, \"title\"> { title: ReactNode; description?: ReactNode; badge?: ReactNode; actions?: ReactNode; }"
+      "declaration": "export interface ListRowProps extends Omit<HTMLAttributes<HTMLLIElement>, \"title\"> { title: ReactNode; description?: ReactNode; badge?: ReactNode; /** Background facts (transport, protocol, tool count): one grey line, never more badges (ADR-049). */ meta?: ReactNode; actions?: ReactNode; readonly loading?: boolean; readonly disabled?: boolean; readonly selected?: boolean; readonly error?: boolean; }"
     },
     "NotesPad": {
       "kind": "value",
@@ -358,7 +358,7 @@
       "kind": "type",
       "entry": "lib/index.d.ts",
       "from": "./PageHead.js",
-      "declaration": "export interface PageHeadProps { readonly title: string; readonly description?: string; readonly titleId?: string; /** Optional product mark. Default empty — do not reserve space. */ readonly mark?: ReactNode; /** Optional page-level actions. Default empty — keep save/refresh in card footers and toolbars. */ readonly actions?: ReactNode; }"
+      "declaration": "export interface PageHeadProps { readonly title: string; readonly description?: string; readonly titleId?: string; /** Optional product mark. Default empty — do not reserve space. */ readonly mark?: ReactNode; /** Optional page-level actions. Default empty — keep save/refresh in card footers and toolbars. */ readonly actions?: ReactNode; /** First-level main-panel page header: stretch full panel width, absorb macOS top clearance, and mark as window drag region. */ readonly windowDrag?: boolean; readonly \"data-testid\"?: string; }"
     },
     "Progress": {
       "kind": "value",

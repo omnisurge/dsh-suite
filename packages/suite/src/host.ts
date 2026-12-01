@@ -1,5 +1,6 @@
 import type {Context} from '@deepseek-ai/cordis';
 import {DEFAULT_RELEASE_DIRECTORY,normalizeOcrConfig,normalizeUpdateSource} from './config.js';
+import {normalizePtcSdkDedup} from './config.js';
 import type {Config as SuiteConfig} from './config.js';
 // ADR-068: type-only, so this manager module has no load-time dependency on the network capability. The
 // package entry (the module that owns the dynamic import boundary) hands the factory in; a Host built
@@ -27,10 +28,19 @@ import {ComponentInventory,readReleaseComponents,validateSourceComponentManifest
 import type {ComponentRuntimeProbe} from './components.js';
 import {createOcrService,type OcrService} from './ocr-service.js';
 import {OcrRefusal} from './ocr-contract.js';
-import {createDocumentParseService} from './document-parse-service.js';
+import {createDocumentParseService,documentParseRemoteError,sanitizeDiagnostic} from './document-parse-service.js';
 import type {DocumentParseCapabilities,DocumentParseRequest,DocumentParseResult,DocumentParseService,DocumentParseState} from './document-parse-types.js';
 import {registerComponentTool,registerEnvironmentTool,registerOcrTool,registerUpgradeTool} from './tool.js';
 import {registerDocumentParseTool} from './document-parse-tool.js';
+import {createSshService,type SshService} from './ssh-service.js';
+import type {CredentialProviderLike} from './ssh-store.js';
+import {registerSshTools} from './ssh-tool.js';
+import type {SshConnectionDraft,SshConnectionsCatalog,SshDeleteResult,SshNoteReference,SshSaveMode,SshSaveResult,SshTestInput,SshTestResult,SshTrustHostKeyInput} from './ssh-types.js';
+import {createSecretInputService,type CredentialsServiceLike as SecretCredentialsServiceLike,type SecretInputService} from './secret-input-service.js';
+import {registerSecretInputTools} from './secret-input-tool.js';
+import {SECRET_POSIX_REF_RE} from './secret-input-types.js';
+import type {SecretInspectRefResponse,SecretManagedPreset,SecretRejectRequest,SecretRejectResponse,SecretRequestsStreamFrame,SecretSubmitRequest,SecretSubmitResponse} from './types.js';
+import {SSH_PROMPT_ORDER,SSH_PROMPT_SECTION,sshSectionTextSync} from './ssh-prompt.js';
 import {DOCUMENT_PARSE_PRESENCE_TEXT,DOCUMENT_PARSE_SECTION,DOCUMENT_PARSE_SECTION_ORDER} from './document-parse-presence.js';
 import {BootGuard} from './recovery.js';
 import {StartupHealer} from './heal.js';
@@ -38,20 +48,26 @@ import {SuiteUpgrade} from './upgrade.js';
 import {readSkillsCatalog} from './skills-catalog.js';
 import {CLIENT_ADAPTERS,addMcpServer,loopbackOrigin,mcpRowsOf,probeMcpServer,readMcpServers,removeMcpServer,setMcpServerEnabled,updateMcpServer,withProfileLock} from './mcp-servers.js';
 import {PURPOSE_SECTION_NAME,PURPOSE_SECTION_ORDER,createPurposeStore,purposeUnavailable} from './mcp-purpose.js';
+import {createDisclosureStore,type DisclosureStore} from './mcp-disclosure-store.js';
+import {DISCLOSURE_SECTION_NAME,DISCLOSURE_SECTION_ORDER,createMcpDisclosureController,type DisclosureAgentLike,type McpDisclosureController} from './mcp-disclosure.js';
+import {registerMcpDisclosureTools} from './mcp-disclosure-tool.js';
+import {applyCompactionSmallWindowPreset,readCompactionBasicStatus,readCompactionModelCatalog,type CompactionBasicTuningDeps} from './compaction-basic-tuning.js';
 import {LIMIT_MODE_ORDER,LIMIT_MODE_SECTION,firstReadableSelection,limitModeSectionText,matchesLimitModels,normalizeLimitMode,selectionOf} from './limit-mode.js';
 import type {LimitModeConfig} from './limit-mode.js';
 import {TEAM_MODE_ORDER,TEAM_MODE_SECTION,officialAgentTeamEntryOf,teamModeDefaultOf,teamModeSectionText} from './team-mode.js';
 import type {AgentTeamEntryLike} from './team-mode.js';
-import {ENVIRONMENT_NOTES_ORDER,ENVIRONMENT_NOTES_SECTION,appendEnvironmentNote,notesPathOf,notesSectionTextSync,readNotes,writeNotes} from './environment-notes.js';
+import {ENVIRONMENT_NOTES_ORDER,ENVIRONMENT_NOTES_SECTION,applyEnvironmentNotesMigration,auditEnvironmentNotesMigration,attachEnvironmentNoteSshLinks,deleteEnvironmentNote,notesPathOf,notesSectionTextSync,parseEnvironmentNotes,previewEnvironmentNoteDelete,previewEnvironmentNoteWrite,readEnvironmentNotesEntries,readNotes,upsertEnvironmentNote,writeNotes} from './environment-notes.js';
+import {attachPtcSdkDedup} from './ptc-sdk-dedup.js';
+import type {PtcSdkDedupStats} from './ptc-sdk-dedup.js';
 import {agentTeamsRowOf} from './agent-teams-row.js';
 import {MANAGED_ROW_PREFIX,discoverManagedAuthority,managedCatalog} from './mcp-managed.js';
 import type {PurposeStore} from './mcp-purpose.js';
 import type {LoaderLike,ToolsLike} from './mcp-servers.js';
 import {createSkill,readSkill,removeSkill,updateSkill} from './skills-manage.js';
 import type {SkillContext,SkillRegistryLike} from './skills-manage.js';
-import type {SkillsCatalog,McpProbeResult,McpPurposeServer,McpPurposeSnapshot,McpPurposeWriteResult,McpServerCatalog,McpServerDraft,McpServerMutation,SkillDocument,SkillDraft,SkillMutation,SkillScope} from './types.js';
+import type {SkillsCatalog,McpDisclosureConfigInput,McpDisclosureSnapshot,McpDisclosureWriteResult,McpProbeResult,McpPurposeServer,McpPurposeSnapshot,McpPurposeWriteResult,McpServerCatalog,McpServerDisclosurePolicy,McpServerDraft,McpServerMutation,SkillDocument,SkillDraft,SkillMutation,SkillScope} from './types.js';
 import type {OcrCapabilities,OcrImageAttachment,OcrRecognizeResult,OcrRenderResult} from './ocr-types.js';
-import type {ComponentDefinition,ComponentSetStatus,DevelopmentOperation,DevelopmentStatus,EnvironmentNotesState,HealRecord,HostRuntimeBuild,LimitModeStatus,TeamModeStatus,UpgradeResult,UpgradeStatus} from './types.js';
+import type {CompactionBasicApplyResult,CompactionBasicStatus,CompactionModelCatalog,ComponentDefinition,ComponentSetStatus,DevelopmentOperation,DevelopmentStatus,EnvironmentNoteDraft,EnvironmentNoteMigrationDecision,EnvironmentNoteMigrationPreview,EnvironmentNoteMigrationResult,EnvironmentNoteReadEntry,EnvironmentNoteReadFilter,EnvironmentNoteReadResult,EnvironmentNoteRememberResult,EnvironmentNoteSshOption,EnvironmentNotesState,EnvironmentNotesStatePayload,HealRecord,HostRuntimeBuild,LimitModeStatus,PtcSdkDedupStatus,TeamModeStatus,UpgradeResult,UpgradeStatus} from './types.js';
 export type {ComponentDefinition,ComponentStatus,ComponentSetStatus,RecoveryReceipt,UpgradeStatus,UpgradeResult,BuildCapabilities,BuildResult,ClientRuntimeBuild,DevelopmentOperation,DevelopmentStatus,HostRuntimeBuild} from './types.js';
 /**
  * Everything that touches the plugin API lives here on purpose: this module is imported dynamically by the
@@ -96,6 +112,9 @@ export class SuiteDevelopment extends TypertRemoteService {
  private assertedRuntime='';
  /** ADR-032: the bypass-file store. The file is the write authority; this snapshot is the only read path. */
  private readonly purposes:PurposeStore;
+ /** ADR-127: progressive MCP tool disclosure configuration store and per-agent restrict controller. */
+ private readonly mcpDisclosureStore:DisclosureStore;
+ private readonly mcpDisclosure:McpDisclosureController;
  /** ADR-058：极限模式的配置快照读取器。volatile 配置每一步重读，不在构造时冻结。 */
  private readonly limitModeConfig:()=>LimitModeConfig;
  private readonly inventory:ComponentInventory;
@@ -116,9 +135,17 @@ export class SuiteDevelopment extends TypertRemoteService {
  private readonly ocr:OcrService;
  /** ADR-086: document parsing is a separate service and tool; it only shares the Host credential store. */
  private readonly documentParseService:DocumentParseService;
+ /** ADR-120: SSH connections registry, credential records, and Agent tool owner. */
+ private readonly sshService:SshService;
+ /** ADR-136: Host-owned pending secret prompts and session-scoped ephemeral secret store. */
+ private readonly secretInputService:SecretInputService;
+ /** ADR-130: volatile switch and latest assembly observation for PTC `tools:sdk` dedup. */
+ private readonly ptcSdkDedupConfig:()=>boolean;
+ private ptcSdkDedupLastRun:PtcSdkDedupStats|null=null;
  constructor(ctx:Context,config?:SuiteConfig,releaseFetcher?:ReleaseFetcherFactory){
   super(ctx,'omnisurgeSuiteDev');
   this.releaseDirectory=()=>readConfigured(config?.releaseDirectory);
+  this.ptcSdkDedupConfig=()=>this.readPtcSdkDedupEnabled(config);
    this.ocrConfig=()=>normalizeOcrConfig(config?.multimodal);
    this.ocr=createOcrService({
     config:()=>{const current=this.ocrConfig();return {provider:current.provider,secretIdRef:current.secretIdRef,secretKeyRef:current.secretKeyRef,baiduApiKeyRef:current.baiduApiKeyRef,baiduSecretKeyRef:current.baiduSecretKeyRef,maxPages:current.maxPages};},
@@ -127,10 +154,10 @@ export class SuiteDevelopment extends TypertRemoteService {
     describeCredential:ref=>this.describeOcrCredential(ref),
     readState:()=>this.readOcrState(),
     writeState:next=>this.writeOcrState(next),
-    readAttachment:async attachment=>{
+    readAttachment:async(attachment,signal)=>{
      const attachments=this.ctx.get('attachments') as {readImage?:(ref:OcrImageAttachment,signal?:AbortSignal)=>Promise<{data:Uint8Array;ref:{mediaType:string;width:number;height:number}}>}|undefined;
      if(typeof attachments?.readImage!=='function')throw new OcrRefusal('OCR_IMAGE_UNSUPPORTED','this Host has no durable attachment service');
-     const stored=await attachments.readImage(attachment);
+     const stored=await attachments.readImage(attachment,signal);
      const mediaType=stored.ref.mediaType==='image/jpeg'?'image/jpeg':'image/png';
      if(stored.ref.mediaType!=='image/png'&&stored.ref.mediaType!=='image/jpeg')throw new OcrRefusal('OCR_IMAGE_UNSUPPORTED','conversation attachment media type '+stored.ref.mediaType+' is not PNG/JPEG');
      return {bytes:stored.data,mediaType,page:1,width:stored.ref.width,height:stored.ref.height};
@@ -143,6 +170,14 @@ export class SuiteDevelopment extends TypertRemoteService {
     describeCredential:ref=>this.describeOcrCredential(ref),
     readState:()=>this.readDocumentParseState(),
     writeState:next=>this.writeDocumentParseState(next),
+   });
+   this.sshService=createSshService({
+    profileDir:()=>this.profileDir(),
+    credentials:()=>this.ctx.get('credentials') as CredentialProviderLike|undefined,
+   });
+   this.secretInputService=createSecretInputService({
+    credentials:()=>this.ctx.get('credentials') as SecretCredentialsServiceLike|undefined,
+    managedPresets:()=>this.secretManagedPresets(config),
    });
    this.ocrConfig=()=>normalizeOcrConfig(config?.multimodal);
   // ADR-062：极限模式的权威事实搬到 agent-teams 行（卡片自己拥有它编辑的配置），套件行不再持有它。
@@ -254,10 +289,16 @@ export class SuiteDevelopment extends TypertRemoteService {
   },()=>this.upgradeMode(),(message,detail)=>{ctx.logger?.warn?.(message,detail);});
   ctx.effect(()=>async()=>{
    this.closing=true;this.abort.abort();this.componentAbort.abort();this.upgradeAbort.abort();this.skillsAbort.abort();
+   this.secretInputService.dispose();
    // Package transactions belong to PluginManager and may await this fiber's disposal.
    // Signal cancellation, but never await that same reload transaction from its disposer.
    await this.pending;
   },'suite manager: cancel owned compiler/component/upgrade request; await compiler cleanup');
+  ctx.on('session/disposed' as never,(session:unknown)=>{
+   const rec=session as {id?:unknown;header?:{id?:unknown}}|undefined;
+   const sessionId=typeof rec?.header?.id==='string'&&rec.header.id.trim().length>0?rec.header.id.trim():(typeof rec?.id==='string'?rec.id.trim():'');
+   if(sessionId)this.secretInputService.clearSession(sessionId);
+  },{global:true});
   // The boot sentinel is written once this Suite actually loads, and a previous generation that never
   // reached readiness turns into one row-level recovery. Nothing here writes outside the Suite's own
   // profile state directory, and the profile-wide official recovery stays Desktop-owned.
@@ -299,9 +340,28 @@ export class SuiteDevelopment extends TypertRemoteService {
    void this.purposes.load();
    return ()=>{};
   },'omnisurge:mcp-purpose: the bypass file is read once, at apply time');
+  // ADR-127: MCP progressive tool disclosure store, per-agent restrict controller, L0 section, and permanent tools.
+  this.mcpDisclosureStore=createDisclosureStore({
+   profileDir:()=>this.profileDir(),
+  });
+  this.mcpDisclosure=createMcpDisclosureController({
+   store:this.mcpDisclosureStore,
+   globalTools:()=>this.globalDisclosureTools(),
+   knownServers:()=>this.knownMcpServerNames(),
+   purposesByServer:()=>this.purposesByServerName(),
+   warn:(message,detail)=>{ctx.logger?.warn?.(message,detail);},
+  });
+  ctx.effect(()=>this.mcpDisclosure.attach(ctx),'omnisurge:mcp-disclosure: lifecycle sync and per-agent restrict');
+  ctx.effect(()=>attachPtcSdkDedup(ctx,{
+   isEnabled:()=>this.ptcSdkDedupConfig(),
+   onObserved:(stats)=>{this.ptcSdkDedupLastRun=stats;},
+   warn:(message,detail)=>{ctx.logger?.warn?.(message,detail);},
+  }),'omnisurge:ptc-sdk-dedup: lossless tools:sdk declaration deduplication');
   this.registerPurposeSection(ctx);
+  this.registerMcpDisclosureSection(ctx);
   this.registerLimitModeSection(ctx);
   this.registerEnvironmentNotesSection(ctx);
+  this.registerSshPromptSection(ctx);
   this.registerTeamModeSection(ctx);
   this.registerDocumentParseSection(ctx);
   registerComponentTool(ctx,{componentsStatus:()=>this.componentsStatusCore()});
@@ -309,17 +369,29 @@ export class SuiteDevelopment extends TypertRemoteService {
    upgradeStatus:()=>this.upgradeStatusCore(),
    upgradeSuite:(expectedVersion,signal)=>this.upgradeOperation(expectedVersion,signal),
   });
-  // ADR-065：让 lead 把任务中学到的环境/基础设施事实记进环境笔记（结构化、非秘；秘值只写引用）。
-  registerEnvironmentTool(ctx,{remember:(kind,name,detail)=>this.rememberEnvironment(kind,name,detail)});
+  // ADR-065 / ADR-119 / ADR-129：让 lead 把任务中学到的环境/基础设施事实记进环境笔记（结构化、非秘；秘值只写引用），并支持按需读取与写前预检。
+  ctx.effect(()=>registerEnvironmentTool(ctx,{
+   remember:draft=>this.rememberEnvironment(draft),
+   read:(filter,agent)=>this.readEnvironmentNotes(filter,agent),
+   validateRemember:draft=>previewEnvironmentNoteWrite(notesPathOf(this.profileDir()),draft),
+   previewDelete:id=>previewEnvironmentNoteDelete(notesPathOf(this.profileDir()),id),
+   remove:(id,expectedFingerprint)=>deleteEnvironmentNote(notesPathOf(this.profileDir()),id,expectedFingerprint),
+  }),'omnisurge: environment notes agent tools');
    registerOcrTool(ctx,{
     capabilities:()=>this.ocr.capabilities(),
-    recognize:input=>this.ocr.recognize(input),
-    render:input=>this.ocr.render(input),
+    recognize:(input,signal)=>this.ocr.recognize(input,combined(signal,this.skillsAbort.signal)),
+    render:(input,signal)=>this.ocr.render(input,combined(signal,this.skillsAbort.signal)),
    });
    registerDocumentParseTool(ctx,{
     capabilities:()=>this.documentParseService.capabilities(),
-    parse:input=>this.documentParseService.parse(input),
+    parse:(input,signal)=>this.documentParseService.parse(input,combined(signal,this.skillsAbort.signal)),
    });
+   ctx.effect(()=>registerSshTools(ctx,this.sshService),'omnisurge: ssh agent tools');
+   ctx.effect(()=>registerSecretInputTools(ctx,this.secretInputService),'omnisurge: secret input agent tools');
+   ctx.effect(()=>registerMcpDisclosureTools(ctx,{
+    searchTools:(input,agent)=>this.mcpDisclosure.searchTools(input,agent as DisclosureAgentLike|undefined),
+    loadTools:(agent,input)=>this.mcpDisclosure.loadTools(agent as DisclosureAgentLike|undefined,input),
+   }),'omnisurge: mcp disclosure agent tools');
  }
  private async beginBootGuard():Promise<void>{
   const definitions=await this.definitions(),outcome=await this.guard.begin(definitions.map(definition=>({id:definition.id,rowId:definition.rowId,module:definition.module})));
@@ -377,15 +449,63 @@ export class SuiteDevelopment extends TypertRemoteService {
  @Remote
  async ocrRecentImages():Promise<{attachment:OcrImageAttachment;label:string}[]>{return this.recentOcrImages();}
  @Remote
- async ocrRecognize(input:{path?:string;attachment?:OcrImageAttachment;mode:'accurate'|'handwriting'|'both';provider?:string;page?:number;pages?:string;reconcile?:boolean}):Promise<OcrRecognizeResult>{return this.ocr.recognize(input);}
+ async ocrRecognize(input:{path?:string;attachment?:OcrImageAttachment;mode:'accurate'|'handwriting'|'both';provider?:string;page?:number;pages?:string;reconcile?:boolean},signal?:AbortSignal):Promise<OcrRecognizeResult>{
+  try{return await this.ocr.recognize(input,combined(signal,this.skillsAbort.signal));}
+  catch(error){throw ocrRemoteError(error);}
+ }
  @Remote
- async ocrRender(input:{path:string;page:number;box?:{x0:number;y0:number;x1:number;y1:number};dpi?:number;polygon?:{x:number;y:number}[];sourceDpi?:number;outputDirectory?:string}):Promise<OcrRenderResult>{return this.ocr.render(input);}
+ async ocrRender(input:{path:string;page:number;box?:{x0:number;y0:number;x1:number;y1:number};dpi?:number;polygon?:{x:number;y:number}[];sourceDpi?:number;outputDirectory?:string},signal?:AbortSignal):Promise<OcrRenderResult>{
+  try{return await this.ocr.render(input,combined(signal,this.skillsAbort.signal));}
+  catch(error){throw ocrRemoteError(error);}
+ }
  @Remote
  async documentParseCapabilities():Promise<DocumentParseCapabilities>{return this.documentParseService.capabilities();}
  @Remote
- async documentParse(input:DocumentParseRequest):Promise<DocumentParseResult>{return this.documentParseService.parse(input);}
+ async documentParse(input:DocumentParseRequest,signal?:AbortSignal):Promise<DocumentParseResult>{
+  try{return await this.documentParseService.parse(input,combined(signal,this.skillsAbort.signal));}
+  catch(error){throw documentParseRemoteError(error);}
+ }
  @Remote
  async documentParseSetEnabled(enabled:boolean):Promise<DocumentParseCapabilities>{const current=await this.readDocumentParseState();await this.writeDocumentParseState({...current,enabled:enabled===true});return this.documentParseService.capabilities();}
+ @Remote
+ async listSshConnections():Promise<SshConnectionsCatalog>{
+  const catalog=await this.sshService.listConnections();
+  if(!catalog.available||catalog.connections.length===0)return catalog;
+  try{
+   const notes=await readNotes(notesPathOf(this.profileDir()));
+   if(!notes.available||!notes.text)return catalog;
+   const doc=parseEnvironmentNotes(notes.text);
+   const refsByConn=new Map<string,SshNoteReference[]>();
+   for(const entry of doc.entries){
+    if(entry.status==='historical')continue;
+    const connId=entry.fields?.connectionId;
+    if(typeof connId!=='string'||connId.length===0)continue;
+    const list=refsByConn.get(connId)??[];
+    list.push({id:entry.id,name:entry.name,kind:entry.kind,scope:entry.scope,summary:entry.summary});
+    refsByConn.set(connId,list);
+   }
+   if(refsByConn.size===0)return catalog;
+   return {
+    ...catalog,
+    connections:catalog.connections.map(conn=>{
+     const refs=refsByConn.get(conn.id);
+     return refs&&refs.length>0?{...conn,referencedByNotes:refs}:conn;
+    }),
+   };
+  }catch{
+   return catalog;
+  }
+ }
+ @Remote
+ async saveSshConnection(draft:SshConnectionDraft,mode?:SshSaveMode):Promise<SshSaveResult>{return this.sshService.saveConnection(draft,mode);}
+ @Remote
+ async testSshConnection(input:SshTestInput,signal?:AbortSignal):Promise<SshTestResult>{return this.sshService.testConnection(input,signal);}
+ @Remote
+ async trustSshHostKey(input:SshTrustHostKeyInput):Promise<SshSaveResult>{return this.sshService.trustHostKey(input);}
+ @Remote
+ async setSshAgentAccess(connectionId:string,enabled:boolean):Promise<SshSaveResult>{return this.sshService.setAgentAccess(connectionId,enabled);}
+ @Remote
+ async deleteSshConnection(connectionId:string):Promise<SshDeleteResult>{return this.sshService.deleteConnection(connectionId);}
  @Remote
  async healAcknowledge(entryId:string):Promise<{acknowledged:boolean}>{return {acknowledged:await this.healer.acknowledge(entryId)};}
  @Remote
@@ -444,6 +564,22 @@ export class SuiteDevelopment extends TypertRemoteService {
  @Remote
  async setMcpRouting(input:{routing:boolean;expectedRevision:number}):Promise<McpPurposeWriteResult>{
   return this.withPurposeLock(()=>this.purposes.setRouting(input));
+ }
+ /** ADR-127: read MCP progressive disclosure configuration and live tool summary. */
+ @Remote
+ async readMcpDisclosure():Promise<McpDisclosureSnapshot>{
+  await this.purposes.load();
+  return this.mcpDisclosure.readSnapshot();
+ }
+ /** ADR-127: update global MCP disclosure mode / threshold with disk-checked CAS. */
+ @Remote
+ async setMcpDisclosureConfig(input:McpDisclosureConfigInput):Promise<McpDisclosureWriteResult>{
+  return this.mcpDisclosureStore.setConfig(input);
+ }
+ /** ADR-127: update per-server MCP disclosure override ('default' removes override). */
+ @Remote
+ async setMcpServerDisclosure(serverName:string,policy:McpServerDisclosurePolicy,revision:number):Promise<McpDisclosureWriteResult>{
+  return this.mcpDisclosureStore.setServerPolicy(serverName,policy,revision);
  }
  /** User-triggered live probe of one row's client report (ADR-030 D3): a real round trip, shown with a receipt. */
  @Remote
@@ -508,6 +644,60 @@ export class SuiteDevelopment extends TypertRemoteService {
    },'omnisurge:mcp-purpose');
   });
  }
+ /** ADR-127 D5: register the L0 progressive disclosure section (`order: 3120`, `interpolate: false`). */
+ private registerMcpDisclosureSection(ctx:Context):void{
+  type PromptSectionHost={section(input:{name:string;order:number;text:()=>string;interpolate:boolean}):()=>void;};
+  const injectable=ctx as unknown as {inject(keys:string[],callback:(promptCtx:{effect:(fn:()=>unknown,name?:string)=>unknown;systemPrompt:PromptSectionHost})=>void):void;};
+  injectable.inject(['systemPrompt'],promptCtx=>{
+   promptCtx.effect(()=>{
+    try{
+     return promptCtx.systemPrompt.section({
+      name:DISCLOSURE_SECTION_NAME,
+      order:DISCLOSURE_SECTION_ORDER,
+      interpolate:false,
+      text:()=>this.mcpDisclosure.sectionText(),
+     });
+    }catch(error){
+     ctx.logger?.warn?.('SUITE_MCP_DISCLOSURE_SECTION_UNAVAILABLE',{message:String((error as Error)?.message??error)});
+     return ()=>{};
+    }
+   },'omnisurge:mcp-disclosure');
+  });
+ }
+ private knownMcpRows():{rowId:string;serverName:string;enabled:boolean}[]{
+  try{
+   const rows=mcpRowsOf(this.lookup('loader') as LoaderLike|undefined);
+   const authority=this.managedAuthority();
+   if(authority)for(const row of managedCatalog(authority))rows.push({rowId:MANAGED_ROW_PREFIX+row.name,serverName:row.name,enabled:row.entry.enabled!==false});
+   return rows;
+  }catch{return [];}
+ }
+ private knownMcpServerNames():string[]{
+  const names=new Set<string>();
+  for(const row of this.knownMcpRows())if(typeof row.serverName==='string'&&row.serverName.length>0)names.add(row.serverName);
+  return [...names];
+ }
+ private purposesByServerName():Record<string,string>{
+  try{
+   const truth=this.purposes.snapshot();
+   if(truth.unreadable!==undefined||truth.routing===false)return {};
+   const mapped:Record<string,string>={};
+   for(const row of this.knownMcpRows()){
+    if(!row.enabled)continue;
+    const purpose=truth.purposes[row.rowId];
+    if(typeof purpose==='string'&&purpose.length>0)mapped[row.serverName]=purpose;
+   }
+   return mapped;
+  }catch{return {};}
+ }
+ private globalDisclosureTools():readonly {name:string;description?:string}[]{
+  try{
+   const service=this.lookup('tools') as {definitions?:()=>readonly {name:string;description?:string}[];schemas?:()=>readonly {name:string;description?:string}[]}|undefined;
+   if(typeof service?.definitions==='function')return service.definitions();
+   if(typeof service?.schemas==='function')return service.schemas();
+   return [];
+  }catch{return [];}
+ }
  private registerLimitModeSection(ctx:Context):void{
   type PromptSectionHost={section(input:{name:string;order:number;text:(context?:unknown)=>string;interpolate:boolean}):()=>void;};
   const injectable=ctx as unknown as {inject(keys:string[],callback:(promptCtx:{effect:(fn:()=>unknown,name?:string)=>unknown;systemPrompt:PromptSectionHost})=>void):void;};
@@ -554,9 +744,9 @@ export class SuiteDevelopment extends TypertRemoteService {
    },'omnisurge:team-mode-guidance');
   });
  }
- /** ADR-061：环境笔记段的注册。与 mcp-purpose 同一纪律：注册失败只记 warn，绝不因为一段笔记让会话起不来。 */
+ /** ADR-061 / ADR-119：环境笔记段的注册。与 mcp-purpose 同一纪律：注册失败只记 warn，绝不因为一段笔记让会话起不来。 */
  private registerEnvironmentNotesSection(ctx:Context):void{
-  type PromptSectionHost={section(input:{name:string;order:number;text:()=>string;interpolate:boolean}):()=>void;};
+  type PromptSectionHost={section(input:{name:string;order:number;text:(context?:unknown)=>string;interpolate:boolean}):()=>void;};
   const injectable=ctx as unknown as {inject(keys:string[],callback:(promptCtx:{effect:(fn:()=>unknown,name?:string)=>unknown;systemPrompt:PromptSectionHost})=>void):void;};
   injectable.inject(['systemPrompt'],promptCtx=>{
    promptCtx.effect(()=>{
@@ -565,7 +755,11 @@ export class SuiteDevelopment extends TypertRemoteService {
       name:ENVIRONMENT_NOTES_SECTION,
       order:ENVIRONMENT_NOTES_ORDER,
       interpolate:false,
-      text:()=>notesSectionTextSync(notesPathOf(this.profileDir())),
+      text:(context?:unknown)=>notesSectionTextSync(notesPathOf(this.profileDir()),{
+       agent:(context as {agent?:unknown}|undefined)?.agent,
+       workingDirectory:this.lookup('workingDirectory'),
+       sessionProjections:this.lookup('sessionProjections'),
+      }),
      });
     }catch(error){
      ctx.logger?.warn?.('SUITE_ENVIRONMENT_NOTES_UNAVAILABLE',{message:String((error as Error)?.message??error)});
@@ -596,28 +790,210 @@ export class SuiteDevelopment extends TypertRemoteService {
    },'omnisurge:document-parse');
   });
  }
- /** 环境笔记的读：文件是权威，读失败如实报不可用。 */
- @Remote
- async environmentNotes():Promise<EnvironmentNotesState>{
+ /** ADR-129 D1：SSH 非密 L0 索引提示段（唯一服务器索引源，无登记连接或异常时 fail-closed 返回空串）。 */
+ private registerSshPromptSection(ctx:Context):void{
+  type PromptSectionHost={section(input:{name:string;order:number;text:()=>string;interpolate:boolean}):()=>void;};
+  const injectable=ctx as unknown as {inject(keys:string[],callback:(promptCtx:{effect:(fn:()=>unknown,name?:string)=>unknown;systemPrompt:PromptSectionHost})=>void):void;};
+  injectable.inject(['systemPrompt'],promptCtx=>{
+   promptCtx.effect(()=>{
+    try{
+     return promptCtx.systemPrompt.section({
+      name:SSH_PROMPT_SECTION,
+      order:SSH_PROMPT_ORDER,
+      interpolate:false,
+      text:()=>sshSectionTextSync(this.profileDir()),
+     });
+    }catch(error){
+     ctx.logger?.warn?.('SUITE_SSH_PROMPT_UNAVAILABLE',{message:String((error as Error)?.message??error)});
+     return ()=>{};
+    }
+   },'omnisurge:ssh');
+  });
+ }
+ private async readSshOptionsIfAvailable():Promise<EnvironmentNoteSshOption[]|undefined>{
+  try{
+   const catalog=await this.sshService.listConnections();
+   if(!catalog||catalog.available!==true)return undefined;
+   return catalog.connections.map(c=>({id:c.id,label:c.label,host:c.host,port:c.port,user:c.user,agentAccess:c.agentAccess}));
+  }catch{
+   return undefined;
+  }
+ }
+ private async buildEnvironmentNotesPayload(extra?:{id?:string;message?:string}):Promise<EnvironmentNotesStatePayload>{
   const notes=await readNotes(notesPathOf(this.profileDir()));
-  return {available:notes.available,code:notes.code,text:notes.text,bytes:notes.bytes};
+  if(!notes.available){
+   return {
+    available:false,
+    code:notes.code,
+    text:notes.text,
+    bytes:notes.bytes,
+    entries:[],
+    preamble:'',
+    legacyCount:0,
+    retiredServerCount:0,
+    migrationNeededCount:0,
+    ...(extra?.id!==undefined?{id:extra.id}:{}),
+    ...(extra?.message!==undefined?{message:extra.message}:{}),
+   };
+  }
+  const doc=parseEnvironmentNotes(notes.text);
+  const sshConnections=await this.readSshOptionsIfAvailable();
+  const entries:EnvironmentNoteReadEntry[]=sshConnections!==undefined
+   ?attachEnvironmentNoteSshLinks(doc.entries,sshConnections)
+   :doc.entries;
+  return {
+   available:true,
+   code:null,
+   text:notes.text,
+   bytes:notes.bytes,
+   entries,
+   preamble:doc.preamble,
+   legacyCount:doc.legacyCount,
+   retiredServerCount:doc.retiredServerCount??doc.entries.filter(item=>item.kind==='server').length,
+   migrationNeededCount:doc.migrationNeededCount??doc.entries.filter(item=>item.format==='legacy'||item.kind==='server').length,
+   ...(sshConnections!==undefined?{sshConnections}:{}),
+   ...(extra?.id!==undefined?{id:extra.id}:{}),
+   ...(extra?.message!==undefined?{message:extra.message}:{}),
+  };
+ }
+ /** 环境笔记的读：文件是权威，读失败如实报不可用；附带解析后条目、legacy 与退役 server 计数。 */
+ @Remote
+ async environmentNotes():Promise<EnvironmentNotesStatePayload>{
+  return this.buildEnvironmentNotesPayload();
  }
  /** 环境笔记的写：超限/非法拒绝，原子替换；写成功后下一步提示词就带上新内容（无需重启）。 */
  @Remote
- async saveEnvironmentNotes(text:string):Promise<EnvironmentNotesState>{
-  const notes=await writeNotes(notesPathOf(this.profileDir()),text);
-  return {available:notes.available,code:notes.code,text:notes.text,bytes:notes.bytes};
- }
-   /** 记一条环境事实（ADR-065）：结构化追加到环境笔记文件；同名同类替换旧块，避免重复；超限/无 profile 如实报错。 */
-  private async rememberEnvironment(kind:string,name:string,detail:string):Promise<{saved:boolean;code:string|null;bytes:number}> {
-   const path=notesPathOf(this.profileDir());
-   if(path===null)return {saved:false,code:'ENVIRONMENT_NOTES_PROFILE_UNKNOWN',bytes:0};
-   // The whole read→append→write is one queue task: two tools appending different facts must not each write
-   // a copy based on the same old file (which would silently lose one of them).
-   const written=await appendEnvironmentNote(path,kind,name,detail);
-   if(!written.available)return {saved:false,code:written.code,bytes:written.bytes};
-   return {saved:true,code:null,bytes:written.bytes};
+ async saveEnvironmentNotes(text:string):Promise<EnvironmentNotesStatePayload>{
+  const written=await writeNotes(notesPathOf(this.profileDir()),text);
+  if(!written.available){
+   const current=await this.buildEnvironmentNotesPayload();
+   return {
+    ...current,
+    available:false,
+    code:written.code,
+    bytes:written.bytes>0?written.bytes:current.bytes,
+   };
   }
+  return this.buildEnvironmentNotesPayload();
+ }
+ /** ADR-119 / ADR-129 / ADR-135：结构化新建或更新一条环境笔记，经硬校验、去 server 与秘值拦截后原子落盘。 */
+ @Remote
+ async upsertEnvironmentNoteEntry(draft:EnvironmentNoteDraft):Promise<EnvironmentNotesStatePayload>{
+  const sshConnections=await this.readSshOptionsIfAvailable();
+  const res=await upsertEnvironmentNote(notesPathOf(this.profileDir()),draft,{
+   resolveSshConnection:id=>(sshConnections===undefined?{unavailable:true}:(sshConnections.find(conn=>conn.id===id)??null)),
+  });
+  if(!res.saved){
+   const current=await this.buildEnvironmentNotesPayload();
+   return {
+    ...current,
+    available:false,
+    code:res.code??'ENVIRONMENT_NOTES_WRITE_FAILED',
+    bytes:res.bytes>0?res.bytes:current.bytes,
+    ...(res.message!==undefined?{message:res.message}:{}),
+   };
+  }
+  return this.buildEnvironmentNotesPayload(res.id!==undefined?{id:res.id}:undefined);
+ }
+ /** ADR-119 / ADR-135：按 id 删除一条结构化或 legacy 环境笔记。 */
+ @Remote
+ async deleteEnvironmentNoteEntry(id:string):Promise<EnvironmentNotesStatePayload>{
+  const res=await deleteEnvironmentNote(notesPathOf(this.profileDir()),id);
+  const retiredServerCount=res.retiredServerCount??res.entries.filter(item=>item.kind==='server').length;
+  const migrationNeededCount=res.migrationNeededCount??res.entries.filter(item=>item.format==='legacy'||item.kind==='server').length;
+  const sshConnections=await this.readSshOptionsIfAvailable();
+  const entries:EnvironmentNoteReadEntry[]=sshConnections!==undefined
+   ?attachEnvironmentNoteSshLinks(res.entries,sshConnections)
+   :res.entries;
+  if(!res.deleted){
+   return {
+    available:false,
+    code:res.code??'ENVIRONMENT_NOTES_WRITE_FAILED',
+    text:res.text,
+    bytes:res.bytes,
+    entries,
+    preamble:res.preamble,
+    legacyCount:res.legacyCount,
+    retiredServerCount,
+    migrationNeededCount,
+    ...(sshConnections!==undefined?{sshConnections}:{}),
+    ...(res.message!==undefined?{message:res.message}:{}),
+   };
+  }
+  return {
+   available:true,
+   code:null,
+   text:res.text,
+   bytes:res.bytes,
+   entries,
+   preamble:res.preamble,
+   legacyCount:res.legacyCount,
+   retiredServerCount,
+   migrationNeededCount,
+   ...(sshConnections!==undefined?{sshConnections}:{}),
+  };
+ }
+ /** ADR-119 / ADR-129 / ADR-131：只读扫描 legacy 与退役 server 环境笔记，产出建议迁移动作与 SSH 预览，不写磁盘。 */
+ @Remote
+ async previewEnvironmentNotesMigration():Promise<EnvironmentNoteMigrationPreview>{
+  const notes=await readNotes(notesPathOf(this.profileDir()));
+  if(!notes.available){
+   return {available:false,code:notes.code,totalLegacy:0,retiredServerCount:0,migrationNeededCount:0,items:[]};
+  }
+  const catalog=await this.sshService.listConnections().catch(()=>null);
+  const existingSsh=catalog&&catalog.available?catalog.connections:[];
+  const preview=auditEnvironmentNotesMigration(notes.text,existingSsh);
+  if((!catalog||!catalog.available)&&(preview.retiredServerCount??0)>0){
+   return {available:false,code:catalog?.code??'ENVIRONMENT_NOTE_SSH_SERVICE_UNAVAILABLE',totalLegacy:0,retiredServerCount:0,migrationNeededCount:0,items:[]};
+  }
+  return preview;
+ }
+ /** ADR-119 / ADR-129 / ADR-131：执行已选定的环境笔记迁移计划（落盘前必须生成同目录备份，支持原子迁移至 SSH）。 */
+ @Remote
+ async applyEnvironmentNotesMigration(decisions:EnvironmentNoteMigrationDecision[]):Promise<EnvironmentNoteMigrationResult>{
+  const result=await applyEnvironmentNotesMigration(notesPathOf(this.profileDir()),decisions,{
+   listConnections:async()=>{
+    const catalog=await this.sshService.listConnections();
+    if(!catalog.available)throw new Error(catalog.code??'SSH_REGISTRY_UNAVAILABLE');
+    return catalog.connections;
+   },
+   createConnection:(draft)=>this.sshService.saveConnection({
+    id:draft.id,
+    label:draft.label,
+    host:draft.host,
+    port:draft.port,
+    user:draft.user,
+    purpose:draft.purpose,
+    agentAccess:'off',
+    privateKeySource:'keep',
+   },'create'),
+   deleteConnection:(id)=>this.sshService.deleteConnection(id),
+  });
+  const sshConnections=await this.readSshOptionsIfAvailable();
+  const entries:EnvironmentNoteReadEntry[]=sshConnections!==undefined
+   ?attachEnvironmentNoteSshLinks(result.entries,sshConnections)
+   :result.entries;
+  return {
+   ...result,
+   entries,
+   ...(sshConnections!==undefined?{sshConnections}:{}),
+  };
+ }
+ /** 记一条环境事实（ADR-119 / ADR-129）：结构化校验并 upsert 到环境笔记文件。 */
+ private rememberEnvironment(draft:EnvironmentNoteDraft):Promise<EnvironmentNoteRememberResult>{
+  return upsertEnvironmentNote(notesPathOf(this.profileDir()),draft);
+ }
+ /** 按需读取环境笔记条目（ADR-119）：仅按当前会话 `.git` 项目隔离 `project:*`（未知则 fail-closed）。 */
+ private async readEnvironmentNotes(filter:EnvironmentNoteReadFilter,agent?:unknown):Promise<EnvironmentNoteReadResult>{
+  const sshConnections=await this.readSshOptionsIfAvailable();
+  const sshMap=sshConnections!==undefined?new Map(sshConnections.map(conn=>[conn.id,conn])):undefined;
+  return readEnvironmentNotesEntries(notesPathOf(this.profileDir()),filter,{
+   agent,
+   workingDirectory:this.lookup('workingDirectory'),
+   sessionProjections:this.lookup('sessionProjections'),
+   ...(sshMap!==undefined?{resolveSshConnection:id=>sshMap.get(id)??null}:{}),
+  });
+ }
 /** 读一次运行期服务；缺服务返回 undefined，由调用方决定怎么降级，不在这里抛。 */
  private lookup(name:string):unknown{return (this.ctx as unknown as {get(name:string):unknown}).get(name);}
 /** ADR-097：官方团队服务是唯一状态源；读不到就返回 false（不注入提示），不猜。 */
@@ -715,6 +1091,114 @@ export class SuiteDevelopment extends TypertRemoteService {
   }
   return next;
  }
+ private suiteRootEntry(editor:ConfigEditorLike):ConfigEditorEntryLike|null{
+  let fallback:ConfigEditorEntryLike|null=null;
+  for(const entry of editor.entries?.()??[]){
+   if(entry?.options?.name!==SUITE_PACKAGE)continue;
+   if(entry?.options?.id==='omnisurge-suite-development')return entry;
+   fallback??=entry;
+  }
+  return fallback;
+ }
+ private readPtcSdkDedupEnabled(staticConfig?:SuiteConfig):boolean{
+  const editor=this.configEditorService();
+  if(editor!==undefined){
+   try{
+    const entry=this.suiteRootEntry(editor);
+    if(entry!==null){
+     const layer=this.officialAgentTeamLayer(editor,entry);
+     if(!layer.readError&&Object.prototype.hasOwnProperty.call(layer.effective,'ptcSdkDedup')){
+      return normalizePtcSdkDedup(layer.effective.ptcSdkDedup);
+     }
+    }
+   }catch{}
+  }
+  const loader=this.lookup('loader') as {entries?:()=>Iterable<{options?:{id?:unknown;name?:unknown;config?:unknown}}>}|undefined;
+  if(typeof loader?.entries==='function'){
+   let fallbackRaw:unknown;
+   for(const entry of loader.entries()){
+    if(entry?.options?.name!==SUITE_PACKAGE)continue;
+    const raw=(entry.options.config as {ptcSdkDedup?:unknown}|undefined)?.ptcSdkDedup;
+    if(entry.options.id==='omnisurge-suite-development'){
+     if(raw!==undefined)return normalizePtcSdkDedup(raw);
+    }else if(fallbackRaw===undefined&&raw!==undefined){
+     fallbackRaw=raw;
+    }
+   }
+   if(fallbackRaw!==undefined)return normalizePtcSdkDedup(fallbackRaw);
+  }
+  const selfConfig=(this as unknown as {config?:{ptcSdkDedup?:unknown}}).config?.ptcSdkDedup;
+  return normalizePtcSdkDedup(selfConfig!==undefined?selfConfig:staticConfig?.ptcSdkDedup);
+ }
+ /** ADR-130: read PTC tools:sdk dedup switch and latest observed prompt reduction stats. */
+ @Remote
+ async ptcSdkDedupStatus():Promise<PtcSdkDedupStatus>{
+  return {
+   available:true,
+   enabled:this.ptcSdkDedupConfig(),
+   code:null,
+   lastRun:this.ptcSdkDedupLastRun,
+  };
+ }
+ /** ADR-130: update volatile ptcSdkDedup setting on Suite row through official configEditor. */
+ @Remote
+ async setPtcSdkDedup(enabled:boolean):Promise<PtcSdkDedupStatus>{
+  const want=enabled===true;
+  const current=this.ptcSdkDedupConfig();
+  const editor=this.configEditorService();
+  if(editor===undefined||typeof editor.edit!=='function'){
+   return {available:false,enabled:current,code:'PTC_SDK_DEDUP_UNAVAILABLE',lastRun:this.ptcSdkDedupLastRun};
+  }
+  let entry:ConfigEditorEntryLike|null;
+  try{entry=this.suiteRootEntry(editor);}
+  catch{return {available:false,enabled:current,code:'PTC_SDK_DEDUP_UNREADABLE',lastRun:this.ptcSdkDedupLastRun};}
+  if(entry===null)return {available:false,enabled:current,code:'PTC_SDK_DEDUP_UNAVAILABLE',lastRun:this.ptcSdkDedupLastRun};
+  try{
+   const layer=this.officialAgentTeamLayer(editor,entry);
+   if(layer.readError)return {available:false,enabled:current,code:'PTC_SDK_DEDUP_UNREADABLE',lastRun:this.ptcSdkDedupLastRun};
+   await editor.edit(entry,(value)=>({...(layer.found?layer.override:value),ptcSdkDedup:want}));
+  }catch{
+   return {available:true,enabled:current,code:'PTC_SDK_DEDUP_WRITE_FAILED',lastRun:this.ptcSdkDedupLastRun};
+  }
+  let actual=this.ptcSdkDedupConfig();
+  for(let attempt=0;attempt<3&&actual!==want;attempt+=1){
+   await new Promise(resolve=>setTimeout(resolve,50));
+   actual=this.ptcSdkDedupConfig();
+  }
+  if(actual!==want){
+   const after=this.officialAgentTeamLayer(editor,entry);
+   if(after.found&&after.override.ptcSdkDedup===want){
+    return {available:true,enabled:want,code:null,lastRun:this.ptcSdkDedupLastRun};
+   }
+   return {available:true,enabled:actual,code:'PTC_SDK_DEDUP_WRITE_UNCONFIRMED',lastRun:this.ptcSdkDedupLastRun};
+  }
+  return {available:true,enabled:want,code:null,lastRun:this.ptcSdkDedupLastRun};
+ }
+ private compactionBasicTuningDeps():CompactionBasicTuningDeps{
+  return {
+   configEditor:this.configEditorService() as unknown as CompactionBasicTuningDeps['configEditor'],
+   agents:this.lookup('agents') as CompactionBasicTuningDeps['agents'],
+   agentPresets:this.lookup('agentPresets') as CompactionBasicTuningDeps['agentPresets'],
+   agentDefaultModel:this.lookup('agentDefaultModel') as CompactionBasicTuningDeps['agentDefaultModel'],
+   sessionProjections:this.lookup('sessionProjections') as CompactionBasicTuningDeps['sessionProjections'],
+   llm:this.lookup('llm') as CompactionBasicTuningDeps['llm'],
+  };
+ }
+ /** ADR-128: read active context window & @deepseek-ai/dsh-compaction-basic preset status. */
+ @Remote
+ async readCompactionBasicStatus():Promise<CompactionBasicStatus>{
+  return readCompactionBasicStatus(this.compactionBasicTuningDeps());
+ }
+ /** ADR-134 D3: read registered LLM providers, models & context windows for fallback selection. */
+ @Remote
+ async readCompactionModelCatalog():Promise<CompactionModelCatalog>{
+  return readCompactionModelCatalog(this.compactionBasicTuningDeps());
+ }
+ /** ADR-128: apply minimal small-window override preset to nested @deepseek-ai/dsh-compaction-basic. */
+ @Remote
+ async applyCompactionSmallWindowPreset():Promise<CompactionBasicApplyResult>{
+  return applyCompactionSmallWindowPreset(this.compactionBasicTuningDeps());
+ }
  @Remote
  async limitModeStatus():Promise<LimitModeStatus>{
   const config=this.limitModeConfig();
@@ -759,15 +1243,18 @@ export class SuiteDevelopment extends TypertRemoteService {
   if(directory===null)return {enabled:false};
   try{
    const parsed=JSON.parse(await readFile(join(await profileStateDirectory(directory),'document-parse.json'),'utf8')) as {enabled?:unknown;lastErrors?:unknown};
-   const lastErrors=parsed!==null&&typeof parsed==='object'&&parsed.lastErrors!==null&&typeof parsed.lastErrors==='object'?parsed.lastErrors as Record<string,{code:string;at:string;retryAfter:number|null;mode?:string|null}>:undefined;
+   const lastErrors=parsed!==null&&typeof parsed==='object'&&parsed.lastErrors!==null&&typeof parsed.lastErrors==='object'?parsed.lastErrors as DocumentParseState['lastErrors']:undefined;
    return {enabled:parsed!==null&&typeof parsed==='object'&&parsed.enabled===true,...(lastErrors===undefined?{}:{lastErrors})};
   }catch{return {enabled:false};}
  }
  private async writeDocumentParseState(next:DocumentParseState):Promise<void>{
   const directory=this.profileDir();
   if(directory===null)throw new Error('DOCUMENT_PARSE_STATE_UNWRITABLE: this Host has no profile directory to store the switch in');
-  const current=await this.readDocumentParseState();
-  await writeProfileState(await profileStateDirectory(directory),'document-parse.json',{...current,...next});
+  const payload:DocumentParseState={
+   enabled:next.enabled===true,
+   ...(next.lastErrors!==undefined&&Object.keys(next.lastErrors).length>0?{lastErrors:next.lastErrors}:{}),
+  };
+  await writeProfileState(await profileStateDirectory(directory),'document-parse.json',payload);
  }
  /** Latest durable conversation images, newest first. The card uses these as the sample for its one "try it";
   * no image bytes are copied or uploaded. Missing session service is a readable empty list, not an error. */
@@ -1024,6 +1511,63 @@ export class SuiteDevelopment extends TypertRemoteService {
   }catch(error){this.operation={...this.operation,phase:'failed',error:String((error as Error).message)};}finally{clearTimeout(timeout);if(!this.closing)this.abort=new AbortController();}};
   this.pending=run();await this.pending;return this.status();
  }
+ private readSearxngBasicAuthRef():string{
+  const loader=this.lookup('loader') as {entries?:()=>Iterable<{options?:{id?:unknown;name?:unknown;config?:Record<string,unknown>}}>}|undefined;
+  if(typeof loader?.entries!=='function')return '';
+  for(const entry of loader.entries()){
+   const opts=entry?.options;
+   if(!opts)continue;
+   if(opts.name!=='@omnisurge/dsh-suite/searxng'&&opts.id!=='omnisurge-web-search-searxng')continue;
+   const raw=opts.config?.basicAuthEnv;
+   const candidate=typeof raw==='string'
+    ?raw
+    :(raw!==null&&typeof raw==='object'&&typeof (raw as {get?:unknown}).get==='function'?(raw as {get:()=>unknown}).get():'');
+   const ref=typeof candidate==='string'?candidate.trim():'';
+   if(SECRET_POSIX_REF_RE.test(ref))return ref;
+  }
+  return '';
+ }
+ private secretManagedPresets(config?:SuiteConfig):SecretManagedPreset[]{
+  const presets:SecretManagedPreset[]=[];
+  const ocr=normalizeOcrConfig(config?.multimodal);
+  if(SECRET_POSIX_REF_RE.test(ocr.secretIdRef)&&SECRET_POSIX_REF_RE.test(ocr.secretKeyRef)){
+   presets.push({id:'tencent-ocr',label:'tencent-ocr',category:'ocr',refs:[ocr.secretIdRef,ocr.secretKeyRef]});
+  }
+  if(SECRET_POSIX_REF_RE.test(ocr.baiduApiKeyRef)&&SECRET_POSIX_REF_RE.test(ocr.baiduSecretKeyRef)){
+   presets.push({id:'baidu-ocr',label:'baidu-ocr',category:'ocr',refs:[ocr.baiduApiKeyRef,ocr.baiduSecretKeyRef]});
+  }
+  if(SECRET_POSIX_REF_RE.test(ocr.mineruApiKeyRef)){
+   presets.push({id:'mineru-doc',label:'mineru-doc',category:'document',refs:[ocr.mineruApiKeyRef]});
+  }
+  if(SECRET_POSIX_REF_RE.test(ocr.paddleOcrTokenRef)){
+   presets.push({id:'paddle-doc',label:'paddle-doc',category:'document',refs:[ocr.paddleOcrTokenRef]});
+  }
+  const update=normalizeUpdateSource(config?.updateSource);
+  if(SECRET_POSIX_REF_RE.test(update.credentialRef)){
+   presets.push({id:'suite-update',label:'suite-update',category:'suite',refs:[update.credentialRef]});
+  }
+  const searxngRef=this.readSearxngBasicAuthRef();
+  if(searxngRef){
+   presets.push({id:'searxng-basic-auth',label:'searxng-basic-auth',category:'search',refs:[searxngRef]});
+  }
+  return presets;
+ }
+ @Remote({mode:'stream'})
+ followSecretRequests(signal?:AbortSignal):AsyncIterable<SecretRequestsStreamFrame>{
+  return this.secretInputService.followRequests(combined(signal,this.skillsAbort.signal));
+ }
+ @Remote
+ async submitSecretRequest(request:SecretSubmitRequest):Promise<SecretSubmitResponse>{
+  return this.secretInputService.submitRequest(request);
+ }
+ @Remote
+ async rejectSecretRequest(request:SecretRejectRequest):Promise<SecretRejectResponse>{
+  return this.secretInputService.rejectRequest(request);
+ }
+ @Remote
+ async inspectSecretCredentialRef(ref:string):Promise<SecretInspectRefResponse>{
+  return this.secretInputService.inspectCredentialRef(ref);
+ }
 }
 /** Capture the configured release directory once per read; an explicitly blank value disables it. */
 function readConfigured(value:unknown):string{
@@ -1032,6 +1576,14 @@ function readConfigured(value:unknown):string{
  return typeof resolved==='string'?resolved.trim():DEFAULT_RELEASE_DIRECTORY;
 }
 /** Combine an optional caller signal with the owner's lifetime signal without dropping either. */
+function ocrRemoteError(error:unknown):unknown{
+ if(error instanceof OcrRefusal){
+  const detail=sanitizeDiagnostic(error.message);
+  return new RemoteError('ocr/refused',detail||error.code,{code:error.code,detail});
+ }
+ return error;
+}
+
 function combined(signal:AbortSignal|undefined,lifetime:AbortSignal):AbortSignal{
  return signal?AbortSignal.any([signal,lifetime]):lifetime;
 }

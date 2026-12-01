@@ -10,7 +10,7 @@ export interface CardProps {
   readonly tone?: CardTone;
   readonly title?: ReactNode;
   readonly description?: ReactNode;
-  /** Header right-side receipt metadata (e.g. "最近检查 23:04"), aligned to title baseline (ADR-048). */
+  /** Header right-side receipt metadata (e.g. "最近检查 23:04"), aligned to title baseline or centered with headerActions (ADR-048). */
   readonly meta?: ReactNode;
   readonly badge?: ReactNode;
   /** Header right-side actions (recommended: ActionGroup). */
@@ -60,7 +60,7 @@ export function Card(props: CardProps) {
       data-testid={props["data-testid"]}
     >
       {hasHeader ? (
-        <div className="omni-ui-cardTop">
+        <div className={hasActions ? "omni-ui-cardTop omni-ui-cardTop--actions" : "omni-ui-cardTop"}>
           {hasTitle || hasBadge || hasDesc ? (
             <div className="omni-ui-cardHeadText">
               {hasTitle || hasBadge ? (

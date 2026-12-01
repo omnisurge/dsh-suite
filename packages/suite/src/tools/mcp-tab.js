@@ -1,6 +1,6 @@
 /** MCP server management tab for the Capabilities & Connections panel (ADR-025/032/046/052/094/095/122/123). Extracted per ADR-117 D4. */
 import * as React from 'react';
-import {ActionGroup,Badge,Banner,Button,CapsuleSwitch,Card,Drawer,EmptyState,Field,ListRow,NumberInput,Select,StatusLine,Switch,TextArea,TextInput,showConfirm,showToast} from '@omnisurge/dsh-ui';
+import {ActionGroup,Badge,Banner,Button,CapsuleSwitch,Card,Disclosure,Drawer,EmptyState,Field,ListGroup,ListRow,NumberInput,SearchInput,Select,StatusLine,Switch,TextArea,TextInput,showConfirm,showToast,useListGroupCollapse} from '@omnisurge/dsh-ui';
 import {fillTemplate as fill} from '../shared/client-copy.js';
 import {DiagnosticDisclosure} from '../shared/DiagnosticDisclosure.js';
 import {MCP_RUNTIME_KEYS,MCP_RUNTIME_TONES,MCP_STATE_KEYS,MCP_STATE_TONES,codeOf,failure,mcpActionSentence,mcpDraftInvalidSentence,mcpFormDirty,mcpMutationSentence,mcpProtocolOf,mcpPurposeRefreshable,mcpPurposeSentence,mcpSentence,mcpSourceKey,mutationRaw,pairList} from './client-format.js';
@@ -11,6 +11,58 @@ const MCP_PURPOSES_METHOD='readMcpPurposes';
 const MCP_PURPOSE_WRITE='writeMcpPurpose';
 const MCP_ROUTING_WRITE='setMcpRouting';
 const MCP_PURPOSE_MAX=200;
+const MCP_DISCLOSURE_READ='readMcpDisclosure';
+const MCP_DISCLOSURE_CONFIG='setMcpDisclosureConfig';
+const MCP_DISCLOSURE_SERVER='setMcpServerDisclosure';
+const PTC_SDK_DEDUP_READ='ptcSdkDedupStatus';
+const PTC_SDK_DEDUP_SET='setPtcSdkDedup';
+const MCP_DISCLOSURE_MIN=1;
+const MCP_DISCLOSURE_MAX=200;
+const MCP_GROUP_DEFS=[
+  {key:'attention',titleKey:'mcpGroupAttention',metaKey:'mcpGroupAttentionMeta'},
+  {key:'enabled',titleKey:'mcpGroupEnabled',metaKey:null},
+  {key:'disabled',titleKey:'mcpGroupDisabled',metaKey:'mcpGroupDisabledMeta'},
+];
+const mcpBucketOf=(server,runtime)=>{
+  if(server.state==='disabled')return 'disabled';
+  if(server.state==='failed'||runtime?.state==='failed'||runtime?.state==='needs-login'||runtime?.state==='not-connected')return 'attention';
+  return 'enabled';
+};
+
+const redactDisclosureRaw=raw=>{
+  const text=String(raw??'').trim();
+  if(text.length===0)return '';
+  return text
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/giu,'$1[REDACTED]')
+    .replace(/([?&](?:token|code|secret|key|api_key|access_token|refresh_token|password)=)[^&\s]+/giu,'$1[REDACTED]')
+    .replace(/\b(token|secret|api[_-]?key|password|authorization)\s*[:=]\s*(['"]?)[^\s,'";]+\2/giu,'$1=$2[REDACTED]$2')
+    .replace(/(?:\/Users\/|\/home\/)[^/\s]+/gu,'~')
+    .slice(0,1200);
+};
+const isDisclosureUnsupportedError=failed=>{
+  if(!failed||typeof failed!=='object')return false;
+  if(failed.failure&&failed.failure.kind==='namespace')return true;
+  const code=String(codeOf(failed)??failed.failure?.code??'');
+  const message=String(failed.message??failed.failure?.raw??'');
+  return /SUITE_NAMESPACE_MISSING|Unexpected mutate|METHOD_NOT_FOUND|UNKNOWN_METHOD|NOT_IMPLEMENTED|not a function|not implemented/iu.test(code+' '+message);
+};
+const isDisclosureConflict=failed=>{
+  if(!failed||typeof failed!=='object')return false;
+  if(mcpPurposeRefreshable(failed))return true;
+  const code=String(codeOf(failed)??failed.failure?.code??'');
+  const message=String(failed.message??failed.failure?.raw??'');
+  return /conflict|stale|revision|mismatch|cas/iu.test(code+' '+message);
+};
+const isDisclosureSnapshot=value=>Boolean(value&&typeof value==='object'&&!Array.isArray(value)&&(value.unreadable!==undefined&&value.unreadable!==null||(typeof value.mode==='string'&&Number.isFinite(value.revision))));
+const normalizeDisclosureSnapshot=(value,fallbackSummary=null)=>({
+  schema:Number.isFinite(value?.schema)?value.schema:1,
+  mode:value?.mode==='always'||value?.mode==='off'?value.mode:'auto',
+  threshold:Number.isFinite(value?.threshold)?value.threshold:15,
+  servers:value?.servers&&typeof value.servers==='object'&&!Array.isArray(value.servers)?value.servers:{},
+  revision:Number.isFinite(value?.revision)?value.revision:0,
+  summary:value?.summary&&typeof value.summary==='object'?value.summary:fallbackSummary,
+  unreadable:value?.unreadable??null,
+});
 function PencilIcon(){
   return h('svg',{xmlns:'http://www.w3.org/2000/svg',viewBox:'0 0 14 14',width:14,height:14,fill:'none',stroke:'currentColor',strokeWidth:1.4,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':'true',focusable:'false','data-testid':'pencil-icon'},
     h('path',{d:'M2.2 11.8 L2.9 9.1 L9.4 2.6 L11.4 4.6 L4.9 11.1 Z'}),
@@ -47,6 +99,8 @@ export function McpTab(props){
   const sentence=mcpSentence(t,failureIssue);
   const receipt=slot.lastRead===null?null:h('span',{className:'omni-ui-hint','data-testid':'mcp-checked'},fill(t('checkedAt'),{time:slot.lastRead}));
   const [form,setForm]=React.useState(null);
+  const [mcpFilter,setMcpFilter]=React.useState('');
+  const [mcpStatusFilter,setMcpStatusFilter]=React.useState('all');
   const [values,setValues]=React.useState(null);
   const [initialValues,setInitialValues]=React.useState(null);
   const [savePhase,setSavePhase]=React.useState('idle');
@@ -68,10 +122,22 @@ export function McpTab(props){
   const [purposeDraft,setPurposeDraft]=React.useState('');
   const [purposeBusy,setPurposeBusy]=React.useState(null);
   const [purposeIssue,setPurposeIssue]=React.useState(null);
+  const [disclosureSnapshot,setDisclosureSnapshot]=React.useState(null);
+  const disclosureRef=React.useRef(null);
+  const disclosureSyncRef=React.useRef(null);
+  const disclosureGenRef=React.useRef(0);
+  const mountedRef=React.useRef(true);
+  const [thresholdDraft,setThresholdDraft]=React.useState('15');
+  const [disclosureBusy,setDisclosureBusy]=React.useState(null);
+  const [disclosureIssue,setDisclosureIssue]=React.useState(null);
+  const [ptcDedupStatus,setPtcDedupStatus]=React.useState(null);
+  const [ptcDedupBusy,setPtcDedupBusy]=React.useState(false);
+  const [ptcDedupIssue,setPtcDedupIssue]=React.useState(null);
   const purposeRowRefs=React.useRef(new Map());
   const purposeFocusReturn=React.useRef(null);
   const confirmRef=React.useRef(null);
   const openerRef=React.useRef(null);
+  const topErrorRef=React.useRef(null);
   const wasFormOpenRef=React.useRef(false);
   const onDirtyChangeRef=React.useRef(props.onDirtyChange);
   onDirtyChangeRef.current=props.onDirtyChange;
@@ -113,6 +179,8 @@ export function McpTab(props){
   // the old session, so it would schedule the next round for a page that no longer exists. Bumping the generation
   // is what turns that answer into a no-op (review B3).
   React.useEffect(()=>()=>{
+    mountedRef.current=false;
+    disclosureGenRef.current+=1;
     onDirtyChangeRef.current?.(false);
     stopOauthWait();
     if(oauthStartAbort.current!==null){oauthStartAbort.current.abort();oauthStartAbort.current=null;}
@@ -143,6 +211,103 @@ export function McpTab(props){
       setPurposeSnapshot(answered);
     }
   },[slot.purposes]);
+  const applyDisclosureSnapshot=(value,fallbackSummary=null)=>{
+    const next=normalizeDisclosureSnapshot(value,fallbackSummary);
+    disclosureRef.current=next;
+    setDisclosureSnapshot(next);
+    if(next.unreadable===null)setThresholdDraft(String(next.threshold));
+    return next;
+  };
+  const loadDisclosure=async({clearIssue=true}={})=>{
+    const gen=++disclosureGenRef.current;
+    try{
+      const raw=await mutate(MCP_DISCLOSURE_READ);
+      if(!mountedRef.current||gen!==disclosureGenRef.current)return null;
+      if(!isDisclosureSnapshot(raw)){
+        disclosureRef.current=null;
+        setDisclosureSnapshot(null);
+        if(clearIssue)setDisclosureIssue(null);
+        return null;
+      }
+      const next=applyDisclosureSnapshot(raw);
+      if(clearIssue)setDisclosureIssue(null);
+      return next;
+    }catch(failed){
+      if(!mountedRef.current||gen!==disclosureGenRef.current)return null;
+      if(isDisclosureUnsupportedError(failed)){
+        disclosureRef.current=null;
+        setDisclosureSnapshot(null);
+        if(clearIssue)setDisclosureIssue(null);
+        return null;
+      }
+      setDisclosureIssue({sentence:t('mcpDisclosureReadFailed'),raw:redactDisclosureRaw(mutationRaw(failed))});
+      return null;
+    }
+  };
+  const loadPtcDedup=async()=>{
+    try{
+      const raw=await mutate(PTC_SDK_DEDUP_READ);
+      if(!mountedRef.current)return;
+      if(raw&&typeof raw==='object'&&raw.available!==false){
+        setPtcDedupStatus(raw);
+        setPtcDedupIssue(null);
+      }else{
+        setPtcDedupStatus(null);
+      }
+    }catch(failed){
+      if(!mountedRef.current)return;
+      if(isDisclosureUnsupportedError(failed)){
+        setPtcDedupStatus(null);
+      }
+    }
+  };
+  const notifyTopFailure=(sentence,tone='danger')=>{
+    showToast({
+      text:sentence,
+      kind:'mcp-inline-error',
+      tone,
+      closeLabel:t('closeToast'),
+      action:{
+        label:t('viewDetails'),
+        run:()=>{
+          const reduced=typeof window!=='undefined'&&typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          topErrorRef.current?.scrollIntoView?.({behavior:reduced?'auto':'smooth',block:'center'});
+        },
+      },
+    });
+  };
+  const togglePtcSdkDedup=async nextEnabled=>{
+    if(ptcDedupBusy)return;
+    setPtcDedupBusy(true);setPtcDedupIssue(null);
+    try{
+      const result=await mutate(PTC_SDK_DEDUP_SET,nextEnabled===true);
+      if(!mountedRef.current)return;
+      if(result&&typeof result==='object'){
+        if(typeof result.code==='string'&&result.code.length>0){
+          const sentence=t('ptcSdkDedupSaveFailed');
+          setPtcDedupIssue({sentence,raw:result.code});
+          notifyTopFailure(sentence);
+        }else{
+          setPtcDedupStatus(result);
+          showToast({text:t('ptcSdkDedupSaved'),kind:'ptc-sdk-dedup',tone:'ok',closeLabel:t('closeToast')});
+        }
+      }
+    }catch(failed){
+      if(!mountedRef.current)return;
+      const sentence=t('ptcSdkDedupSaveFailed');
+      setPtcDedupIssue({sentence,raw:mutationRaw(failed)});
+      notifyTopFailure(sentence);
+    }finally{
+      if(mountedRef.current)setPtcDedupBusy(false);
+    }
+  };
+  React.useEffect(()=>{
+    if(catalog===null)return;
+    if(disclosureSyncRef.current===catalog)return;
+    disclosureSyncRef.current=catalog;
+    void loadDisclosure();
+    void loadPtcDedup();
+  },[catalog]);
   const runtimeOf=server=>Object.prototype.hasOwnProperty.call(runtimeOverrides,String(server.rowId))?runtimeOverrides[String(server.rowId)]:server.runtime;
   const hasRuntimeInfo=servers.length===0||servers.some(server=>{
     const rt=runtimeOf(server);
@@ -164,6 +329,35 @@ export function McpTab(props){
   const purposesIssue=slot.purposesIssue??null;
   const purposesUnreadable=purposes!==null&&purposes.unreadable!==null&&purposes.unreadable!==undefined;
   const purposeTextOf=rowId=>purposes!==null&&purposes.purposes!==null&&typeof purposes.purposes[rowId]==='string'?purposes.purposes[rowId]:'';
+  const disclosure=disclosureSnapshot;
+  const disclosureUnreadable=disclosure!==null&&disclosure.unreadable!==null&&disclosure.unreadable!==undefined;
+  const disclosureReadable=disclosure!==null&&!disclosureUnreadable;
+  const showMcpFilter=servers.length>=6;
+  const disabledCount=servers.filter(server=>server.state==='disabled').length;
+  const enabledCount=servers.length-disabledCount;
+  const statusFiltered=showMcpFilter&&mcpStatusFilter!=='all'
+    ?servers.filter(server=>(mcpStatusFilter==='disabled')===(server.state==='disabled'))
+    :servers;
+  const q=showMcpFilter?mcpFilter.trim().toLowerCase():'';
+  const visibleServers=q.length===0?statusFiltered:statusFiltered.filter(server=>{
+    const id=String(server.rowId);
+    const haystack=[server.name,server.command,server.url,purposeTextOf(id)].filter(val=>typeof val==='string'&&val.length>0).join('\n').toLowerCase();
+    return haystack.includes(q);
+  });
+  const visibleGroups=MCP_GROUP_DEFS
+    .map(def=>({
+      key:def.key,
+      title:t(def.titleKey),
+      meta:def.metaKey?t(def.metaKey):undefined,
+      items:visibleServers.filter(server=>mcpBucketOf(server,runtimeOf(server))===def.key),
+    }))
+    .filter(group=>group.items.length>0);
+  const mcpGrouped=(showMcpFilter?mcpStatusFilter==='all':true)&&visibleGroups.length>=2;
+  const mcpCollapse=useListGroupCollapse({
+    groupKeys:visibleGroups.map(group=>group.key),
+    defaultCollapsedKeys:['disabled'],
+    searchActive:q.length>0,
+  });
   // A host confirm layer outlives this component; the owner closes it so a tab switch cannot leave it behind.
   React.useEffect(()=>()=>{if(confirmRef.current!==null){confirmRef.current.close();confirmRef.current=null;}},[]);
   const setValue=(key,value)=>setValues(current=>current===null?current:{...current,[key]:value});
@@ -267,13 +461,14 @@ export function McpTab(props){
       if(Number.isFinite(timeout)&&timeout>0)draft.toolCallTimeoutMs=timeout;
     }
     // An untouched switch must not overwrite a value this page cannot see; only a known or user-set value is sent.
-    // 官方目标（新增 static 落 config.servers，或编辑 managed 行）没有该字段，连草稿都不命名。
+    // 官方目标（新增 static 落 config.servers，或编辑 managed / 本地 official 行）没有该字段，连草稿都不命名。
     const officialTarget=form.mode==='add'
       ?(authority==='official'&&values.kind!=='oauth')
-      :form.server!==null&&form.server.managed===true;
+      :form.server!==null&&(form.server.managed===true||form.server.clientSource==='official');
     if(!officialTarget&&(form.mode==='add'||values.failDirty||typeof form.server?.failOnStartupError==='boolean'))draft.failOnStartupError=values.failOnStartupError;
-    // 官方条目的 durable enabled：只在用户动过开关时命名，避免把未见的并发改动写回去。
-    if(form.mode==='edit'&&form.server!==null&&form.server.managed===true&&values.enabledDirty)draft.enabled=values.enabled;
+    // durable enabled：managed 与本地可编辑 profile 行共享同一开关；只在用户动过开关时命名，避免覆盖并发改动。
+    const canToggleEnabled=form.mode==='edit'&&form.server!==null&&(form.server.managed===true||(form.server.origin==='profile'&&form.server.editable===true));
+    if(canToggleEnabled&&values.enabledDirty)draft.enabled=values.enabled;
     // ADR-055 tri-state, one rule for both fields: 'keep' names nothing (the Host leaves the stored object
     // alone), 'clear' names an empty list (the Host writes `{}`), 'replace' names exactly the typed rows.
     // A named empty list means *clear*, so 'replace' with every row blank is the same request as 'clear'.
@@ -333,7 +528,9 @@ export function McpTab(props){
       announce(mutation,server.name,'mcpRemoved',mutation&&mutation.applied==='live'?'ok':'warn');
       start();
     }catch(failed){
-      setActionIssue({sentence:mcpMutationSentence(t,failed),raw:mutationRaw(failed)});
+      const sentence=mcpMutationSentence(t,failed);
+      setActionIssue({sentence,raw:mutationRaw(failed)});
+      notifyTopFailure(sentence);
     }finally{
       setRemoving(null);
     }
@@ -347,7 +544,9 @@ export function McpTab(props){
       announce(mutation,server.name,enabled?'mcpEnable':'mcpDisable',mutation&&mutation.applied==='live'?'ok':'warn');
       start();
     }catch(failed){
-      setActionIssue({sentence:mcpMutationSentence(t,failed),raw:mutationRaw(failed)});
+      const sentence=mcpMutationSentence(t,failed);
+      setActionIssue({sentence,raw:mutationRaw(failed)});
+      notifyTopFailure(sentence);
     }finally{
       setToggling(null);
     }
@@ -367,7 +566,9 @@ export function McpTab(props){
         showToast({text:fill(t('mcpProbeDone'),{state:t(key)}),kind:'mcp-probe',...(runtime.state==='connected'?{tone:'ok'}:{}),closeLabel:t('closeToast')});
       }
     }catch(failed){
-      setProbeIssue({sentence:mcpActionSentence(t,failed,'mcpProbeFailed'),raw:mutationRaw(failed)});
+      const sentence=mcpActionSentence(t,failed,'mcpProbeFailed');
+      setProbeIssue({sentence,raw:mutationRaw(failed)});
+      notifyTopFailure(sentence);
     }finally{
       setProbing(null);
     }
@@ -574,6 +775,96 @@ export function McpTab(props){
       setPurposeIssue({sentence:mcpPurposeSentence(t,failed),raw:mutationRaw(failed)});
     }finally{setPurposeBusy(null);}
   };
+  const refreshDisclosureAfterWrite=async(gen,minRevision,writeFacts)=>{
+    try{
+      const fresh=await mutate(MCP_DISCLOSURE_READ);
+      if(!mountedRef.current||gen!==disclosureGenRef.current||!isDisclosureSnapshot(fresh))return;
+      if(fresh.unreadable!==undefined&&fresh.unreadable!==null){
+        applyDisclosureSnapshot(fresh);
+        return;
+      }
+      if(Number.isFinite(fresh.revision)&&fresh.revision>=minRevision){
+        applyDisclosureSnapshot(fresh);
+      }else if(fresh.summary&&typeof fresh.summary==='object'){
+        applyDisclosureSnapshot({...writeFacts,summary:fresh.summary});
+      }
+    }catch{
+      // Best-effort summary refresh after a committed write; keep the committed write facts.
+    }
+  };
+  const handleDisclosureFailure=async failed=>{
+    const conflict=isDisclosureConflict(failed);
+    const sentence=conflict?t('mcpDisclosureConflict'):t('mcpDisclosureSaveFailed');
+    if(conflict)await loadDisclosure({clearIssue:false});
+    if(!mountedRef.current)return;
+    setDisclosureIssue({sentence,raw:redactDisclosureRaw(mutationRaw(failed))});
+    showToast({text:sentence,kind:'mcp-disclosure',tone:'warn',closeLabel:t('closeToast'),action:{label:t('viewDetails'),run:()=>{const reduced=typeof window!=='undefined'&&typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;topErrorRef.current?.scrollIntoView?.({behavior:reduced?'auto':'smooth',block:'center'});}}});
+  };
+  const saveDisclosureConfig=async patch=>{
+    const current=disclosureRef.current??disclosure;
+    if(unsupported||current===null||disclosureUnreadable||disclosureBusy!==null)return;
+    const busyKey=Object.prototype.hasOwnProperty.call(patch,'threshold')?'threshold':'mode';
+    setDisclosureBusy(busyKey);setDisclosureIssue(null);
+    const gen=++disclosureGenRef.current;
+    try{
+      const value=await mutate(MCP_DISCLOSURE_CONFIG,{...patch,revision:current.revision});
+      if(!mountedRef.current||gen!==disclosureGenRef.current)return;
+      const merged=applyDisclosureSnapshot({
+        ...current,
+        ...(value&&typeof value==='object'?value:{}),
+        unreadable:null,
+      },current.summary);
+      showToast({text:t('mcpDisclosureSaved'),kind:'mcp-disclosure',tone:'ok',closeLabel:t('closeToast')});
+      if(!(value&&typeof value==='object'&&value.summary&&typeof value.summary==='object')){
+        await refreshDisclosureAfterWrite(gen,merged.revision,merged);
+      }
+    }catch(failed){
+      if(mountedRef.current&&gen===disclosureGenRef.current)await handleDisclosureFailure(failed);
+    }finally{
+      if(mountedRef.current)setDisclosureBusy(null);
+    }
+  };
+  const saveDisclosureThreshold=async()=>{
+    const raw=String(thresholdDraft).trim();
+    if(!/^\d+$/u.test(raw)){
+      const sentence=t('mcpDisclosureThresholdInvalid');
+      setDisclosureIssue({sentence,raw:redactDisclosureRaw('INVALID_THRESHOLD:'+raw)});
+      showToast({text:sentence,kind:'mcp-disclosure',tone:'warn',closeLabel:t('closeToast'),action:{label:t('viewDetails'),run:()=>{const reduced=typeof window!=='undefined'&&typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;topErrorRef.current?.scrollIntoView?.({behavior:reduced?'auto':'smooth',block:'center'});}}});
+      return;
+    }
+    const parsed=Number(raw);
+    if(!Number.isSafeInteger(parsed)||parsed<MCP_DISCLOSURE_MIN||parsed>MCP_DISCLOSURE_MAX){
+      const sentence=t('mcpDisclosureThresholdInvalid');
+      setDisclosureIssue({sentence,raw:redactDisclosureRaw('THRESHOLD_OUT_OF_RANGE:'+raw)});
+      showToast({text:sentence,kind:'mcp-disclosure',tone:'warn',closeLabel:t('closeToast'),action:{label:t('viewDetails'),run:()=>{const reduced=typeof window!=='undefined'&&typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;topErrorRef.current?.scrollIntoView?.({behavior:reduced?'auto':'smooth',block:'center'});}}});
+      return;
+    }
+    await saveDisclosureConfig({threshold:parsed});
+  };
+  const saveServerDisclosure=async(targetServerName,policy)=>{
+    const current=disclosureRef.current??disclosure;
+    if(unsupported||current===null||disclosureUnreadable||disclosureBusy!==null||!targetServerName)return;
+    setDisclosureBusy('server:'+targetServerName);setDisclosureIssue(null);
+    const gen=++disclosureGenRef.current;
+    try{
+      const value=await mutate(MCP_DISCLOSURE_SERVER,targetServerName,policy,current.revision);
+      if(!mountedRef.current||gen!==disclosureGenRef.current)return;
+      const fallbackServers={...(current.servers??{}),[targetServerName]:policy};
+      const merged=applyDisclosureSnapshot({
+        ...current,
+        ...(value&&typeof value==='object'?value:{servers:fallbackServers}),
+        unreadable:null,
+      },current.summary);
+      showToast({text:t('mcpDisclosureSaved'),kind:'mcp-disclosure',tone:'ok',closeLabel:t('closeToast')});
+      if(!(value&&typeof value==='object'&&value.summary&&typeof value.summary==='object')){
+        await refreshDisclosureAfterWrite(gen,merged.revision,merged);
+      }
+    }catch(failed){
+      if(mountedRef.current&&gen===disclosureGenRef.current)await handleDisclosureFailure(failed);
+    }finally{
+      if(mountedRef.current)setDisclosureBusy(null);
+    }
+  };
   const askRemove=server=>{
     if(confirmRef.current!==null)confirmRef.current.close();
     confirmRef.current=showConfirm({
@@ -640,11 +931,7 @@ export function McpTab(props){
     const session=oauthSession!==null&&oauthSession.rowId===id?oauthSession:null;
     const sessionBusy=session!==null&&session.phase!==null;
     const detail=[];
-    // Only a running row can be missing its connection fact; a failed row already says 启动失败 and must not stack
-    // a second failure-flavoured line on top (ADR-031 D4).
-    if(connected&&runtime.state==='failed'&&typeof runtime.error==='string'&&runtime.error.length>0){
-      detail.push(h(DiagnosticDisclosure,{key:'runtime-raw',testId:'mcp-runtime-raw-'+id,title:t('rawDetails'),text:runtime.error}));
-    }
+    const hasRuntimeError=connected&&runtime.state==='failed'&&typeof runtime.error==='string'&&runtime.error.length>0;
     if(session!==null&&session.phase==='starting'){
       detail.push(h(Card,{key:'oauth-starting',as:'div',variant:'subtle','data-testid':'mcp-login-starting-'+serverName},
         h(StatusLine,{tone:'loading',role:'status','data-testid':'mcp-login-starting-status-'+serverName},t('mcpOauthStarting')),
@@ -759,6 +1046,49 @@ export function McpTab(props){
         h(StatusLine,{tone:'err',role:'alert','data-testid':'mcp-purpose-error-'+id},purposeIssue.sentence),
         h(DiagnosticDisclosure,{testId:'mcp-purpose-raw-'+id,title:t('rawDetails'),text:purposeIssue.raw})));
     }
+    const hasPolicy=disclosureReadable&&serverName.length>0;
+    if(hasPolicy||hasRuntimeError){
+      const rawPolicy=hasPolicy&&disclosure.servers&&typeof disclosure.servers[serverName]==='string'
+        ?disclosure.servers[serverName]
+        :'default';
+      const serverPolicy=rawPolicy==='always-visible'||rawPolicy==='on-demand'?rawPolicy:'default';
+      const policyLabel=serverPolicy==='always-visible'
+        ?t('mcpDisclosureServerAlways')
+        :serverPolicy==='on-demand'
+          ?t('mcpDisclosureServerOnDemand')
+          :t('mcpDisclosureServerDefault');
+      const detailsMetaParts=[];
+      if(hasPolicy)detailsMetaParts.push(policyLabel);
+      if(hasRuntimeError)detailsMetaParts.push(t('mcpRowDetailsHasError'));
+      detail.push(h(Disclosure,{
+        key:'policy-details',
+        'data-testid':'mcp-row-details-'+id,
+        defaultOpen:false,
+        title:t('mcpRowDetailsTitle'),
+        meta:detailsMetaParts.join(' · '),
+      },
+        hasPolicy
+          ?h(Field,{key:'disclosure',label:t('mcpDisclosureServerLabel')},
+            h(Select,{
+              name:'mcp-disclosure-'+id,
+              variant:'inline',
+              value:serverPolicy,
+              disabled:unsupported||disclosureBusy!==null,
+              'aria-label':t('mcpDisclosureServerLabel'),
+              'data-testid':'mcp-server-disclosure-'+id,
+              onChange:event=>{
+                const nextPolicy=event.target.value;
+                if(nextPolicy!==serverPolicy)void saveServerDisclosure(serverName,nextPolicy);
+              },
+            },
+              h('option',{value:'default'},t('mcpDisclosureServerDefault')),
+              h('option',{value:'always-visible'},t('mcpDisclosureServerAlways')),
+              h('option',{value:'on-demand'},t('mcpDisclosureServerOnDemand'))))
+          :null,
+        hasRuntimeError
+          ?h(DiagnosticDisclosure,{key:'runtime-raw',testId:'mcp-runtime-raw-'+id,title:t('rawDetails'),text:runtime.error})
+          :null));
+    }
     // One grey line instead of five chips; each fact keeps its own testid so the gates can still read it.
     const sourceKey=mcpSourceKey(server,loaded);
     const mcpMeta=()=>{
@@ -838,9 +1168,12 @@ export function McpTab(props){
     // Host refuses that switch: the page must not offer a path that is guaranteed to be rejected. Historical
     // external rows are read-only under either authority, so they never reach this form.
     const httpOnlyClient=!add&&server!==null&&(server.clientSource==='suite'||values.kind==='oauth');
-    // ADR-094 D4：官方 manager 托管的条目与套件自有客户端共用一张表单，但官方 schema 没有的字段不出现。
+    // ADR-094 D4 / ADR-126 D1：官方 manager 托管行与本地 official 行都隐藏 failOnStartupError；全部可编辑 profile 行开放 enabled 开关。
     const managed=!add&&server!==null&&server.managed===true;
-    const officialTarget=add?(authority==='official'&&values.kind!=='oauth'):managed;
+    const officialTarget=add
+      ?(authority==='official'&&values.kind!=='oauth')
+      :server!==null&&(server.managed===true||server.clientSource==='official');
+    const canToggleEnabled=!add&&server!==null&&(server.managed===true||(server.origin==='profile'&&server.editable===true));
     return h(Drawer,{
       open:true,
       size:'lg',
@@ -854,6 +1187,9 @@ export function McpTab(props){
       footer:h(ActionGroup,{align:'end',stackOnMobile:true},
         h(Button,{variant:'ghost',disabled:savePhase==='saving',onClick:requestCloseForm,'data-testid':'mcp-form-cancel'},t('cancel')),
         h(Button,{variant:'primary',busy:savePhase==='saving',onClick:()=>{void submit();},'data-testid':'mcp-form-save'},savePhase==='saving'?t('saving'):t('save'))),
+      footerNotice:saveIssue===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'mcp-save-failure'},
+        h('span',{'data-testid':'mcp-save-error'},saveIssue.sentence),
+        h(DiagnosticDisclosure,{testId:'mcp-save-raw',title:t('rawDetails'),text:saveIssue.raw})),
     },
       h('div',{className:'omni-ui-stack','data-testid':'mcp-form'},
         h(Card,{title:t('mcpFormIdentityTitle'),'data-testid':'mcp-form-identity-card'},
@@ -897,15 +1233,12 @@ export function McpTab(props){
         h(Card,{title:t('mcpFormRuntimeTitle'),'data-testid':'mcp-form-runtime-card'},
           h(Field,{label:t('mcpTimeout'),hint:add?t('mcpTimeoutHint'):t('mcpTimeoutHintEdit'),optionalLabel:t('optional')},
             h(NumberInput,{name:'toolCallTimeoutMs',min:1,step:1,value:values.timeoutMs,onChange:event=>setValue('timeoutMs',event.target.value),'data-testid':'mcp-form-timeout'})),
-          managed?h(Switch,{label:t('mcpEnabled'),description:t('mcpEnabledHint'),align:'between',checked:values.enabled,onChange:event=>setValues(current=>({...current,enabled:event.target.checked,enabledDirty:true})),'data-testid':'mcp-form-enabled'}):null,
+          canToggleEnabled?h(Switch,{label:t('mcpEnabled'),description:t('mcpEnabledHint'),align:'between',checked:values.enabled,onChange:event=>setValues(current=>({...current,enabled:event.target.checked,enabledDirty:true})),'data-testid':'mcp-form-enabled'}):null,
           officialTarget?null:h(Switch,{label:t('mcpFailOnStartup'),description:add?t('mcpFailOnStartupHint'):t('mcpKeepUnlessChanged'),align:'between',checked:values.failOnStartupError,onChange:event=>setValues(current=>({...current,failOnStartupError:event.target.checked,failDirty:true})),'data-testid':'mcp-form-fail-on-startup'}),
           values.transport==='streamable-http'&&values.kind!=='oauth'?pairBlock('headers',t('mcpHeaders'),server?server.headerCount:0,add):null,
           // ADR-034/0.2.0-5: the OAuth client's Config carries neither headers nor env; the Host refuses that
           // combination, so the page never offers it.
-          values.kind!=='oauth'?pairBlock('env',t('mcpEnv'),server?server.envCount:0,add):null),
-        saveIssue===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'mcp-save-failure'},
-          h('span',{'data-testid':'mcp-save-error'},saveIssue.sentence),
-          h(DiagnosticDisclosure,{testId:'mcp-save-raw',title:t('rawDetails'),text:saveIssue.raw}))));
+          values.kind!=='oauth'?pairBlock('env',t('mcpEnv'),server?server.envCount:0,add):null)));
   };
   return h('section',{className:'omni-ui-stack','data-testid':'mcp-section','aria-label':t('tabMcp')},
     h(Card,{
@@ -928,6 +1261,92 @@ export function McpTab(props){
             'data-testid':'mcp-routing',
           }))
         :null,
+      disclosureReadable
+        ?(()=>{
+          const dSummary=disclosure.summary;
+          const totalTools=Number.isFinite(dSummary?.totalTools)?dSummary.totalTools:toolCount;
+          const visibleTools=Number.isFinite(dSummary?.visibleTools)?dSummary.visibleTools:totalTools;
+          const hiddenTools=Number.isFinite(dSummary?.hiddenTools)?dSummary.hiddenTools:0;
+          const hiddenServerCount=Array.isArray(dSummary?.hiddenServers)?dSummary.hiddenServers.length:0;
+          const modeLabel=disclosure.mode==='always'?t('mcpDisclosureModeAlways'):disclosure.mode==='off'?t('mcpDisclosureModeOff'):t('mcpDisclosureModeAuto');
+          const summaryText=dSummary?.active===true
+            ?fill(t('mcpDisclosureSummaryActive'),{visible:visibleTools,total:totalTools,hidden:hiddenTools,servers:hiddenServerCount})
+            :fill(t('mcpDisclosureSummaryInactive'),{mode:modeLabel,total:totalTools});
+          const thresholdDirty=String(thresholdDraft).trim()!==String(disclosure.threshold);
+          return h('div',{className:'omni-ui-stack','data-testid':'mcp-disclosure-row'},
+            h(Field,{
+              label:t('mcpDisclosureTitle'),
+              hint:t('mcpDisclosureHint'),
+              action:h('div',{'data-testid':'mcp-disclosure-mode'},
+                h(CapsuleSwitch,{
+                  options:[
+                    {id:'auto',label:t('mcpDisclosureModeAuto'),disabled:unsupported||disclosureBusy!==null},
+                    {id:'always',label:t('mcpDisclosureModeAlways'),disabled:unsupported||disclosureBusy!==null},
+                    {id:'off',label:t('mcpDisclosureModeOff'),disabled:unsupported||disclosureBusy!==null},
+                  ],
+                  value:disclosure.mode,
+                  disabled:unsupported||disclosureBusy!==null,
+                  onChange:nextMode=>{if(nextMode!==disclosure.mode)void saveDisclosureConfig({mode:nextMode});},
+                  'aria-label':t('mcpDisclosureTitle'),
+                })),
+            }),
+            disclosure.mode==='auto'
+              ?h(Field,{
+                label:t('mcpDisclosureThreshold'),
+                hint:t('mcpDisclosureThresholdHint'),
+                action:h(Button,{
+                  variant:'default',
+                  size:'sm',
+                  busy:disclosureBusy==='threshold',
+                  disabled:unsupported||disclosureBusy!==null||!thresholdDirty,
+                  onClick:()=>{void saveDisclosureThreshold();},
+                  'data-testid':'mcp-disclosure-threshold-save',
+                },disclosureBusy==='threshold'?t('mcpDisclosureThresholdSaving'):t('mcpDisclosureThresholdSave')),
+              },
+                h(NumberInput,{
+                  name:'mcpDisclosureThreshold',
+                  min:MCP_DISCLOSURE_MIN,
+                  max:MCP_DISCLOSURE_MAX,
+                  step:1,
+                  value:thresholdDraft,
+                  disabled:unsupported||disclosureBusy!==null,
+                  onChange:event=>setThresholdDraft(event.target.value),
+                  onKeyDown:event=>{
+                    if(event.key==='Enter'&&!event.nativeEvent?.isComposing){
+                      event.preventDefault();
+                      void saveDisclosureThreshold();
+                    }
+                  },
+                  'data-testid':'mcp-disclosure-threshold',
+                }))
+              :null,
+            h(StatusLine,{tone:dSummary?.active===true?'ok':'neutral','data-testid':'mcp-disclosure-summary'},summaryText));
+        })()
+        :null,
+      ptcDedupStatus!==null&&ptcDedupStatus.available!==false
+        ?(()=>{
+          const run=ptcDedupStatus.lastRun;
+          const summaryLine=ptcDedupStatus.enabled!==true
+            ?t('ptcSdkDedupDisabledSummary')
+            :run&&run.status==='deduped'&&run.originalChars>0
+              ?fill(t('ptcSdkDedupSavedSummary'),{saved:run.savedChars,pct:Math.max(1,Math.round((run.savedChars*100)/run.originalChars)),hoisted:run.hoistedTypes,factored:run.factoredUnions})
+              :run&&run.status==='unchanged'
+                ?t('ptcSdkDedupUnchangedSummary')
+                :t('ptcSdkDedupIdleSummary');
+          return h('div',{className:'omni-ui-stack','data-testid':'ptc-sdk-dedup-row'},
+            h(Switch,{
+              label:t('ptcSdkDedupTitle'),
+              description:t('ptcSdkDedupHint'),
+              align:'between',
+              busy:ptcDedupBusy,
+              checked:ptcDedupStatus.enabled!==false,
+              disabled:unsupported||ptcDedupBusy,
+              onChange:event=>{void togglePtcSdkDedup(event.target.checked);},
+              'data-testid':'ptc-sdk-dedup-switch',
+            }),
+            h(StatusLine,{tone:ptcDedupStatus.enabled!==false&&run?.status==='deduped'?'ok':'neutral','data-testid':'ptc-sdk-dedup-summary'},summaryLine));
+        })()
+        :null,
       catalog!==null&&unsupported?h(Banner,{tone:'warn',role:'status','data-testid':'mcp-unsupported'},t('mcpUnsupported')):null,
       sentence===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'mcp-failure-block'},
         h('span',{'data-testid':'mcp-failure'},sentence),
@@ -940,12 +1359,24 @@ export function McpTab(props){
           h('span',{'data-testid':'mcp-purpose-unreadable-line'},t('mcpPurposeUnreadable')),
           h(DiagnosticDisclosure,{testId:'mcp-purpose-unreadable-raw',title:t('rawDetails'),text:String(purposes.unreadable.code??'')+'\n'+String(purposes.unreadable.raw??'')}))
         :null,
-      actionIssue===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'mcp-action-failure'},
-        h('span',{'data-testid':'mcp-action-error'},actionIssue.sentence),
-        h(DiagnosticDisclosure,{testId:'mcp-action-raw',title:t('rawDetails'),text:actionIssue.raw})),
-      probeIssue===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'mcp-probe-failure'},
-        h('span',{'data-testid':'mcp-probe-error'},probeIssue.sentence),
-        h(DiagnosticDisclosure,{testId:'mcp-probe-raw',title:t('rawDetails'),text:probeIssue.raw}))),
+      disclosure!==null&&disclosureUnreadable
+        ?h(Banner,{tone:'err',role:'alert','data-testid':'mcp-disclosure-unreadable'},
+          h('span',{'data-testid':'mcp-disclosure-unreadable-line'},t('mcpDisclosureUnreadable')),
+          h(DiagnosticDisclosure,{testId:'mcp-disclosure-unreadable-raw',title:t('rawDetails'),text:redactDisclosureRaw(String(disclosure.unreadable.code??'')+'\n'+String(disclosure.unreadable.raw??''))}))
+        :null,
+      (disclosureIssue!==null||ptcDedupIssue!==null||actionIssue!==null||probeIssue!==null)?h('div',{ref:topErrorRef,className:'omni-ui-stack'},
+        disclosureIssue===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'mcp-disclosure-failure'},
+          h('span',{'data-testid':'mcp-disclosure-error'},disclosureIssue.sentence),
+          h(DiagnosticDisclosure,{testId:'mcp-disclosure-raw',title:t('rawDetails'),text:disclosureIssue.raw})),
+        ptcDedupIssue===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'ptc-sdk-dedup-failure'},
+          h('span',{'data-testid':'ptc-sdk-dedup-error'},ptcDedupIssue.sentence),
+          h(DiagnosticDisclosure,{testId:'ptc-sdk-dedup-raw',title:t('rawDetails'),text:ptcDedupIssue.raw})),
+        actionIssue===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'mcp-action-failure'},
+          h('span',{'data-testid':'mcp-action-error'},actionIssue.sentence),
+          h(DiagnosticDisclosure,{testId:'mcp-action-raw',title:t('rawDetails'),text:actionIssue.raw})),
+        probeIssue===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'mcp-probe-failure'},
+          h('span',{'data-testid':'mcp-probe-error'},probeIssue.sentence),
+          h(DiagnosticDisclosure,{testId:'mcp-probe-raw',title:t('rawDetails'),text:probeIssue.raw}))):null),
     h(Card,{
       'data-testid':'mcp-custom-card',
       title:t('mcpServersCardTitle'),
@@ -960,7 +1391,69 @@ export function McpTab(props){
         :catalog===null&&!busy&&sentence!==null
           ?h('p',{className:'omni-ui-hint','data-testid':'mcp-read-failed-hint'},t('mcpReadFailedBody'))
           :servers.length>0
-            ?h('ul',{className:'omni-ui-list omni-ui-list--flush','data-testid':'mcp-server-list-custom'},servers.map(row))
+            ?h(React.Fragment,null,
+              showMcpFilter?h('div',{className:'omni-ui-filterBar','data-testid':'mcp-filter-bar'},
+                h(SearchInput,{
+                  name:'mcp-filter',
+                  'aria-label':t('mcpFilterPlaceholder'),
+                  placeholder:t('mcpFilterPlaceholder'),
+                  value:mcpFilter,
+                  onChange:event=>setMcpFilter(event.target.value),
+                  'data-testid':'mcp-filter',
+                }),
+                h('div',{className:'omni-ui-filterRow'},
+                  h('div',{'data-testid':'mcp-status-filter'},
+                    h(CapsuleSwitch,{
+                      value:mcpStatusFilter,
+                      'aria-label':t('mcpFilterStatusLabel'),
+                      options:[
+                        {id:'all',label:fill(t('mcpFilterAll'),{count:String(servers.length)})},
+                        {id:'enabled',label:fill(t('mcpFilterEnabled'),{count:String(enabledCount)})},
+                        {id:'disabled',label:fill(t('mcpFilterDisabled'),{count:String(disabledCount)})},
+                      ],
+                      onChange:id=>setMcpStatusFilter(id),
+                    })),
+                  mcpGrouped&&q.length===0
+                    ?h(Button,{
+                      variant:'ghost',
+                      size:'sm',
+                      onClick:()=>mcpCollapse.anyExpanded?mcpCollapse.collapseAll():mcpCollapse.expandAll(),
+                      'data-testid':'mcp-toggle-all',
+                    },mcpCollapse.anyExpanded?t('collapseAllGroups'):t('expandAllGroups'))
+                    :null))
+                :(mcpGrouped
+                  ?h(ActionGroup,{align:'end'},
+                    h(Button,{
+                      variant:'ghost',
+                      size:'sm',
+                      onClick:()=>mcpCollapse.anyExpanded?mcpCollapse.collapseAll():mcpCollapse.expandAll(),
+                      'data-testid':'mcp-toggle-all',
+                    },mcpCollapse.anyExpanded?t('collapseAllGroups'):t('expandAllGroups')))
+                  :null),
+              visibleServers.length>0
+                ?(mcpGrouped
+                  ?h('div',{className:'omni-ui-stack','data-testid':'mcp-server-list-custom'},
+                    visibleGroups.map(group=>h(ListGroup,{
+                      key:group.key,
+                      'data-testid':'mcp-group-'+group.key,
+                      titleTestId:'mcp-group-label-'+group.key,
+                      collapsible:true,
+                      collapsed:mcpCollapse.isCollapsed(group.key),
+                      onCollapsedChange:c=>mcpCollapse.setCollapsed(group.key,c),
+                      title:group.title,
+                      count:group.items.length,
+                      meta:group.meta,
+                    },
+                      h('ul',{className:'omni-ui-list omni-ui-list--flush','data-testid':'mcp-list-'+group.key},group.items.map(row)))))
+                  :h('ul',{className:'omni-ui-list omni-ui-list--flush','data-testid':'mcp-server-list-custom'},visibleServers.map(row)))
+                :h('div',{'data-testid':'mcp-filter-empty'},
+                  h(EmptyState,{
+                    surface:'inline',
+                    align:'center',
+                    title:t('mcpFilterEmptyTitle'),
+                    description:t('mcpFilterEmptyDesc'),
+                    action:h(Button,{variant:'default',onClick:()=>{setMcpFilter('');setMcpStatusFilter('all');},'data-testid':'mcp-filter-clear'},t('mcpClearFilter')),
+                  })))
             :catalog!==null&&servers.length===0&&sentence===null
               ?h('div',{'data-testid':'mcp-empty'},
                 h(EmptyState,{

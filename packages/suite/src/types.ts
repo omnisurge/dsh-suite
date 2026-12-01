@@ -1,6 +1,51 @@
+import type {EnvironmentNoteReadEntry,EnvironmentNotesSshOption} from './environment-notes-types.js';
+export type {EnvironmentNoteDeleteResult,EnvironmentNoteDraft,EnvironmentNoteEntry,EnvironmentNoteKind,EnvironmentNoteMigrationAction,EnvironmentNoteMigrationDecision,EnvironmentNoteMigrationItem,EnvironmentNoteMigrationPreview,EnvironmentNoteMigrationResult,EnvironmentNotePreviewResult,EnvironmentNoteReadEntry,EnvironmentNoteReadFilter,EnvironmentNoteReadResult,EnvironmentNoteRememberResult,EnvironmentNoteServerAuth,EnvironmentNoteSshLink,EnvironmentNoteSshOption,EnvironmentNotesDocument,EnvironmentNotesSshOption,EnvironmentNotesStatePayload,EnvironmentNoteStatus,EnvironmentNoteWritableKind} from './environment-notes-types.js';
+export type {McpDisclosureConfigInput,McpDisclosureMode,McpDisclosureSnapshot,McpDisclosureSummary,McpDisclosureUnreadable,McpDisclosureUnreadableCode,McpDisclosureWriteFailureDetail,McpDisclosureWriteResult,McpLoadToolsResult,McpParsedToolName,McpSearchToolEntry,McpSearchToolsResult,McpServerDisclosurePolicy} from './mcp-disclosure-types.js';
 // The carried web-search module's Remote boundary types are part of the Suite's public type
 // surface: the Remote generator requires every boundary type on a public non-root subpath.
 export type {SetupCheck,SetupConfiguration,SetupExpectedConfiguration,SetupInspection,SetupProbe,SetupSettingsOwner} from './search/types.js';
+export type {SshAgentAccess,SshAuthMode,SshConnectionDraft,SshConnectionsCatalog,SshConnectionSummary,SshDeleteResult,SshHostKeyPin,SshKeygenResult,SshNoteReference,SshPublicKeyResult,SshRunResult,SshSaveMode,SshSaveResult,SshTestCode,SshTestInput,SshTestResult,SshTrustHostKeyInput} from './ssh-types.js';
+export type {
+  SecretCredentialTargetInfo,
+  SecretInputConsumer,
+  SecretInputFieldSpec,
+  SecretInspectRefResponse,
+  SecretManagedPreset,
+  SecretPendingRequestView,
+  SecretRejectRequest,
+  SecretRejectResponse,
+  SecretRequestsStreamFrame,
+  SecretStorageMode,
+  SecretSubmitFieldInput,
+  SecretSubmitRequest,
+  SecretSubmitResponse,
+} from './secret-input-types.js';
+
+/** ADR-128: small-window detection and minimal override tuning types for @deepseek-ai/dsh-compaction-basic. */
+export interface CompactionBasicEffectiveConfig {
+ readonly thresholdRatio:number;
+ readonly maxTokens:number;
+ readonly headroomTokens:number;
+}
+ export interface CompactionBasicStatus {
+  readonly available:boolean;
+  readonly reason?:string;
+  readonly contextWindow:number|null;
+  readonly isSmallWindow:boolean;
+  readonly needsSmallWindowTuning:boolean;
+  readonly isLegacyPreset?:boolean;
+  readonly current:CompactionBasicEffectiveConfig|null;
+  readonly recommendedPreset:CompactionBasicEffectiveConfig;
+  readonly presetId?:string;
+  readonly model?:{readonly provider:string;readonly model:string};
+ }
+export interface CompactionBasicApplyResult {
+ readonly ok:true;
+ readonly presetId:string;
+ readonly entryId?:string;
+ readonly applied:CompactionBasicEffectiveConfig;
+ readonly current:CompactionBasicEffectiveConfig;
+}
 
 /** ADR-058：极限模式的状态。Remote 边界类型必须住在公开的非 root 类型子路径（typert 生成器的要求），
  * 所以判定逻辑在 limit-mode.ts，跨线缆的形状在这里。 */
@@ -22,8 +67,21 @@ export interface TeamModeStatus {
 
 /** ADR-093: the Agent Teams member-cap card is retired (the official Subagent page owns depth, capacity and model selection); no member diagnostics or team-config types live here. Limit mode and environment notes keep their own types. */
 /** 极限模式的写入补丁（本插件自己那一行的 `config.limitMode`）；三个键都可选。 */
-/** ADR-061：环境笔记（本插件自己的笔记文件 + 一段系统提示）。文本由用户负责，套件不校验内容。 */
-export interface EnvironmentNotesState {available:boolean;code:string|null;text:string;bytes:number;}
+/** ADR-061 / ADR-119：环境笔记（本插件自己的笔记文件 + 结构化条目与系统提示）。 */
+export interface EnvironmentNotesState {
+ available:boolean;
+ code:string|null;
+ text:string;
+ bytes:number;
+ entries?:EnvironmentNoteReadEntry[];
+ preamble?:string;
+ legacyCount?:number;
+ retiredServerCount?:number;
+ migrationNeededCount?:number;
+ sshConnections?:EnvironmentNotesSshOption[];
+ id?:string;
+ message?:string;
+}
 /** Client-safe contracts; this module has no Host or SDK runtime imports. */
 /** Running capabilities one accepted generation must prove, per side. */
 export interface BuildCapabilities {hostStamped:boolean;hostRemote:boolean;clientRemote:boolean;clientFlow:boolean;}
@@ -103,7 +161,7 @@ export interface McpServerEntry {
  origin:'profile'|'loaded';
  /** 该行由官方 MCP manager 托管（ADR-094）：写走 config.servers；表单据此隐藏官方没有的字段。 */
  managed:boolean;
- /** 官方条目的 durable enabled（仅 managed 行带；其余行省略，不是一个默认值）。 */
+ /** 官方条目的 durable enabled（仅 managed 与可编辑 local/profile 行带；其余行省略，不是一个默认值）。 */
  enabled?:boolean;
  /** 是否可编辑：只有 profile 行的 config 归本页面所有。 */
  editable:boolean;
@@ -389,4 +447,38 @@ export interface UpgradeResult {
  status:UpgradeStatus|null;
  /** The record this attempt wrote, so the receipt the caller may never receive is also readable here. */
  lastInstall?:UpgradeInstallRecord|null;
+}
+/** ADR-130: Read-only status snapshot and volatile toggle state for PTC `tools:sdk` lossless deduplication. */
+export interface PtcSdkDedupStatus {
+ available:boolean;
+ enabled:boolean;
+ code:string|null;
+ lastRun:{
+  lastRunAt:string;
+  status:'deduped'|'unchanged'|'skipped'|'fallback';
+  originalChars:number;
+  finalChars:number;
+  savedChars:number;
+  hoistedTypes:number;
+  factoredUnions:number;
+ }|null;
+}
+/** ADR-134 D3: Selectable model entry returned inside a provider group for compaction fallback selection. */
+export interface CompactionModelOption {
+ readonly id:string;
+ readonly name:string;
+ readonly contextWindow:number|null;
+}
+/** ADR-134 D3: Registered LLM provider group and its available models for compaction fallback selection. */
+export interface CompactionModelProviderGroup {
+ readonly id:string;
+ readonly name:string;
+ readonly models:readonly CompactionModelOption[];
+}
+/** ADR-134 D3: Live LLM provider and model catalog snapshot for compaction fallback UI controls. */
+export interface CompactionModelCatalog {
+ readonly available:boolean;
+ readonly code:string|null;
+ readonly providers:readonly CompactionModelProviderGroup[];
+ readonly failedProviders?:readonly string[];
 }

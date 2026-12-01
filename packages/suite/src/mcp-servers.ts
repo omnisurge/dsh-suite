@@ -99,6 +99,9 @@ export function clientSourceOf(clientPackage:string):McpServerEntry['clientSourc
  if(clientPackage===SUITE_V2_CLIENT||clientPackage===SUITE_OAUTH_CLIENT)return 'suite';
  return 'unknown';
 }
+/** ADR-126 D1: in-place profile patch writes apply to Suite-owned and local official-client rows;
+ * historical external packages and unknown clients remain read-only. */
+const isEditablePatchSource=(clientSource:McpServerEntry['clientSource']):boolean=>clientSource==='suite'||clientSource==='official';
 /** A reader answers the client plugin's own raw body. `mcp-servers` is the only place it becomes the public
  * type; `normalizeRuntime` stays idempotent so a caller that passes a normalized value back cannot lose its
  * state (the double-normalization bug G5 found, ADR-030 D2). */
@@ -298,11 +301,16 @@ function insertRows(doc:ReturnType<typeof parseDocument>):PatchRow[] {
  // override form this build writes for rows an installed bundle owns. An override is folded into the insert
  // row it disables; an orphan override (no insert, and no loaded row) is NOT a server the page can describe --
  // it has no config, so showing it would invent one. Inserts without an override stay enabled.
- const overrides=new Map<string,boolean>();
- contents.items.forEach(item=>{
+ const overrides=new Map<string,Array<{index:number;packageName:string|null;disabled:boolean}>>();
+ contents.items.forEach((item,index)=>{
   if(!isMap(item)||item.has('insert'))return;
   const id=toPlain(item.get('id'));
-  if(typeof id==='string')overrides.set(id,item.get('disabled')===true);
+  if(typeof id!=='string'||item.get('disabled')===undefined)return;
+  const itemName=toPlain(item.get('name'));
+  const packageName=typeof itemName==='string'&&itemName.length>0?itemName:null;
+  const list=overrides.get(id)??[];
+  list.push({index,packageName,disabled:toPlain(item.get('disabled'))===true});
+  overrides.set(id,list);
  });
  contents.items.forEach((outer,outerIndex)=>{
   if(!isMap(outer)||!outer.has('insert'))return;
@@ -315,9 +323,14 @@ function insertRows(doc:ReturnType<typeof parseDocument>):PatchRow[] {
    if(typeof id!=='string')return;
    const plain=config&&typeof config==='object'&&!Array.isArray(config)?config as Record<string,unknown>:{};
    const name=plain.serverName;
-   const declared=inner.get('name');
-   const disabled=inner.get('disabled')===true||overrides.get(id)===true;
-   rows.push({rowId:id,config:plain,serverName:typeof name==='string'?name:null,packageName:typeof declared==='string'?declared:null,outerIndex,innerIndex,disabled});
+   const declared=toPlain(inner.get('name'));
+   const packageName=typeof declared==='string'?declared:null;
+   let disabled=toPlain(inner.get('disabled'))===true;
+   for(const ov of overrides.get(id)??[]){
+    if(ov.packageName!==null&&ov.packageName!==packageName)continue;
+    if(ov.index>outerIndex||ov.disabled)disabled=ov.disabled;
+   }
+   rows.push({rowId:id,config:plain,serverName:typeof name==='string'?name:null,packageName,outerIndex,innerIndex,disabled});
   });
  });
  return rows;
@@ -373,13 +386,14 @@ export async function readMcpServers(ctx:McpServerContext):Promise<McpServerCata
  const unsupported=authority==='unsupported';
  const rows=ctx.patchPath?insertRows(parsePatch(await readPatchText(ctx.patchPath))):[];
  let catalogIssue:McpCatalogIssue|null=null;
+ const rowById=new Map(rows.map(row=>[row.rowId,row] as const));
  const profileRowIds=new Set(rows.map(row=>row.rowId));
- const rowPackages=new Map(rows.map(row=>[row.rowId,row.packageName] as const));
  const servers:McpServerEntry[]=[],seen=new Set<string>(),seenRows=new Set<string>();
  for(const entry of entries){
   seenRows.add(entry.options.id);
   const name=serverNameOf(entry);
-  const clientPackage=typeof entry.options.name==='string'&&entry.options.name.length>0?entry.options.name:rowPackages.get(entry.options.id)??'';
+  const profileRow=rowById.get(entry.options.id);
+  const clientPackage=typeof entry.options.name==='string'&&entry.options.name.length>0?entry.options.name:profileRow?.packageName??'';
   const clientSource=clientSourceOf(clientPackage);
   // ADR-095 D3: on a runtime without the official manager the page is read-only. Keep the Suite's own
   // OAuth/dual rows visible, but do not turn the Loader/tool table back into a general server directory.
@@ -391,10 +405,9 @@ export async function readMcpServers(ctx:McpServerContext):Promise<McpServerCata
   const headers=config.headers;
   const env=config.env;
   const state=stateOf(entry);
-  // F2a: on rc.2 only the Suite's own clients still own a profile-patch row. Historical official-client
-  // static rows and bundle-provided rows are listed read-only for config; ADR-122's row-level enable toggle
-  // is separate from `editable` and is enforced by setMcpServerEnabled.
-  const editable=authority==='official'&&profileRowIds.has(entry.options.id)&&clientSource==='suite';
+  // ADR-126 D1: when official manager is present, local profile patch rows for Suite clients or
+  // @deepseek-ai/dsh-mcp-client are editable in-place; bundle-provided and legacy/unknown rows stay read-only.
+  const editable=authority==='official'&&profileRow!==undefined&&isEditablePatchSource(clientSource);
   servers.push({
    name,
    transport,
@@ -406,6 +419,7 @@ export async function readMcpServers(ctx:McpServerContext):Promise<McpServerCata
    editable,
    headerCount:headers&&typeof headers==='object'&&!Array.isArray(headers)?Object.keys(headers).length:0,
    envCount:env&&typeof env==='object'&&!Array.isArray(env)?Object.keys(env).length:0,
+   ...(editable&&profileRow!==undefined?{enabled:!profileRow.disabled&&state!=='disabled'}:{}),
    ...stdioFactsOf(transport,config,editable),
    clientPackage,
    clientSource,
@@ -430,7 +444,7 @@ export async function readMcpServers(ctx:McpServerContext):Promise<McpServerCata
   // A patch row the Loader has no entry for is either switched off or not mounted yet: neither has a live
   // client, so neither may offer a check (ADR-031 D3).
   const state:McpServerState=row.disabled?'disabled':'pending';
-  const editable=authority==='official'&&clientSource==='suite';
+  const editable=authority==='official'&&isEditablePatchSource(clientSource);
   servers.push({
    name,
    transport:transportOf(row.config)??'streamable-http',
@@ -442,6 +456,7 @@ export async function readMcpServers(ctx:McpServerContext):Promise<McpServerCata
    editable,
    headerCount:headers&&typeof headers==='object'&&!Array.isArray(headers)?Object.keys(headers).length:0,
    envCount:env&&typeof env==='object'&&!Array.isArray(env)?Object.keys(env).length:0,
+   ...(editable?{enabled:!row.disabled}:{}),
    ...stdioFactsOf(transportOf(row.config)??'streamable-http',row.config,editable),
    clientPackage,
    clientSource,
@@ -1051,14 +1066,23 @@ export async function updateMcpServer(ctx:McpServerContext,rowId:string,draft:Mc
  return withPatchLock(path,async()=>{
   const text=await readPatchText(path);
   const doc=parsePatch(text);
-  const row=insertRows(doc).find(item=>item.rowId===rowId);
+  const rows=insertRows(doc);
+  const row=rows.find(item=>item.rowId===rowId);
   if(!row)throw new RemoteError('mcp/server-not-editable','MCP_SERVER_NOT_EDITABLE: this row is not owned by the profile patch',{});
-  if(ctx.managed&&clientSourceOf(row.packageName??'')!=='suite')throw externalRow();
+  const clientSource=clientSourceOf(row.packageName??'');
+  if(!isEditablePatchSource(clientSource))throw externalRow();
   const kind=kindOf(row.packageName??'');
   const {name,config}=updateConfig(draft,row,kind);
   // Same semantic as the add path (AGENTS §8.3): a row loaded by an adapter client only speaks streamable-http,
   // so editing it into stdio would write a row that cannot start. The package is the row's fact, not the draft's.
   if(config.transport==='stdio'&&CLIENT_ADAPTERS[row.packageName??'']!==undefined)throw invalid('this row is loaded by an HTTP-only client: delete it and add a stdio row instead',{field:'row',reason:'not-editable'});
+  if(name!==row.serverName){
+   if((ctx.managed&&managedRowsForWrite(ctx.managed).some(item=>item.name===name))
+    ||loadedEntries(ctx.loader).some(entry=>entry.options.id!==rowId&&serverNameOf(entry)===name)
+    ||rows.some(item=>item.rowId!==rowId&&item.serverName===name)){
+    throw new RemoteError('mcp/server-exists','MCP_SERVER_EXISTS: a server with this name already exists',{});
+   }
+  }
   const contents=doc.contents;
   if(!isSeq(contents))throw unreadable();
   const outer=contents.items[row.outerIndex];
@@ -1074,12 +1098,43 @@ export async function updateMcpServer(ctx:McpServerContext,rowId:string,draft:Mc
    if(config.transport==='stdio')delete merged.url;
    else{delete merged.command;delete merged.args;delete merged.cwd;}
   }
+  if(clientSource==='official')delete merged.failOnStartupError;
   setMapValue(inner,'config',doc.createNode(merged));
+  const targetDisabled=typeof draft.enabled==='boolean'?!draft.enabled:undefined;
+  if(targetDisabled!==undefined){
+   if(targetDisabled)setMapValue(inner,'disabled',true);
+   else (inner as {delete?:(key:string)=>void}).delete?.('disabled');
+   for(let i=contents.items.length-1;i>=0;i-=1){
+    const item=contents.items[i];
+    if(!isMap(item)||item.has('insert')||item.get('insert')!==undefined)continue;
+    if(toPlain(item.get('id'))!==rowId)continue;
+    const rawName=toPlain(item.get('name'));
+    const itemName=typeof rawName==='string'&&rawName.length>0?rawName:'';
+    if(itemName!==''&&itemName!==(row.packageName??''))continue;
+    if(targetDisabled){
+     if(item.get('disabled')!==undefined)setMapValue(item,'disabled',true);
+    }else{
+     (item as {delete?:(key:string)=>void}).delete?.('disabled');
+     const pairs=(item as {items?:Array<{key?:unknown}>}).items??[];
+     if(pairs.every(pair=>{const key=toPlain(pair?.key);return key==='id'||key==='name';})){
+      contents.items.splice(i,1);
+     }
+    }
+   }
+  }
   await writePatchAtomic(path,String(doc));
   // A row that is merely present is still settling: the loader has not finished mounting it, so the
   // mutation must report `pending` until its state leaves `pending` (running/failed/disabled are all
   // settled facts — a failed start is still an applied reload, and the list shows that state).
-  const applied=await waitFor(ctx.loader,list=>list.some(entry=>entry.options.id===rowId&&serverNameOf(entry)===name&&stateOf(entry)!=='pending'),ctx.reloadWaitMs);
+  const applied=await waitFor(ctx.loader,list=>{
+   const entry=list.find(item=>item.options.id===rowId);
+   if(targetDisabled!==undefined){
+    if(targetDisabled)return mutationSettled(entry,true);
+    return entry!==undefined&&serverNameOf(entry)===name&&mutationSettled(entry,false);
+   }
+   if(row.disabled)return entry===undefined||stateOf(entry)!=='pending';
+   return entry!==undefined&&serverNameOf(entry)===name&&stateOf(entry)!=='pending';
+  },ctx.reloadWaitMs);
   return {mode:'updated',rowId,name,applied:applied?'live':'pending'};
  });
 }
@@ -1185,10 +1240,13 @@ export async function removeMcpServer(ctx:McpServerContext,rowId:string):Promise
   const contents=doc.contents;
   if(!isSeq(contents))throw unreadable();
   const row=insertRows(doc).find(item=>item.rowId===rowId);
-  if(!row)throw new RemoteError('mcp/server-missing','MCP_SERVER_MISSING: no such server row is stored in the profile patch',{});
-  // F2a: only a Suite-owned patch row may be deleted on rc.2; a historical official-client or bundle row is
-  // not this page's to remove. The same refusal covers a direct Remote call that bypasses the page.
-  if(clientSourceOf(row.packageName??'')!=='suite')throw externalRow();
+  if(!row){
+   if(loadedEntries(ctx.loader).some(item=>item.options.id===rowId))throw externalRow();
+   throw new RemoteError('mcp/server-missing','MCP_SERVER_MISSING: no such server row is stored in the profile patch',{});
+  }
+  // ADR-126 D1: only Suite-owned or local official-client patch rows may be deleted; external-legacy,
+  // unknown, and bundle-loaded rows stay read-only. The same refusal covers direct Remote calls.
+  if(!isEditablePatchSource(clientSourceOf(row.packageName??'')))throw externalRow();
   const name=row.serverName??rowId;
   const outer=contents.items[row.outerIndex];
   if(!isMap(outer))throw unreadable();
@@ -1196,6 +1254,17 @@ export async function removeMcpServer(ctx:McpServerContext,rowId:string):Promise
   if(!isSeq(insert))throw unreadable();
   if(insert.items.length<=1)contents.items.splice(row.outerIndex,1);
   else insert.items.splice(row.innerIndex,1);
+  // ADR-126 same-mechanism sweep: delete any matching top-level non-insert overrides after removing the
+  // insert row (keeping outerIndex valid above, then walking backwards so splices never shift indices).
+  for(let i=contents.items.length-1;i>=0;i-=1){
+   const item=contents.items[i];
+   if(!isMap(item)||item.has('insert')||item.get('insert')!==undefined)continue;
+   if(toPlain(item.get('id'))!==rowId)continue;
+   const rawName=toPlain(item.get('name'));
+   const itemName=typeof rawName==='string'&&rawName.length>0?rawName:'';
+   if(itemName!==''&&itemName!==(row.packageName??''))continue;
+   contents.items.splice(i,1);
+  }
   // ADR-032 D5: deleting a row is one transaction over two files — the cleaned purposes and the patch. Both
   // temporary files exist before either rename, the purpose file is renamed first, and a failed patch rename
   // rolls the purpose file back. A rollback that also fails is reported as a partial deletion with both files'

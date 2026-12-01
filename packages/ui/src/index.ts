@@ -5,7 +5,7 @@ export { Card, type CardProps, type CardTone, type CardVariant } from "./Card.js
 export { Dialog, type DialogProps } from "./Dialog.js";
 export { Drawer, type DrawerProps } from "./Drawer.js";
 export { latestRefresh, watchCatalog, type CatalogEvents } from "./catalog-refresh.js";
-export { ActionGroup, FormGrid, ListRow, Disclosure, type ActionGroupAlign, type ActionGroupProps, type FormGridProps, type ListRowProps, type DisclosureProps } from "./Layout.js";
+export { ActionGroup, FormGrid, ListRow, Disclosure, ListGroup, resolveListGroupCollapsed, useListGroupCollapse, type ActionGroupAlign, type ActionGroupProps, type FormGridProps, type ListRowProps, type DisclosureProps, type ListGroupProps, type ListGroupCollapseOptions, type ListGroupCollapseState } from "./Layout.js";
 export { KeyValueList, shortenIdentity, type KeyValueItem, type KeyValueListProps } from "./KeyValue.js";
 export { Checkbox, Switch, RadioGroup, NumberInput, SearchInput, Slider, type CheckControlProps, type CheckboxProps, type SwitchAlign, type SwitchProps, type RadioGroupProps, type NumberInputProps, type SearchInputProps, type SliderProps } from "./FormControls.js";
 export { Progress, Skeleton, type ProgressProps, type SkeletonProps } from "./Progress.js";
@@ -24,7 +24,7 @@ export {
   type DialPickerProps,
 } from "./DialPicker.js";
 export { EmptyState, type EmptyStateAlign, type EmptyStateProps, type EmptyStateSurface, type EmptyStateTone } from "./EmptyState.js";
-export { Field, TextArea, TextInput, type FieldProps, type TextAreaProps, type TextInputProps } from "./Field.js";
+export { Field, PasswordInput, TextArea, TextInput, type FieldProps, type PasswordInputProps, type TextAreaProps, type TextInputProps } from "./Field.js";
 export { NotesPad, type NotesPadProps } from "./NotesPad.js";
 export { OrderedGrip, type OrderedGripProps } from "./OrderedGrip.js";
 export {
