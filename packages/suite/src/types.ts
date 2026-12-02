@@ -386,9 +386,14 @@ export interface ComponentSetStatus {
  heal:HealRecord[];
 }
 
+/** Public update configuration shared by the Host and the browser (no Node dependencies). */
+export const SUITE_UPDATE_TOKEN_REF='OMNISURGE_SUITE_UPDATE_TOKEN';
+export const PUBLIC_SUITE_REPOSITORY={owner:'omnisurge',repo:'dsh-suite'} as const;
+
 /** A verified upgrade candidate discovered in the configured release directory. */
 export interface UpgradeComponent {id:string;module:string;rowId:string;}
 export interface UpgradeCandidate {
+ staged?:boolean;
  version:string;
  filename:string;
  directory:string;
@@ -397,6 +402,8 @@ export interface UpgradeCandidate {
  components:UpgradeComponent[];
 }
 export interface UpgradeStatus {
+ upToDate?:boolean;
+ devUpdateUnlocked?:boolean;
  mode:'release'|'source';
  /** The running Suite manifest. May be unreadable during an official replacement; distinct from the disk. */
  currentVersion:string;

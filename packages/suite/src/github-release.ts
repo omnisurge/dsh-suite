@@ -1,8 +1,8 @@
 import {createHash} from 'node:crypto';
-import {mkdir,mkdtemp,open,readdir,rename,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,open,readFile,readdir,rename,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import type {UpdateSource} from './config.js';
-import {SUITE_PACKAGE,compareVersions,parseSums} from './upgrade.js';
+import {SUITE_PACKAGE,assertVerifiedRuntime,compareVersions,matchesReleaseRepository,parseSums,updateSourceKey,verifiedRuntimes} from './upgrade.js';
 
 /** ADR-068: the GitHub Release fetcher.
  *
@@ -27,15 +27,15 @@ const ARCHIVE_NAME=/^omnisurge-dsh-suite-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.tg
 
 /** ADR-068 D3: the closed code table. Runtime-gate refusals keep their existing UPGRADE_* codes instead of
  * minting a synonym, so a fetch is never a second opinion about compatibility. */
-export type FetchCode='FETCH_NETWORK_UNREACHABLE'|'FETCH_ASSET_MISSING'|'FETCH_CHECKSUM_MISMATCH'|'FETCH_COMPONENT_MANIFEST_MISMATCH'|'FETCH_VERSION_STALE'|'FETCH_TOKEN_MISSING'|'FETCH_ABORTED'|'FETCH_REDIRECT_REFUSED';
-export const FETCH_CODES:readonly FetchCode[]=['FETCH_NETWORK_UNREACHABLE','FETCH_ASSET_MISSING','FETCH_CHECKSUM_MISMATCH','FETCH_COMPONENT_MANIFEST_MISMATCH','FETCH_VERSION_STALE','FETCH_TOKEN_MISSING','FETCH_ABORTED','FETCH_REDIRECT_REFUSED'];
+export type FetchCode='FETCH_NETWORK_UNREACHABLE'|'FETCH_ASSET_MISSING'|'FETCH_CHECKSUM_MISMATCH'|'FETCH_COMPONENT_MANIFEST_MISMATCH'|'FETCH_VERSION_STALE'|'FETCH_TOKEN_MISSING'|'FETCH_ABORTED'|'FETCH_REDIRECT_REFUSED'|'FETCH_RATE_LIMITED';
+export const FETCH_CODES:readonly FetchCode[]=['FETCH_NETWORK_UNREACHABLE','FETCH_ASSET_MISSING','FETCH_CHECKSUM_MISMATCH','FETCH_COMPONENT_MANIFEST_MISMATCH','FETCH_VERSION_STALE','FETCH_TOKEN_MISSING','FETCH_ABORTED','FETCH_REDIRECT_REFUSED','FETCH_RATE_LIMITED'];
 
 /** ADR-068 D5 (2026-10-29 decision): the metadata request stays strictly no-redirect, because the API answer
  * is what names the assets. Asset bodies are fetched by following hops by hand instead, with three hard
  * rules: HTTPS only, a closed host allowlist, and never carrying the Authorization header across an origin.
  * Anything outside that is refused with its own code rather than silently followed. */
-const REDIRECT_HOSTS=new Set(['api.github.com','release-assets.githubusercontent.com','objects.githubusercontent.com']);
-const MAX_REDIRECT_HOPS=2;
+const REDIRECT_HOSTS=new Set(['github.com','api.github.com','release-assets.githubusercontent.com','objects.githubusercontent.com']);
+const MAX_REDIRECT_HOPS=3;
 /** One URL as a developer diagnostic may see it: no query, no fragment (a signed asset URL keeps its
  * signature in the query), no credentials. */
 export function describeUrl(value:string):string{
@@ -53,7 +53,7 @@ export interface ReleaseFetchOutcome {
  directory:string|null;
 }
 /** The facts the canonical candidate check returns: the fetcher records them, it does not re-derive them. */
-export interface ReleaseInspection {version:string;filename:string;suiteSha256:string;suiteBytes:number;}
+export interface ReleaseInspection {version:string;filename:string;suiteSha256:string;suiteBytes:number;verifiedRuntimes?:string[];}
 export interface ReleaseFetchBudgets {
  /** Budget for the release metadata (the API answer), held in memory only up to this size. */
  metadataBytes:number;
@@ -91,95 +91,105 @@ class FetchFailure extends Error {
  constructor(readonly code:string,message:string){super(message);this.name='FetchFailure';}
 }
 
-/** One release as the fetcher needs it: the two assets and the version hint the release states. */
-interface SelectedRelease {tagVersion:string|null;archiveName:string;archiveUrl:string;archiveDigest:string|null;sumsUrl:string;}
+interface SelectedRelease {version:string;archiveName:string;archiveUrl:string;archiveDigest:string|null;sumsUrl:string;manifestUrl:string|null;}
+/** Host-only capability produced by probe. Never project asset URLs or the whole object to the Client. */
+export interface ReleaseDownloadCandidate {
+ sourceKey:string;version:string;filename:string;directory:string;suiteSha256:string;suiteBytes:number;
+ archiveUrl:string;sumsUrl:string;verifiedRuntimes:string[];
+}
+export type ReleaseProbeOutcome={sourceKey:string;directory:string|null}&(
+ {state:'available';candidate:ReleaseDownloadCandidate}|{state:'up-to-date';version?:string}|{state:'refused';code:string;diagnostic:string|null}
+);
 
 export class GitHubReleaseFetcher {
- private pending:Promise<ReleaseFetchOutcome>|undefined;
  constructor(private readonly options:ReleaseFetcherOptions){}
- /** Check one source and land a verified directory. Concurrent callers share one request (a page poll and
-  * the agent tool must not download twice); an aborted or failing check is always an outcome, never a throw. */
- async ensure(request:{currentVersion?:string}={}):Promise<ReleaseFetchOutcome>{
-  const directory=this.options.fetchedDirectory();
-  const source=this.options.source();
-  if(directory===null||source.kind!=='github')return {version:null,code:null,diagnostic:null,directory};
-  if(this.pending!==undefined)return this.pending;
-  const work=this.check(source,directory,request.currentVersion).finally(()=>{if(this.pending===work)this.pending=undefined;});
-  this.pending=work;
-  return work;
-}
+ private budgets():ReleaseFetchBudgets{return {...DEFAULT_FETCH_BUDGETS,...this.options.budgets};}
 
- private budgets():ReleaseFetchBudgets{return {...DEFAULT_FETCH_BUDGETS,...(this.options.budgets??{})};}
-
- private async check(source:UpdateSource,directory:string,currentVersionHint:string|undefined):Promise<ReleaseFetchOutcome>{
-  const budgets=this.budgets();
-  let incoming:string|null=null;
-  try{
-   if(source.owner===''||source.repo==='')throw new FetchFailure('FETCH_ASSET_MISSING','the update source names no repository (owner/repo are required)');
-   const currentVersion=currentVersionHint??await this.options.currentVersion();
-   const token=await this.resolveToken(source);
-   const release=await this.readRelease(source,token,budgets);
-   const expectedVersion=ARCHIVE_NAME.exec(release.archiveName)?.[1];
-   if(expectedVersion===undefined)throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the release asset is not named for a Suite version: '+release.archiveName);
-   // The release tag is a hint, never the version authority: the archive's own package.json is. A tag that
-   // disputes the asset name is an identity mismatch, refused before any byte is spent on the archive.
-   if(release.tagVersion!==null&&release.tagVersion!==expectedVersion)throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the release tag names '+release.tagVersion+' while its asset names '+expectedVersion);
-   if(compareReleaseVersions(expectedVersion,currentVersion)<=0)throw new FetchFailure('FETCH_VERSION_STALE','release '+expectedVersion+' is not newer than the running '+currentVersion);
-   // Already landed: the fetched root is append-only, so an existing directory is verified, never rewritten.
-   // A broken one is reported instead of replaced: it may be what a profile already depends on.
-   const landed=join(directory,expectedVersion);
-   if(await this.exists(landed)){const existing=await this.inspectDirectory(landed);return {version:existing.version,code:null,diagnostic:null,directory};}
-   await mkdir(directory,{recursive:true,mode:0o700});
-   // Everything is written inside a dot-prefixed staging directory beside the target: discovery skips dot
-   // directories, so a partial download can never be offered as a candidate (ADR-068 D1).
-   incoming=await mkdtemp(join(directory,'.incoming-'));
-   const sumsPath=join(incoming,SUMS_ASSET);
-   const sumsText=await this.downloadText(token,release.sumsUrl,budgets.sumsBytes,budgets.metadataTimeoutMs);
-   const sums=parseSumsOrRefuse(sumsText);
-   const expectedDigest=sums.get(release.archiveName);
-   if(expectedDigest===undefined)throw new FetchFailure('FETCH_CHECKSUM_MISMATCH','the release checksum record does not list '+release.archiveName);
-   // Two records of the same origin (R3): disagreement still means "do not install these bytes".
-   if(release.archiveDigest!==null&&release.archiveDigest!==expectedDigest)throw new FetchFailure('FETCH_CHECKSUM_MISMATCH','the release metadata digest disagrees with its '+SUMS_ASSET+' entry for '+release.archiveName);
-   const archivePath=join(incoming,release.archiveName);
-   await this.downloadFile(token,release.archiveUrl,archivePath,budgets.archiveBytes,budgets.archiveTimeoutMs);
-   // TOCTOU (ADR-068 D4): the digest is computed from the bytes on disk now, never from the chunks the
-   // stream handed back; the install path later re-reads the same file again.
-   const digest=await this.digestOfFile(archivePath,budgets.archiveBytes);
-   if(digest!==expectedDigest)throw new FetchFailure('FETCH_CHECKSUM_MISMATCH','the archived bytes of '+release.archiveName+' do not match its '+SUMS_ASSET+' entry');
-   await writeFile(sumsPath,sumsText,{flag:'wx'});
-   // From here on the decisions are the install path's own code: package identity, strict update, peer pins
-   // and the ADR-040 runtime gate. The fetcher neither reimplements nor relaxes any of them.
-   const inspected=await this.inspectDirectory(incoming);
-   if(inspected.version!==expectedVersion)throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the archive carries version '+inspected.version+' but the release names '+expectedVersion);
-   // A directory record, so the landed candidate states the same identity the shelf's records do (version,
-   // filename, bytes, digest). It is written before the final check, and the final check verifies it.
-   const record={protocol:1,version:inspected.version,source:{kind:'github',owner:source.owner,repo:source.repo,channel:source.channel},packages:[{name:SUITE_PACKAGE,version:inspected.version,filename:inspected.filename,sha256:inspected.suiteSha256,bytes:inspected.suiteBytes}]};
-   await writeFile(join(incoming,'manifest.json'),JSON.stringify(record,null,2)+'\n',{flag:'wx'});
-   const verified=await this.inspectDirectory(incoming);
-   const target=join(directory,verified.version);
-   const renamed=await rename(incoming,target).then(()=>true).catch((error:NodeJS.ErrnoException)=>error.code==='EEXIST'||error.code==='ENOTEMPTY'?false:Promise.reject(error));
-   if(!renamed){
-    // Another process landed this version between the check and the rename. Its directory is the fact;
-    // verify it instead of overwriting it.
-    const raced=await this.inspectDirectory(target);
-    await rm(incoming,{recursive:true,force:true}).catch(()=>undefined);
-    incoming=null;
-    return {version:raced.version,code:null,diagnostic:null,directory};
-   }
-   incoming=null;
-   return {version:verified.version,code:null,diagnostic:null,directory};
-  }catch(error){
-   return this.refused(error,directory);
-  }finally{
-   if(incoming!==null)await rm(incoming,{recursive:true,force:true}).catch(()=>undefined);
-  }
+ /** Compatibility entry point for older callers: new checks use probe without landing any bytes. */
+ async ensure(request:{currentVersion?:string;runtimeVersion?:string}={}):Promise<ReleaseFetchOutcome>{
+  const result=await this.probe(request);
+  if(result.state==='available')return this.download(result.candidate);
+  return {version:null,directory:result.directory,code:result.state==='refused'?result.code:result.version?'FETCH_VERSION_STALE':null,diagnostic:result.state==='refused'?result.diagnostic:null};
  }
 
- private refused(error:unknown,directory:string):ReleaseFetchOutcome{
-  const code=error instanceof FetchFailure?error.code:this.codeOfFailure(error);
+ async probe(request:{currentVersion?:string;runtimeVersion?:string|null}):Promise<ReleaseProbeOutcome>{
+  const directory=this.options.fetchedDirectory(),source=this.options.source();
+  const sourceKey=updateSourceKey(source),context={sourceKey,directory};
+  if(directory===null||source.kind!=='github')return {...context,state:'up-to-date'};
+  const budgets=this.budgets();
+  try{
+   if(source.owner===''||source.repo==='')throw new FetchFailure('FETCH_ASSET_MISSING','the update source names no repository');
+   const current=request.currentVersion??await this.options.currentVersion();
+   const token=await this.resolveToken(source);
+   const release=await this.readRelease(source,token,budgets);
+   if(!release)return {...context,state:'up-to-date'};
+   const {version,archiveName:filename,archiveUrl,sumsUrl}=release;
+   if(compareReleaseVersions(version,current)<=0)return {...context,state:'up-to-date',version};
+   const {digest:suiteSha256}=await this.checksum(token,sumsUrl,filename,budgets);
+   if(release.archiveDigest!==null&&release.archiveDigest!==suiteSha256)throw new FetchFailure('FETCH_CHECKSUM_MISMATCH','the release asset digest disagrees with '+SUMS_ASSET);
+   let suiteBytes=0,runtimes:string[]=[];
+   if(release.manifestUrl!==null){
+    const text=await this.downloadText(token,release.manifestUrl,budgets.metadataBytes,budgets.metadataTimeoutMs);
+    let manifest;
+    try{manifest=JSON.parse(text);}catch{throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the release manifest is not readable JSON');}
+    const entry=Array.isArray(manifest?.packages)?manifest.packages.find((pkg:{name?:unknown})=>pkg?.name===SUITE_PACKAGE):null;
+    if(!entry||entry.filename!==filename||entry.version!==version||entry.sha256!==suiteSha256)throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the release manifest does not describe the selected Suite archive');
+    suiteBytes=Number.isSafeInteger(entry.bytes)&&entry.bytes>=0?entry.bytes:0;
+    runtimes=verifiedRuntimes(entry.verifiedRuntimes,manifest.targetDsh);
+    assertVerifiedRuntime(runtimes,request.runtimeVersion??'');
+   }
+   return {...context,state:'available',candidate:{sourceKey,version,filename,directory:join(directory,version),suiteSha256,suiteBytes,archiveUrl,sumsUrl,verifiedRuntimes:runtimes}};
+  }catch(error){return {...context,state:'refused',...this.failure(error,directory)};}
+ }
+
+ private async checksum(token:string|null,url:string,name:string,budgets:ReleaseFetchBudgets,signal?:AbortSignal){
+  const text=await this.downloadText(token,url,budgets.sumsBytes,budgets.metadataTimeoutMs,signal);
+  const digest=parseSumsOrRefuse(text).get(name);
+  if(!digest)throw new FetchFailure('FETCH_CHECKSUM_MISMATCH',SUMS_ASSET+' does not list '+name);
+  return {text,digest};
+ }
+
+ async download(candidate:ReleaseDownloadCandidate,signal?:AbortSignal):Promise<ReleaseFetchOutcome>{
+  const directory=this.options.fetchedDirectory(),source=this.options.source();
+  const {version,filename,archiveUrl,sumsUrl,suiteSha256}=candidate;
+  let incoming:string|null=null;
+  try{
+   if(directory===null||source.kind!=='github'||candidate.sourceKey!==updateSourceKey(source))throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the probed update source is no longer active');
+   const budgets=this.budgets(),token=await this.resolveToken(source);
+   const {text,digest}=await this.checksum(token,sumsUrl,filename,budgets,signal);
+   if(digest!==suiteSha256)throw new FetchFailure('FETCH_CHECKSUM_MISMATCH',SUMS_ASSET+' changed since the release check');
+   const landed=join(directory,version);
+   // Both the fast path and a lost rename race must prove the same repository and the same bytes.
+   const reuse=async()=>{
+    const existing=await this.inspectDirectory(landed);
+    const record=await readFile(join(landed,'manifest.json'),'utf8').then(JSON.parse).catch((error:NodeJS.ErrnoException)=>{if(error.code==='ENOENT')return null;throw error;});
+    if(existing.version!==version||existing.suiteSha256!==digest||!matchesReleaseRepository(record?.source,source))throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the landed version belongs to another repository or archive');
+   };
+   if(await this.exists(landed)){await reuse();return {version,code:null,diagnostic:null,directory};}
+   await mkdir(directory,{recursive:true,mode:0o700});
+   incoming=await mkdtemp(join(directory,'.incoming-'));
+   const archivePath=join(incoming,filename);
+   await this.downloadFile(token,archiveUrl,archivePath,budgets.archiveBytes,budgets.archiveTimeoutMs,signal);
+   if(await this.digestOfFile(archivePath,budgets.archiveBytes)!==digest)throw new FetchFailure('FETCH_CHECKSUM_MISMATCH','the bytes written to disk do not match '+SUMS_ASSET);
+   await writeFile(join(incoming,SUMS_ASSET),text,{flag:'wx'});
+   const inspected=await this.inspectDirectory(incoming);
+   if(inspected.version!==version)throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the archive version disagrees with the selected release');
+   const record={protocol:1,version,source:{kind:source.kind,owner:source.owner,repo:source.repo,channel:source.channel},packages:[{name:SUITE_PACKAGE,version,filename,sha256:digest,bytes:inspected.suiteBytes,verifiedRuntimes:inspected.verifiedRuntimes??candidate.verifiedRuntimes}]};
+   await writeFile(join(incoming,'manifest.json'),JSON.stringify(record,null,2)+'\n',{flag:'wx'});
+   await this.inspectDirectory(incoming);
+   const renamed=await rename(incoming,landed).then(()=>true).catch((error:NodeJS.ErrnoException)=>error.code==='EEXIST'||error.code==='ENOTEMPTY'?false:Promise.reject(error));
+   if(renamed)incoming=null;
+   else await reuse();
+   return {version,code:null,diagnostic:null,directory};
+  }catch(error){return {version:null,directory,...this.failure(error,directory)};}
+  finally{if(incoming!==null)await rm(incoming,{recursive:true,force:true}).catch(()=>undefined);}
+ }
+
+ private failure(error:unknown,directory:string|null){
+  const code=this.codeOfFailure(error);
   const diagnostic=String((error as Error)?.message??error);
   this.options.logger?.('SUITE_RELEASE_FETCH_REFUSED',{code,directory});
-  return {version:null,code,diagnostic,directory};
+  return {code,diagnostic};
  }
 
  /** Translate anything thrown by the canonical candidate check into the fetch code table. The ADR-040 runtime
@@ -196,7 +206,7 @@ export class GitHubReleaseFetcher {
 
  private async exists(path:string):Promise<boolean>{
   try{await readdir(path);return true;}
-  catch(error){const code=(error as NodeJS.ErrnoException).code;if(code==='ENOENT'||code==='ENOTDIR')return false;throw error;}
+  catch(error){const code=(error as NodeJS.ErrnoException).code;if(code==='ENOENT')return false;throw error;}
  }
 
  /** Verify one directory through the install path's own check, with its refusals translated. */
@@ -231,19 +241,61 @@ export class GitHubReleaseFetcher {
   return headers;
  }
 
- private async readRelease(source:UpdateSource,token:string|null,budgets:ReleaseFetchBudgets):Promise<SelectedRelease>{
-  const repository=GITHUB_API_ORIGIN+'/repos/'+encodeURIComponent(source.owner)+'/'+encodeURIComponent(source.repo);
-  // stable asks the API's own "latest published release"; prerelease reads the newest published entry.
-  const url=source.channel==='prerelease'?repository+'/releases?per_page=30':repository+'/releases/latest';
-  const payload=await this.request(url,{headers:this.headers(token,'application/vnd.github+json'),method:'GET'},budgets.metadataTimeoutMs,async response=>{
+ private async readPublicStableWebRelease(repository:string,budgets:ReleaseFetchBudgets):Promise<SelectedRelease|null>{
+  const latest=repository+'/releases/latest';
+  return this.request(latest,{method:'GET',redirect:'manual'},budgets.metadataTimeoutMs,async response=>{
+   if(!isRedirect(response.status))this.ensureOk(response);
+   await response.body?.cancel();
+   const location=resolveLink(response.headers.get('location'),latest);
+   if(response.status===302&&location?.href===repository+'/releases')return null;
+   const tag=repositoryTag(location,repository);
+   if(!isRedirect(response.status)||!tag)throw new FetchFailure('FETCH_REDIRECT_REFUSED','latest did not redirect to a valid tag in the configured repository');
+   if(tag.includes('-'))throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','latest names a prerelease on the stable channel');
+   return webRelease(repository,tag);
+  });
+ }
+ private async readPublicAtomRelease(repository:string,budgets:ReleaseFetchBudgets):Promise<SelectedRelease|null>{
+  const atom=repository+'/releases.atom';
+  const feed=await this.request(atom,{method:'GET',redirect:'error',headers:{accept:'application/atom+xml,application/xml,text/xml'}},budgets.metadataTimeoutMs,async response=>{
+   this.ensureOk(response);
+   return this.readText(response,budgets.metadataBytes);
+  });
+  let highest:string|null=null;
+  // Literal XML fragments in release notes and comments are not feed links.
+  const elements=feed.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g,'');
+  for(const match of elements.matchAll(/<link\b[^<>]*?\shref\s*=\s*(["'])([^"'<>]+)\1[^<>]*>/g)){
+   const tag=repositoryTag(resolveLink(match[2],atom),repository);
+   if(tag&&(highest===null||compareReleaseVersions(tag.replace(/^v/,''),highest.replace(/^v/,''))>0))highest=tag;
+  }
+  return highest===null?null:webRelease(repository,highest);
+ }
+ private async readRelease(source:UpdateSource,token:string|null,budgets:ReleaseFetchBudgets):Promise<SelectedRelease|null>{
+  const path='/'+encodeURIComponent(source.owner)+'/'+encodeURIComponent(source.repo);
+  if(token===null){
+   const repository='https://github.com'+path;
+   return source.channel==='stable'?this.readPublicStableWebRelease(repository,budgets):this.readPublicAtomRelease(repository,budgets);
+  }
+  const stable=source.channel==='stable';
+  const url=GITHUB_API_ORIGIN+'/repos'+path+'/releases'+(stable?'/latest':'?per_page=30');
+  const release=await this.request(url,{headers:this.headers(token,'application/vnd.github+json'),method:'GET'},budgets.metadataTimeoutMs,async response=>{
    this.ensureOk(response);
    const text=await this.readText(response,budgets.metadataBytes);
-   try{return JSON.parse(text) as unknown;}
-   catch{throw new FetchFailure('FETCH_ASSET_MISSING','the release source returned no readable JSON');}
+   let payload;
+   try{payload=JSON.parse(text);}catch{throw new FetchFailure('FETCH_ASSET_MISSING','the release source returned no readable JSON');}
+   if(stable){
+    if(!payload||typeof payload!=='object'||Array.isArray(payload))throw new FetchFailure('FETCH_ASSET_MISSING','the release source returned no release object');
+    return payload as {tag_name?:unknown;assets?:unknown};
+   }
+   if(!Array.isArray(payload))throw new FetchFailure('FETCH_ASSET_MISSING','the release source returned no release list');
+   let highest:string|null=null,selected:{tag_name?:unknown;assets?:unknown}|null=null;
+   for(const entry of payload){
+    if(entry?.draft===true)continue;
+    const version=releaseTag(entry?.tag_name)?.replace(/^v/,'');
+    if(version&&(highest===null||compareReleaseVersions(version,highest)>0)){highest=version;selected=entry;}
+   }
+   return selected;
   });
-  const published=Array.isArray(payload)?payload.find(entry=>entry!==null&&typeof entry==='object'&&(entry as {draft?:unknown}).draft!==true):payload;
-  if(published===null||published===undefined||typeof published!=='object')throw new FetchFailure('FETCH_ASSET_MISSING','the release source reports no published release');
-  const release=published as {tag_name?:unknown;assets?:unknown};
+  if(release===null)return null;
   const assets=(Array.isArray(release.assets)?release.assets:[]).filter((entry):entry is {name?:unknown;url?:unknown;digest?:unknown}=>entry!==null&&typeof entry==='object');
   const archives=assets.filter(asset=>typeof asset.name==='string'&&ARCHIVE_NAME.test(asset.name));
   if(archives.length!==1)throw new FetchFailure('FETCH_ASSET_MISSING','the release carries '+archives.length+' Suite archives; exactly one is required');
@@ -251,9 +303,12 @@ export class GitHubReleaseFetcher {
   if(sums===undefined)throw new FetchFailure('FETCH_ASSET_MISSING','the release carries no '+SUMS_ASSET+' asset');
   const archive=archives[0];
   const tag=typeof release.tag_name==='string'?release.tag_name.trim():'';
+  const archiveName=String(archive.name),version=ARCHIVE_NAME.exec(archiveName)![1];
+  if(source.channel==='stable'&&version.includes('-'))throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the stable release names a prerelease archive');
+  if(tag.replace(/^v/,'')!==version)throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the release tag and archive version disagree');
+  const manifest=assets.find(asset=>asset.name==='manifest.json');
   return {
-   tagVersion:/^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(tag)?.[1]??null,
-   archiveName:String(archive.name),
+   version,archiveName,manifestUrl:manifest?this.assetUrl(manifest.url):null,
    // The asset URL must live on the API origin: a release JSON can never point this fetcher at another
    // host, so a bearer token can never be carried to a third party by a crafted asset entry.
    archiveUrl:this.assetUrl(archive.url),
@@ -267,12 +322,13 @@ export class GitHubReleaseFetcher {
   let url:URL;
   try{url=new URL(value);}
   catch{throw new FetchFailure('FETCH_ASSET_MISSING','a release asset URL is not a URL');}
-  if(url.protocol!=='https:'||url.hostname!==GITHUB_API_HOST)throw new FetchFailure('FETCH_ASSET_MISSING','a release asset URL is not served by '+GITHUB_API_HOST);
+  if(url.origin!==GITHUB_API_ORIGIN||url.username!==''||url.password!=='')throw new FetchFailure('FETCH_ASSET_MISSING','a release asset URL is not served by '+GITHUB_API_HOST);
   return url.toString();
  }
 
  private ensureOk(response:Response):void{
   if(response.ok)return;
+  if(response.status===429||(response.status===403&&(response.headers.get('x-ratelimit-remaining')==='0'||response.headers.has('retry-after'))))throw new FetchFailure('FETCH_RATE_LIMITED','the release source rate-limited the request with HTTP '+response.status);
   if(response.status===401||response.status===403)throw new FetchFailure('FETCH_TOKEN_MISSING','the release source refused the request with HTTP '+response.status+'; a private repository needs a resolvable credential reference');
   if(response.status===404)throw new FetchFailure('FETCH_ASSET_MISSING','the release source answered HTTP 404: no such repository, release or asset');
   throw new FetchFailure('FETCH_NETWORK_UNREACHABLE','the release source answered HTTP '+response.status);
@@ -280,13 +336,13 @@ export class GitHubReleaseFetcher {
 
  /** One deadline for a whole request (headers and body): the timer stays armed while the body is consumed,
   * so a stalled body cannot outlive the budget, and the caller's lifetime keeps abort precedence. */
- private async timed<T>(timeoutMs:number,work:(signal:AbortSignal,fail:()=>FetchFailure)=>Promise<T>):Promise<T>{
+ private async timed<T>(timeoutMs:number,work:(signal:AbortSignal,fail:()=>FetchFailure)=>Promise<T>,caller?:AbortSignal):Promise<T>{
   const timeout=new AbortController();
   const timer=setTimeout(()=>timeout.abort(),timeoutMs);
   timer.unref?.();
   const lifetime=this.options.lifetime;
-  const signal=AbortSignal.any([timeout.signal,...(lifetime===undefined?[]:[lifetime])]);
-  const fail=():FetchFailure=>lifetime?.aborted===true
+  const signal=AbortSignal.any([timeout.signal,...(lifetime?[lifetime]:[]),...(caller?[caller]:[])]);
+  const fail=():FetchFailure=>lifetime?.aborted===true||caller?.aborted===true
    ?new FetchFailure('FETCH_ABORTED','the release check was cancelled')
    :timeout.signal.aborted?new FetchFailure('FETCH_NETWORK_UNREACHABLE','the release request timed out after '+timeoutMs+' ms'):new FetchFailure('FETCH_ABORTED','the release request was cancelled');
   try{
@@ -306,20 +362,19 @@ export class GitHubReleaseFetcher {
    throw new FetchFailure('FETCH_NETWORK_UNREACHABLE','the release source is unreachable ('+String((error as Error)?.message??error)+')');
   }
  }
- /** Metadata: strictly no redirect. The answer that names the assets must come from the API origin itself. */
+ /** No metadata redirects are followed. Only the stable route reads a manual Location. */
  private async request<T>(url:string,init:RequestInit,timeoutMs:number,consume:(response:Response)=>Promise<T>):Promise<T>{
-  return this.timed(timeoutMs,async (signal,fail)=>consume(await this.fetchOnce(signal,fail,url,{...init,redirect:'error'})));
+  return this.timed(timeoutMs,async (signal,fail)=>consume(await this.fetchOnce(signal,fail,url,{redirect:'error',...init})));
  }
- /** Asset bodies: follow hops by hand (max two), HTTPS only, host allowlist, and drop the bearer token the
+ /** Asset bodies: follow hops by hand, HTTPS only, host allowlist, and drop the bearer token the
   * moment a hop leaves the current origin. The final chain is logged as a developer diagnostic with every
   * URL reduced to scheme+host+path, so a signed query string never reaches a log. */
- private async assetRequest<T>(token:string|null,url:string,accept:string,timeoutMs:number,consume:(response:Response)=>Promise<T>):Promise<T>{
+ private async assetRequest<T>(token:string|null,url:string,timeoutMs:number,consume:(response:Response)=>Promise<T>,caller?:AbortSignal):Promise<T>{
   return this.timed(timeoutMs,async (signal,fail)=>{
    let current=url,authorization=token,hops=0;
    const chain:string[]=[];
    for(;;){
-    const headers:Record<string,string>={'accept':accept,'user-agent':'Omnisurge-DSH-Suite/ReleaseFetcher','x-github-api-version':'2022-11-28'};
-    if(authorization!==null)headers.authorization='Bearer '+authorization;
+    const headers=this.headers(authorization,'application/octet-stream');
     const response=await this.fetchOnce(signal,fail,current,{headers,method:'GET',redirect:'manual'});
     chain.push(describeUrl(current));
     if(!isRedirect(response.status)){
@@ -327,20 +382,20 @@ export class GitHubReleaseFetcher {
      return consume(response);
     }
     const location=response.headers.get('location');
-    await response.body?.cancel().catch(()=>undefined);
+    await response.body?.cancel();
     if(hops>=MAX_REDIRECT_HOPS)throw new FetchFailure('FETCH_REDIRECT_REFUSED','the release asset exceeded '+MAX_REDIRECT_HOPS+' redirects: '+chain.join(' -> '));
     if(location===null)throw new FetchFailure('FETCH_REDIRECT_REFUSED','the release asset answered HTTP '+response.status+' without a Location: '+chain.join(' -> '));
     let next:URL;
     try{next=new URL(location,current);}
     catch{throw new FetchFailure('FETCH_REDIRECT_REFUSED','the release asset redirect is not a URL: '+chain.join(' -> '));}
     if(next.protocol!=='https:')throw new FetchFailure('FETCH_REDIRECT_REFUSED','the release asset redirect is not HTTPS: '+describeUrl(next.toString()));
-    if(!REDIRECT_HOSTS.has(next.hostname))throw new FetchFailure('FETCH_REDIRECT_REFUSED','the release asset redirect left the allowlist: '+describeUrl(next.toString()));
+    if(!REDIRECT_HOSTS.has(next.host)||next.username||next.password||(token===null&&next.host===GITHUB_API_HOST))throw new FetchFailure('FETCH_REDIRECT_REFUSED','the release asset redirect left the allowlist: '+describeUrl(next.toString()));
     // The token belongs to the API origin only: any hop to another origin continues without it.
     if(next.origin!==new URL(current).origin)authorization=null;
     current=next.toString();
     hops+=1;
    }
-  });
+  },caller);
  }
 
  private async readText(response:Response,cap:number):Promise<string>{
@@ -368,15 +423,15 @@ export class GitHubReleaseFetcher {
   return Buffer.concat(chunks);
  }
 
- private async downloadText(token:string|null,url:string,cap:number,timeoutMs:number):Promise<string>{
-  return this.assetRequest(token,url,'text/plain',timeoutMs,async response=>{
+ private async downloadText(token:string|null,url:string,cap:number,timeoutMs:number,signal?:AbortSignal):Promise<string>{
+  return this.assetRequest(token,url,timeoutMs,async response=>{
    this.ensureOk(response);
    return this.readText(response,cap);
-  });
+  },signal);
  }
 
- private async downloadFile(token:string|null,url:string,path:string,cap:number,timeoutMs:number):Promise<void>{
-  await this.assetRequest(token,url,'application/octet-stream',timeoutMs,async response=>{
+ private async downloadFile(token:string|null,url:string,path:string,cap:number,timeoutMs:number,signal?:AbortSignal):Promise<void>{
+  await this.assetRequest(token,url,timeoutMs,async response=>{
    this.ensureOk(response);
    if(!response.body)throw new FetchFailure('FETCH_ASSET_MISSING','the release asset has no body');
    const reader=response.body.getReader();
@@ -398,7 +453,7 @@ export class GitHubReleaseFetcher {
     await reader.cancel().catch(()=>undefined);
     throw error;
    }finally{await handle.close();}
-  });
+  },signal);
  }
 
  /** Hash what is on disk. The streamed chunks are never hashed: the bytes that count are the bytes that
@@ -431,6 +486,28 @@ export function mapCandidateCode(declared:string|undefined):string{
  // Everything left is about the bytes and their record: a missing checksum, an unlisted archive, byte or
  // record drift, or an archive the reader cannot parse.
  return 'FETCH_CHECKSUM_MISMATCH';
+}
+// The repository and tag are consumed as data, never followed as a caller-selected target.
+function resolveLink(location:string|null,documentUrl:string):URL|null{
+ if(!location)return null;
+ try{return new URL(location,documentUrl);}catch{return null;}
+}
+function repositoryTag(url:URL|null,repository:string):string|null{
+ const base=new URL(repository);
+ if(!url||url.origin!==base.origin||url.username||url.password||url.search||url.hash)return null;
+ const prefix=base.pathname+'/releases/tag/';
+ if(!url.pathname.toLowerCase().startsWith(prefix.toLowerCase()))return null;
+ return releaseTag(url.pathname.slice(prefix.length));
+}
+function releaseTag(tag:unknown):string|null{
+ if(typeof tag!=='string')return null;
+ const match=/^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-([A-Za-z0-9.-]+))?$/.exec(tag);
+ if(!match||match[1]?.split('.').some(id=>!id||/^0\d+$/.test(id)))return null;
+ return tag;
+}
+function webRelease(repository:string,tag:string):SelectedRelease{
+ const version=tag.replace(/^v/,''),archiveName='omnisurge-dsh-suite-'+version+'.tgz',base=repository+'/releases/download/'+tag+'/';
+ return {version,archiveName,archiveUrl:base+archiveName,archiveDigest:null,sumsUrl:base+SUMS_ASSET,manifestUrl:base+'manifest.json'};
 }
 function isRedirect(status:number):boolean{return status===301||status===302||status===303||status===307||status===308;}
 function parseSumsOrRefuse(text:string):Map<string,string>{

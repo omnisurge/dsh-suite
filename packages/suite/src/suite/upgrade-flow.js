@@ -2,7 +2,7 @@
  * Suite self-upgrade transport, runtime fallback, and bounded on-disk readback controller
  * (ADR-043/047/059/079/087). Extracted from packages/suite/src/client.js per ADR-117 D4.
  */
-import {CLIENT_READ_TIMEOUT_MS,RemoteTimeoutError,withTimeout} from '../remote-timeout.js';
+import {CLIENT_CHECK_TIMEOUT_MS,CLIENT_READ_TIMEOUT_MS,CLIENT_UPGRADE_TIMEOUT_MS,withTimeout} from '../remote-timeout.js';
 import {assertRemoteEnvelope} from '../shared/client-remote.js';
 
 const reason=error=>error&&typeof error==='object'?String(error.code??error.name??'REMOTE_ERROR')+': '+String(error.message??error):String(error);
@@ -24,8 +24,8 @@ export function createSuiteTransport({wire,remoteState,observedRuntime}){
    },
   });
  };
- const readFailure=method=>{const error=new Error('SUITE_REMOTE_TIMEOUT '+method+' (no answer within '+Math.round(CLIENT_READ_TIMEOUT_MS/1000)+'s)');error.code='SUITE_REMOTE_TIMEOUT';return error;};
- const callRead=async(method,...args)=>{try{return await withTimeout(()=>call(method,...args),CLIENT_READ_TIMEOUT_MS,{code:'SUITE_REMOTE_TIMEOUT',message:'SUITE_REMOTE_TIMEOUT '+method});}catch(issue){if(issue instanceof RemoteTimeoutError)throw readFailure(method);throw issue;}};
+ const bounded=(transport,method,timeout,args)=>withTimeout(()=>transport(method,...args),timeout,{code:'SUITE_REMOTE_TIMEOUT',message:'SUITE_REMOTE_TIMEOUT '+method+' (no answer within '+timeout/1000+'s)'});
+ const callRead=(method,...args)=>bounded(call,method,CLIENT_READ_TIMEOUT_MS,args);
  let staleHost=false;
  const callWithRuntime=async(method,...required)=>{
   try{const value=await call(method,...required,observedRuntime());staleHost=false;return value;}
@@ -37,11 +37,12 @@ export function createSuiteTransport({wire,remoteState,observedRuntime}){
    return value;
   }
  };
- const callWithRuntimeRead=async(method,...args)=>{try{return await withTimeout(()=>callWithRuntime(method,...args),CLIENT_READ_TIMEOUT_MS,{code:'SUITE_REMOTE_TIMEOUT',message:'SUITE_REMOTE_TIMEOUT '+method});}catch(issue){if(issue instanceof RemoteTimeoutError)throw readFailure(method);throw issue;}};
+ const callWithRuntimeRead=(method,...args)=>bounded(callWithRuntime,method,CLIENT_READ_TIMEOUT_MS,args);
+ const callWithRuntimeCheck=(method,...args)=>bounded(callWithRuntime,method,CLIENT_CHECK_TIMEOUT_MS,args);
  const upgradeOutcome=async version=>{
   let receipt=null,failure=null;
   const couldDispatch=Boolean(wire.namespace&&typeof wire.namespace.upgradeSuite==='function');
-  await callWithRuntime('upgradeSuite',version).then(value=>{receipt=value;},issue=>{failure=issue;});
+  await bounded(callWithRuntime,'upgradeSuite',CLIENT_UPGRADE_TIMEOUT_MS,[version]).then(value=>{receipt=value;},issue=>{failure=issue;});
   const transport=failure===null?null:String((failure&&failure.message)||failure);
   const refusalCode=failure&&typeof failure.code==='string'&&failure.code.length>0?failure.code:null;
   const code=receipt&&typeof receipt.code==='string'?receipt.code:null;
@@ -50,12 +51,14 @@ export function createSuiteTransport({wire,remoteState,observedRuntime}){
   const onDisk=receipt&&typeof receipt.onDisk==='string'?receipt.onDisk:null;
   const unconfirmed=Boolean(receipt&&receipt.activationUnconfirmed);
   const receiptRecord=receipt&&receipt.lastInstall&&typeof receipt.lastInstall==='object'?receipt.lastInstall:null;
-  const TRANSPORT_LOSS=new Set(['gateway/cancelled','SUITE_HOST_REFUSED']);
-  const heardVerdict=(code!==null&&!TRANSPORT_LOSS.has(code))||(refusalCode!==null&&!TRANSPORT_LOSS.has(refusalCode));
+  const TRANSPORT_LOSS=new Set(['gateway/cancelled','SUITE_HOST_REFUSED','SUITE_REMOTE_TIMEOUT']);
+  // The official client wraps both a disconnected carrier and a withdrawn endpoint in gateway/internal.
+  const carrierLost=refusalCode==='gateway/internal'&&/client api: (?:omnisurgeSuiteDev\/upgradeSuite failed:|Remote method omnisurgeSuiteDev\/upgradeSuite is no longer mounted)/.test(transport);
+  const heardVerdict=(code!==null&&!TRANSPORT_LOSS.has(code))||(refusalCode!==null&&!TRANSPORT_LOSS.has(refusalCode)&&!carrierLost);
   if(code==='SUITE_UPGRADE_RESTART_REQUIRED')return {state:'restart',code,operations,diagnostic,target:version,onDisk,activationUnconfirmed:unconfirmed,readback:false};
   if(heardVerdict&&code!==null)return {state:'failed',code,operations,diagnostic,target:version,onDisk:onDisk??null,activationUnconfirmed:false,readback:false};
   if(heardVerdict&&refusalCode!==null)return {state:'failed',code:refusalCode,operations,diagnostic,target:version,onDisk:onDisk??null,activationUnconfirmed:false,readback:false};
-  if(receiptRecord!==null&&receiptRecord.target===version&&receiptRecord.phase==='written')
+  if(!onDisk&&receiptRecord!==null&&receiptRecord.target===version&&receiptRecord.phase==='written')
    return {state:'restart',code:'SUITE_UPGRADE_RESTART_REQUIRED',operations,diagnostic,target:version,onDisk:receiptRecord.onDisk??onDisk??version,activationUnconfirmed:true,readback:false,record:true};
   if(!heardVerdict&&onDisk!==null&&onDisk===version)
    return {state:'restart',code:'SUITE_UPGRADE_RESTART_REQUIRED',operations,diagnostic,target:version,onDisk,activationUnconfirmed:true,readback:false};
@@ -65,7 +68,7 @@ export function createSuiteTransport({wire,remoteState,observedRuntime}){
   const recordWrittenStatus=status=>status!==null&&typeof status==='object'&&status.lastInstall!==null&&typeof status.lastInstall==='object'?status.lastInstall:null;
   let installed=null,record=null,namespaceLost=false;
   for(let attempt=0;attempt<readbackBudget;attempt+=1){
-   try{const status=await callWithRuntimeRead('upgradeStatus');installed=status&&typeof status.currentVersion==='string'?status.currentVersion:null;record=recordWrittenStatus(status);}
+   try{const status=await callWithRuntimeRead('upgradeStatus');installed=status?.onDiskVersion===undefined?status?.currentVersion??null:status.onDiskVersion;record=status?.onDiskVersion&&status.onDiskVersion!==version?null:recordWrittenStatus(status);}
    catch(issue){
     installed=null;record=null;
     if(/^SUITE_NAMESPACE_MISSING/.test(String((issue&&issue.message)||issue))){namespaceLost=true;break;}
@@ -86,6 +89,7 @@ export function createSuiteTransport({wire,remoteState,observedRuntime}){
   callRead,
   callWithRuntime,
   callWithRuntimeRead,
+  callWithRuntimeCheck,
   upgradeOutcome,
   isStaleHost:()=>staleHost,
   markStaleHost:()=>{staleHost=true;},

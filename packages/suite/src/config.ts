@@ -21,6 +21,7 @@ export interface UpdateSource {
  /** Name of a credential reference (never the secret). Blank means "public repository, no token". */
  credentialRef:string;
 }
+export const SUITE_UPDATE_TOKEN_REF='OMNISURGE_SUITE_UPDATE_TOKEN';
 export const DEFAULT_UPDATE_SOURCE:UpdateSource={kind:'github',owner:'omnisurge',repo:'dsh-suite',channel:'stable',credentialRef:''};
 /** GitHub owner/repository names: alphanumerics plus `._-`; no slashes, no whitespace, no path parts.
  * Empty is allowed: it is the "not configured yet" default of a field the source can leave unused. */
@@ -124,7 +125,7 @@ export function normalizeUpdateSource(value:unknown):UpdateSource{
 /** 极限模式（ADR-058）：默认关闭；文本默认空，所以即使被打开也不会注入空段之外的东西。
  * 这里不做"命中校验"——运行期判定在 limit-mode.ts 里，页面只显示事实。 */
 export const Config=z.object({
- releaseDirectory:z.string().default(DEFAULT_RELEASE_DIRECTORY).description('Absolute directory holding one subdirectory per release (manifest.json plus SHA256SUMS). Blank disables the self-upgrade release channel.'),
+ releaseDirectory:z.string().default(DEFAULT_RELEASE_DIRECTORY).description('Absolute directory holding one subdirectory per release (manifest.json plus SHA256SUMS). Blank disables local upgrades.').volatile(),
  updateSource:UpdateSourceSchema.description('Where new Suite releases are discovered: the public GitHub Release repository (default, ADR-080) or a local release directory; a verified download lands in the separate fetched root (ADR-068).').volatile(),
  multimodal:OcrConfigSchema.description('Handwriting and document recognition (ADR-036): which supplier to call, the two credential references it needs, and the per-call page budget. Secrets never live here.').volatile(),
  ptcSdkDedup:z.boolean().default(true).description('Deduplicate repeated TypeScript types and factor common union fields inside PTC tools:sdk prompts losslessly (ADR-130).').volatile(),

@@ -5,7 +5,7 @@ import type {Config as SuiteConfig} from './config.js';
 // ADR-068: type-only, so this manager module has no load-time dependency on the network capability. The
 // package entry (the module that owns the dynamic import boundary) hands the factory in; a Host built
 // without it has no external update source at all, which is exactly the pre-ADR-068 behaviour.
-import type {ReleaseFetcherOptions,ReleaseFetchOutcome} from './github-release.js';
+import type {ReleaseFetcherOptions,GitHubReleaseFetcher} from './github-release.js';
 import type {} from '@deepseek-ai/dsh-api-gateway';
 import type {} from '@deepseek-ai/dsh-app-boot';
 import type {PluginInstallRequestId} from '@deepseek-ai/dsh-plugin-manager';
@@ -77,7 +77,7 @@ export type {ComponentDefinition,ComponentStatus,ComponentSetStatus,RecoveryRece
  */
 /** The optional release-fetcher capability (ADR-068). Structural on purpose: this module knows the
  * "check and land a verified directory" contract, and the capability module owns how that is done. */
-export interface ReleaseFetcher {ensure(request?:{currentVersion?:string}):Promise<ReleaseFetchOutcome>;}
+export type ReleaseFetcher=Pick<GitHubReleaseFetcher,'probe'|'download'>;
 export type ReleaseFetcherFactory=(options:ReleaseFetcherOptions)=>ReleaseFetcher;
 export function startHost(ctx:Context,config?:SuiteConfig,releaseFetcher?:ReleaseFetcherFactory):void{new SuiteDevelopment(ctx,config,releaseFetcher);}
 /** The optional official config editor service; it is read with ctx.get, never declared as a required
@@ -125,9 +125,6 @@ export class SuiteDevelopment extends TypertRemoteService {
  /** The one containment pass of this generation; every status read settles it. */
  private heal:Promise<unknown>|null=null;
  private readonly upgrade:SuiteUpgrade;
- /** ADR-068: the one release fetcher of this generation, or null when the package entry supplied no
-  * capability (then the external source does not exist and the local channel is all there is). */
- private readonly fetcher:ReleaseFetcher|null;
  private readonly releaseDirectory:()=>string;
  /** ADR-036: which OCR supplier, its two credential references, and the per-call page budget. */
  private readonly ocrConfig:()=>ReturnType<typeof normalizeOcrConfig>;
@@ -246,11 +243,11 @@ export class SuiteDevelopment extends TypertRemoteService {
    },
   });
   // ADR-068: the update source is configuration, and the fetched root is derived from the official
-  // DSH_HOME. The fetcher is wired before the upgrader because the upgrader's status read is what asks it
-  // to check; the arrow back into `this.upgrade.inspect` resolves at call time, never at construction.
+  // DSH_HOME. Only an explicit check probes the source; status never invokes the fetcher.
   const fetchedDirectory=()=>this.fetchedDirectory();
-  this.fetcher=releaseFetcher===undefined?null:releaseFetcher({
-   source:()=>normalizeUpdateSource(config?.updateSource),
+  const source=()=>normalizeUpdateSource(config?.updateSource);
+  const fetcher=releaseFetcher?.({
+   source,
    fetchedDirectory,
    currentVersion:async()=>String(JSON.parse(await readFile(join(await this.packageRoot(),'package.json'),'utf8')).version),
    // The candidate check is the install path's own code (ADR-068 D2): the fetcher records what it says.
@@ -259,14 +256,12 @@ export class SuiteDevelopment extends TypertRemoteService {
    lifetime:this.upgradeAbort.signal,
    logger:(message,detail)=>{ctx.logger?.warn?.(message,detail);},
   });
-  const fetcher=this.fetcher;
   this.upgrade=new SuiteUpgrade({
    releaseDirectory:this.releaseDirectory,
    fetchedDirectory,
-   // ADR-080 D2/D5: the factory source is the public GitHub repository; a local shelf that was never
-   // created is then not a closed channel.
-   sourceKind:()=>normalizeUpdateSource(config?.updateSource).kind,
-   ...(fetcher===null?{}:{fetchRelease:request=>fetcher.ensure(request)}),
+   source,
+   devUpdateUnlocked:()=>process.env.OMNISURGE_DEV_UPDATE==='1',
+   ...(fetcher&&{probeRelease:request=>fetcher.probe(request),downloadRelease:(candidate,signal)=>fetcher.download(candidate,signal)}),
    currentManifest:async()=>{
     const manifest=JSON.parse(await readFile(join(await this.packageRoot(),'package.json'),'utf8'));
     return {version:String(manifest.version),peers:{...(manifest.peerDependencies??{})}};
@@ -1393,10 +1388,7 @@ export class SuiteDevelopment extends TypertRemoteService {
  }
  @Remote
  async upgradeStatus(runtimeVersion?:string):Promise<UpgradeStatus>{this.noteRuntimeVersion(runtimeVersion);return this.upgradeStatusCore();}
- /** ADR-068 D5: the explicit check of the configured external source. Networking happens only here, when a
-  * caller asks for it: a page render, an agent status read and an install receipt read the disk only. The
-  * answer keeps the `UpgradeStatus` shape the card already renders, with the fetch's own machine code in
-  * `refusals` when nothing could be landed ("no update", never a half-landed candidate). */
+ /** Phase one reads release metadata; only a version-bound upgrade can download an archive. */
  @Remote
  async checkRelease(runtimeVersion?:string):Promise<UpgradeStatus>{this.noteRuntimeVersion(runtimeVersion);return this.upgrade.check();}
  @Remote

@@ -12,6 +12,8 @@ const REMOTE_TIMEOUT = 'REMOTE_TIMEOUT';
 const REMOTE_ABORTED = 'REMOTE_ABORTED';
 /** Quick reads: capability snapshots, status and list reads. */
 export const CLIENT_READ_TIMEOUT_MS = 10000;
+export const CLIENT_CHECK_TIMEOUT_MS = 25000;
+export const CLIENT_UPGRADE_TIMEOUT_MS = 120000;
 /** Ordinary actions a page may wait for (enable switches, credential writes, probes). */
 export const CLIENT_ACTION_TIMEOUT_MS = 30000;
 

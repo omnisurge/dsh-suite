@@ -1021,7 +1021,7 @@ export function registerComponentTool(ctx:Context,owner:ComponentToolOwner):void
 export function registerUpgradeTool(ctx:Context,owner:UpgradeToolOwner):void{
  ctx.tools.register(defineTool({
   name:'suite_upgrade',
-  description:'Suite self-upgrade. status (read-only): lists release dir, newest verified candidate (version, SHA256, component archives) and rejected candidates. upgrade: verifies SHA256SUMS, manifest, peer pins and expectedVersion, then stages components and replaces Suite (rejects downgrades, foreign/mismatched archives); reports SUITE_UPGRADE_RESTART_REQUIRED (loads on restart).',
+  description:'Suite self-upgrade. status (offline): lists staged or metadata-only candidates and refusals; no download or install. upgrade: downloads an unstaged candidate only after exact expectedVersion consent, verifies its SHA256SUMS, manifest and peer pins, then replaces Suite (rejects downgrades, foreign/mismatched archives); reports SUITE_UPGRADE_RESTART_REQUIRED (loads on restart).',
   parameters:{
    action:{type:'string',enum:['status','upgrade'],required:true,description:'status inspects safely; upgrade installs the reported candidate.'},
    expectedVersion:{type:'string',description:'Required for upgrade: exact target version from status; mismatches refuse.'},

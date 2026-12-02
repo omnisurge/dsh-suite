@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -257,7 +257,7 @@
         "win32",
         "linux"
       ],
-      "note": "Suite 0.5.0 stable release targets macOS DSH 0.2.2-rc.5; macOS isolated loopback native GUI G5 (verify:gui) and full release gate receipts are recorded in docs/evidence/release-0.5.0.md. Production Desktop post-update G5, Windows/Linux G6b and real external providers remain unverified; NAS execution is frozen by ADR0048. Earlier 0.5.0-1..0.5.0-7, 0.4.0 and rc.3 results are historical only."
+      "note": "Suite 0.5.1 stable release targets macOS DSH 0.2.2-rc.5; macOS isolated loopback native GUI G5 (verify:gui) and full promotion/release gate receipts are recorded in docs/evidence/release-0.5.1.md. Production Desktop online-upgrade G5, Windows/Linux G6b and real external providers remain unverified; NAS execution is frozen by ADR0048. Earlier 0.5.1-1, 0.5.0, 0.4.0 and rc.3 results are historical only."
     }
   },
   "dependencies": {
