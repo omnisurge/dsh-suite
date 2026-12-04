@@ -1,0 +1,1040 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { realpath, stat } from 'node:fs/promises';
+import { basename, delimiter, dirname, join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { acpAbsolutePathDirs, getBuiltInAcpPreset, resolveAcpBinary } from './acp-presets.js';
+import { preparePrivateAcpGeminiHome } from './acp-store.js';
+import { resolveDshHome } from './dsh-home.js';
+import {
+  ACP_SECRET_VALUE_RE,
+  isAcpConfigId,
+  isAcpSelectionId,
+  isForbiddenAcpEnvName,
+  normalizeAcpUsage,
+  sanitizeAcpDisplayText,
+  type AcpAgentCapabilitiesView,
+  type AcpAuthMethod,
+  type AcpConfigChoice,
+  type AcpConfigFallbackKind,
+  type AcpConfigGroup,
+  type AcpDiscoveredOption,
+  type AcpOptionValue,
+  type AcpUsageInfo,
+} from './acp-types.js';
+
+export const ACP_DEFAULT_RPC_TIMEOUT_MS = 30_000;
+const ACP_MAX_LINE_BYTES = 8 * 1024 * 1024;
+const ACP_MAX_STDERR_BYTES = 4096;
+
+const CHILD_PROXY_ENV_ALLOWLIST = [
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+  'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+] as const;
+
+const CHILD_ENV_ALLOWLIST: readonly string[] = [
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TERM',
+  'COLORTERM',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_STATE_HOME',
+  'SYSTEMROOT',
+  'COMSPEC',
+  'PATHEXT',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'USERPROFILE',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'NODE_EXTRA_CA_CERTS',
+  ...CHILD_PROXY_ENV_ALLOWLIST,
+];
+
+export class AcpProtocolError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message.startsWith(code) ? message : `${code}: ${message}`);
+    this.name = 'AcpProtocolError';
+    this.code = code;
+  }
+}
+
+export interface AcpInitializeResult {
+  readonly protocolVersion: number;
+  readonly authMethods: readonly AcpAuthMethod[];
+  readonly capabilities: AcpAgentCapabilitiesView;
+}
+
+export interface AcpNewSessionResult {
+  readonly sessionId: string;
+  readonly configOptions: readonly AcpDiscoveredOption[];
+}
+
+export interface AcpPromptResult {
+  readonly stopReason: string;
+  readonly usage?: AcpUsageInfo;
+}
+
+export interface AcpPermissionResponsePayload {
+  readonly outcome:
+    | { readonly outcome: 'selected'; readonly optionId: string }
+    | { readonly outcome: 'cancelled' };
+}
+
+export interface AcpConnectionHandlers {
+  readonly onSessionUpdate?: (params: Record<string, unknown>) => void;
+  readonly onPermissionRequest?: (
+    params: Record<string, unknown>,
+  ) => Promise<AcpPermissionResponsePayload>;
+  readonly onUnexpectedClose?: (error: Error) => void;
+}
+
+/** Optional public launch-environment snapshot; no production dependency on the launcher. */
+export interface AcpLaunchEnvironment {
+  get(name: string): { readonly value: string } | undefined;
+}
+
+export interface AcpConnectionOptions {
+  readonly command: string;
+  readonly configuredCommand: string;
+  readonly agentId: string;
+  readonly profileDir: string | null;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: Record<string, string>;
+  readonly secrets: Record<string, string>;
+  readonly launchEnvironment?: AcpLaunchEnvironment;
+  readonly graceEofMs?: number;
+  readonly graceTermMs?: number;
+  readonly handlers?: AcpConnectionHandlers;
+}
+
+interface PendingRpc {
+  readonly method: string;
+  readonly timer: ReturnType<typeof setTimeout> | null;
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (err: Error) => void;
+}
+
+export function buildSanitizedChildEnv(
+  agentEnv: Readonly<Record<string, string>>,
+  resolvedSecrets: Readonly<Record<string, string>>,
+  parentEnv: NodeJS.ProcessEnv = process.env,
+  snapshot?: AcpLaunchEnvironment,
+): { readonly childEnv: Record<string, string>; readonly secretValues: string[] } {
+  const childEnv: Record<string, string> = {};
+  for (const key of CHILD_ENV_ALLOWLIST) {
+    const val = parentEnv[key];
+    if (typeof val === 'string') {
+      childEnv[key] = val;
+    }
+  }
+  for (const key of CHILD_PROXY_ENV_ALLOWLIST) {
+    if (typeof childEnv[key] === 'string') continue;
+    const value = snapshot?.get(key)?.value;
+    // Fallback is limited to non-secret proxy settings. In particular, don't import proxy userinfo from .env.
+    if (typeof value === 'string' && !value.includes('@') && !ACP_SECRET_VALUE_RE.test(value)) childEnv[key] = value;
+  }
+  for (const [key, val] of Object.entries(agentEnv)) {
+    if (!isForbiddenAcpEnvName(key) && typeof val === 'string') {
+      childEnv[key] = val;
+    }
+  }
+  const secretValues: string[] = [];
+  for (const [key, val] of Object.entries(resolvedSecrets)) {
+    if (!isForbiddenAcpEnvName(key) && typeof val === 'string' && val.length > 0) {
+      childEnv[key] = val;
+      secretValues.push(val);
+    }
+  }
+  return { childEnv, secretValues };
+}
+
+function proxySecretValues(childEnv: Readonly<Record<string, string>>): string[] {
+  const values = new Set<string>();
+  for (const key of CHILD_PROXY_ENV_ALLOWLIST) {
+    const raw = childEnv[key];
+    const userInfo = raw?.trim().match(/^(?:[a-z][a-z0-9+.-]*:\/\/)?([^/\s?#]+)@[^/\s@?#]+/i)?.[1];
+    if (!userInfo) continue;
+    const separator = userInfo.indexOf(':');
+    const password = separator < 0 ? '' : userInfo.slice(separator + 1);
+    // A username beside a password is not itself a secret. Without a password, it may be the token.
+    const token = separator < 0 ? userInfo : userInfo.slice(0, separator);
+    const parts = [[userInfo, password ? 1 : 4], [password || token, 4]] as const;
+    for (const [part, minLength] of parts) {
+      if (part.length >= minLength) values.add(part);
+      try {
+        const decoded = decodeURIComponent(part);
+        if (decoded.length >= minLength) values.add(decoded);
+      } catch { /* malformed escapes still match literally */ }
+    }
+  }
+  return [...values];
+}
+
+async function launchEnvironment(options: AcpConnectionOptions): Promise<{ childEnv: Record<string, string>; args: readonly string[] }> {
+  const { childEnv } = buildSanitizedChildEnv(options.env, options.secrets, process.env, options.launchEnvironment);
+  const node = await resolveAcpBinary('node');
+  const path = new Set([
+    dirname(options.command),
+    ...(node.resolvedPath ? [dirname(node.resolvedPath)] : []),
+    ...acpAbsolutePathDirs(childEnv.PATH),
+  ]);
+  childEnv.PATH = [...path].join(delimiter);
+
+  let args = options.args;
+  if (options.agentId === 'antigravity') {
+    if (!childEnv.ANTIGRAVITY_HARNESS_PATH?.trim()) {
+      const binary = await realpath(options.command);
+      const harnessName = process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external';
+      const harness = await resolveAcpBinary(join(dirname(binary), harnessName));
+      if (harness.resolvedPath) childEnv.ANTIGRAVITY_HARNESS_PATH = harness.resolvedPath;
+    }
+    if (!childEnv.GEMINI_HOME?.trim()) {
+      const previousHome = join(resolveDshHome(undefined, process.env), 'antigravity');
+      const existingSettings = await stat(join(previousHome, 'antigravity-acp', 'settings.json')).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return undefined;
+        throw err;
+      });
+      if (existingSettings?.isFile()) {
+        childEnv.GEMINI_HOME = previousHome;
+      } else if (options.profileDir) {
+        childEnv.GEMINI_HOME = await preparePrivateAcpGeminiHome(options.profileDir);
+      } else {
+        throw new AcpProtocolError('ACP_PROFILE_UNAVAILABLE', 'Antigravity needs a profile settings directory.');
+      }
+    }
+    for (const key of ['AGY_ACP_FORCE_FILE_STORAGE', 'PYTHONUNBUFFERED', 'ELECTRON_RUN_AS_NODE']) {
+      if (!childEnv[key]?.trim()) childEnv[key] = '1';
+    }
+    if (
+      args.length === 0 && options.configuredCommand === getBuiltInAcpPreset(options.agentId)?.defaultCommand &&
+      /^agy(?:\.(?:exe|com))?$/i.test(basename(options.command))
+    ) {
+      args = ['acp'];
+    }
+  }
+  return { childEnv, args };
+}
+
+const ACP_URL_USERINFO = /(^|[^a-z0-9+.-])([0-9+.-]*[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi;
+const PEM_END_PREFIX = '-----END ';
+const PEM_END_LABEL = 'PRIVATE KEY';
+const ACP_TEXT_REDACTIONS = ([
+  ['(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)[\\s\\S]*?(' + PEM_END_PREFIX + '[A-Z0-9 ]*' + PEM_END_LABEL + '-----|$)', '[REDACTED_PRIVATE_KEY]', 'pem'],
+  [/(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{16,})/.source, '[REDACTED_TOKEN]', 'token'],
+  [/Bearer\s+\S{12,}/.source, 'Bearer [REDACTED]', 'bearer'],
+] as const).map(([source, replacement, format]) => ({
+  pattern: new RegExp((format === 'pem' ? '' : '(?<![A-Za-z0-9])') + source, 'gi'),
+  afterKnown: format === 'pem' ? null : new RegExp(source, 'iy'),
+  replacement,
+  format,
+}));
+
+type StderrToken = 'token' | 'github' | 'slack' | 'bearer';
+type StderrContinuation = { kind: StderrToken } | { kind: 'pem'; prefix: string; label: string | null; dashes: number };
+
+/** Render a prefix without first destroying the text of an overlapping match. */
+function projectStderr(raw: string, boundary: number, known: readonly string[], maskedPrefix: number,
+  retainedEnds: readonly number[] = []) {
+  const spans: { start: number; end: number; replacement: string; open?: StderrToken | 'pem'; pemBody?: number }[] = [];
+  const visible = raw.slice(maskedPrefix);
+  function* matchesInTail(pattern: RegExp) {
+    if (maskedPrefix) {
+      // A hidden prefix may be the start of a recognizable format completed in this chunk.
+      for (const match of raw.matchAll(pattern)) {
+        if (match.index >= maskedPrefix) break;
+        if (match.index + match[0].length > maskedPrefix) yield { match, start: match.index };
+      }
+    }
+    for (const match of visible.matchAll(pattern)) yield { match, start: maskedPrefix + match.index };
+  }
+  for (const { match, start } of matchesInTail(ACP_URL_USERINFO)) {
+    spans.push({ start: start + match[1].length + match[2].length, end: start + match[0].length - 1,
+      replacement: '[REDACTED]' });
+  }
+  const knownEnds = new Set(retainedEnds);
+  for (const value of known) {
+    if (!value) continue;
+    const endsInWord = /[A-Za-z0-9]$/.test(value);
+    for (let start = raw.indexOf(value); start !== -1; start = raw.indexOf(value, start + 1)) {
+      const end = start + value.length;
+      spans.push({ start, end, replacement: '[REDACTED]' });
+      if (endsInWord) knownEnds.add(end);
+    }
+  }
+  for (const { pattern, afterKnown, replacement, format } of ACP_TEXT_REDACTIONS) {
+    const record = (match: RegExpExecArray, start: number) => {
+      const end = start + match[0].length;
+      const open = end !== raw.length || (format === 'pem' && match[2]) ? undefined
+        : format !== 'token' ? format
+          : /^xox[baprs]-/i.test(match[0]) ? 'slack' : /^gh[pousr]_/i.test(match[0]) ? 'github' : 'token';
+      spans.push({ start, end, replacement, open,
+        pemBody: open === 'pem' ? start + match[1].length : undefined });
+    };
+    for (const { match, start } of matchesInTail(pattern)) record(match, start);
+    // A masked word ending is a boundary, but matching must still see the original spans.
+    if (afterKnown) {
+      for (const offset of knownEnds) {
+        if (offset >= raw.length) continue;
+        afterKnown.lastIndex = offset;
+        const match = afterKnown.exec(raw);
+        if (match && offset + match[0].length > maskedPrefix) record(match, offset);
+      }
+    }
+  }
+  let end = boundary;
+  let cursor = maskedPrefix;
+  let maskedFrom = 0;
+  let open: StderrContinuation['kind'] | undefined;
+  let pemBody: number | undefined;
+  const parts: string[] = [];
+  for (const span of spans.sort((a, b) => a.start - b.start || b.end - a.end)) {
+    if (span.start >= end) break;
+    end = Math.max(end, span.end);
+    if (span.start >= cursor) {
+      parts.push(raw.slice(cursor, span.start), span.replacement);
+      maskedFrom = span.start;
+    }
+    cursor = Math.max(cursor, span.end);
+    // An inner token cannot shorten the still-open outer PEM or Bearer span.
+    if (span.open && (!open || span.open === 'pem')) {
+      open = span.open;
+      pemBody = span.pemBody;
+    }
+  }
+  parts.push(raw.slice(cursor, end));
+  return { text: parts.join(''), end, maskedFrom: cursor === end ? maskedFrom : end, knownEnds, open, pemBody };
+}
+
+export function redactAcpSecrets(text: string, secretValues: readonly string[]): string {
+  if (!text) return '';
+  return projectStderr(text, text.length, [...new Set(secretValues.filter(Boolean))], 0).text;
+}
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+export function acpConfigKind(option: Pick<AcpDiscoveredOption, 'category' | 'id'>): 'mode' | 'model' | 'thought_level' | 'model_config' | undefined {
+  for (const raw of [option.category, option.id]) {
+    const kind = raw?.toLowerCase().replaceAll('-', '_');
+    if (kind === 'model' || kind === 'mode' || kind === 'thought_level' || kind === 'model_config') return kind;
+  }
+}
+
+function acpWireSelection(raw: unknown, secrets: readonly string[]): string | undefined {
+  return isAcpSelectionId(raw) && redactAcpSecrets(raw, secrets) === raw ? raw : undefined;
+}
+
+function acpWireText(raw: unknown, secrets: readonly string[], max: number): string | undefined {
+  return typeof raw === 'string' ? sanitizeAcpDisplayText(redactAcpSecrets(raw, secrets), max) || undefined : undefined;
+}
+
+/** Convert current and legacy ACP catalogues into safe, exact selectable identifiers. */
+function normalizeConfigOptions(res: Record<string, unknown> | null, secrets: readonly string[]): AcpDiscoveredOption[] | undefined {
+  const modes = asObject(res?.modes);
+  const models = asObject(res?.models);
+  if (!Array.isArray(res?.configOptions) && !modes && !models) return undefined;
+
+  function choice(raw: Record<string, unknown>, candidate: unknown): AcpConfigChoice | undefined {
+    const value = acpWireSelection(candidate, secrets);
+    if (!value) return undefined;
+    const name = acpWireText(raw.name, secrets, 160) ?? value;
+    const description = acpWireText(raw.description, secrets, 500);
+    return { value, name, ...(description ? { description } : {}) };
+  }
+
+  function choices(raw: unknown, field: 'value' | 'id' | 'modelId'): AcpConfigChoice[] {
+    if (!Array.isArray(raw)) return [];
+    return raw.flatMap(item => {
+      const parsed = asObject(item);
+      const result = parsed && choice(parsed, parsed[field] ?? (field === 'modelId' ? parsed.id : undefined));
+      return result ? [result] : [];
+    });
+  }
+
+  const options = new Map<string, AcpDiscoveredOption>();
+  for (const item of (Array.isArray(res?.configOptions) ? res.configOptions : [])) {
+    const wire = asObject(item);
+    if (!wire || (wire.type !== 'select' && wire.type !== 'boolean')) continue;
+    const id = acpWireSelection(wire.id ?? wire.configId, secrets);
+    if (!id || !isAcpConfigId(id) || options.has(id)) continue;
+    const name = acpWireText(wire.name, secrets, 160) ?? id;
+    const description = acpWireText(wire.description, secrets, 500);
+    const category = acpWireSelection(wire.category, secrets);
+    const common = { id, name, ...(description ? { description } : {}), ...(category ? { category } : {}) };
+    if (wire.type === 'boolean') {
+      options.set(id, { ...common, type: 'boolean', ...(typeof wire.currentValue === 'boolean' ? { currentValue: wire.currentValue } : {}) });
+      continue;
+    }
+    const currentValue = acpWireSelection(wire.currentValue, secrets);
+    const flat = choices(wire.options, 'value');
+    const groups = new Map<string, AcpConfigGroup>();
+    // ACP groups are normally embedded in options; also accept a separate groups list.
+    for (const item of [...(Array.isArray(wire.options) ? wire.options : []), ...(Array.isArray(wire.groups) ? wire.groups : [])]) {
+      const rawGroup = asObject(item);
+      const group = acpWireSelection(rawGroup?.group, secrets);
+      if (!group || !rawGroup || groups.has(group)) continue;
+      const items = choices(rawGroup.options, 'value');
+      if (items.length) groups.set(group, { group, name: acpWireText(rawGroup.name, secrets, 160) ?? group, options: items });
+    }
+    options.set(id, {
+      ...common, type: 'select', ...(currentValue ? { currentValue } : {}),
+      ...(Array.isArray(wire.options) && (flat.length || !groups.size) ? { options: flat } : {}),
+      ...(groups.size || Array.isArray(wire.groups) ? { groups: [...groups.values()] } : {}),
+    });
+  }
+
+  function addLegacy(kind: AcpConfigFallbackKind, name: string, available: unknown, current: unknown, field: 'id' | 'modelId') {
+    if (options.has(kind) || [...options.values()].some(option => acpConfigKind(option) === kind)) return;
+    const entries = choices(available, field);
+    const currentValue = acpWireSelection(current, secrets);
+    options.set(kind, {
+      id: kind, category: kind, name, type: 'select', fallbackKind: kind,
+      ...(currentValue ? { currentValue } : {}), ...(Array.isArray(available) ? { options: entries } : {}),
+    });
+  }
+  if (modes) addLegacy('mode', 'Mode', modes.availableModes, modes.currentModeId, 'id');
+  if (models) addLegacy('model', 'Model', models.availableModels, models.currentModelId, 'modelId');
+  return [...options.values()];
+}
+
+function hasRpcId(msg: Record<string, unknown>): msg is Record<string, unknown> & { id: string | number } {
+  return (
+    Object.prototype.hasOwnProperty.call(msg, 'id') &&
+    (typeof msg.id === 'number' || typeof msg.id === 'string')
+  );
+}
+
+export class AcpClientConnection {
+  private child: ChildProcessWithoutNullStreams | null = null;
+  private nextId = 1;
+  private readonly pending = new Map<number, PendingRpc>();
+  private secretValues: readonly string[];
+  private handlers: AcpConnectionHandlers;
+  private readonly graceEofMs: number;
+  private readonly graceTermMs: number;
+  private readonly decoder = new StringDecoder('utf8');
+  private readonly stderrDecoder = new StringDecoder('utf8');
+  private stdoutLineBuffer = '';
+  private stderrTail = '';
+  private stderrPending = '';
+  // An already hidden suffix can also begin the next known credential. Never render it.
+  private stderrMaskedSuffix = '';
+  private stderrKnownEnds: number[] = [];
+  private stderrSecretOverlap = 0;
+  private stderrOpen: StderrContinuation | undefined;
+  private closed = false;
+  private exited = false;
+  private exitResolve: (() => void) | null = null;
+  private readonly exitPromise: Promise<void>;
+  private closePromise: Promise<void> | null = null;
+  private configOptions: readonly AcpDiscoveredOption[] | undefined;
+  capabilities: AcpAgentCapabilitiesView = { loadSession: false, resumeSession: false };
+  protocolVersion: number | null = null;
+
+  constructor(private readonly options: AcpConnectionOptions) {
+    this.handlers = options.handlers ?? {};
+    this.graceEofMs = options.graceEofMs ?? 250;
+    this.graceTermMs = options.graceTermMs ?? 600;
+    this.secretValues = Object.values(options.secrets).filter(Boolean);
+    this.exitPromise = new Promise<void>((resolve) => {
+      this.exitResolve = resolve;
+    });
+  }
+
+  get isAlive(): boolean {
+    return this.child !== null && !this.closed && !this.exited;
+  }
+
+  setHandlers(next: AcpConnectionHandlers): void {
+    this.handlers = next;
+  }
+
+  get discoveredOptions(): readonly AcpDiscoveredOption[] {
+    return this.configOptions ?? [];
+  }
+
+  get hasConfigCatalogue(): boolean {
+    return this.configOptions !== undefined;
+  }
+
+  redact(text: string): string {
+    return redactAcpSecrets(text, this.secretValues);
+  }
+
+  stderrSummary(): string {
+    const raw = this.stderrMaskedSuffix + this.stderrPending;
+    const pending = projectStderr(raw, raw.length, this.secretValues, this.stderrMaskedSuffix.length, this.stderrKnownEnds).text;
+    return (this.stderrTail + pending).slice(-ACP_MAX_STDERR_BYTES).trim();
+  }
+
+  /** Discard a protected continuation without retaining the body. Return the first ordinary byte. */
+  private skipStderrPrefix(chunk: string): number {
+    const open = this.stderrOpen;
+    if (!open) return 0;
+    if (open.kind !== 'pem') {
+      const continuation = open.kind === 'bearer' ? /^\S*/u : open.kind === 'slack' ? /^[A-Za-z0-9-]*/u
+        : open.kind === 'github' ? /^[A-Za-z0-9]*/u : /^[A-Za-z0-9_-]*/u;
+      const offset = continuation.exec(chunk)![0].length;
+      if (offset < chunk.length) this.stderrOpen = undefined;
+      return offset;
+    }
+    for (let i = 0; i < chunk.length; i++) {
+      const char = /[a-z]/.test(chunk[i]) ? chunk[i].toUpperCase() : chunk[i];
+      if (open.label !== null) {
+        if (char === '-' && open.label === PEM_END_LABEL) {
+          if (++open.dashes === 5) {
+            this.stderrOpen = undefined;
+            return i + 1;
+          }
+        } else if (open.dashes === 0 && /^[A-Z0-9 ]$/u.test(char)) {
+          open.label = (open.label + char).slice(-PEM_END_LABEL.length);
+        } else {
+          open.label = null;
+        }
+      }
+      open.prefix = (open.prefix + char).slice(-PEM_END_PREFIX.length);
+      if (open.prefix === PEM_END_PREFIX) {
+        open.label = '';
+        open.dashes = 0;
+      }
+    }
+    return chunk.length;
+  }
+
+  private rememberMaskedSuffix(raw: string, from: number, end: number, knownEnds: Iterable<number>): void {
+    const start = Math.max(from, end - this.stderrSecretOverlap);
+    this.stderrMaskedSuffix = raw.slice(start, end);
+    // Preserve only confirmed boundaries inside the bounded hidden context; the prefix is never rendered.
+    this.stderrKnownEnds = start === end ? [] : [...knownEnds].filter(offset => offset >= start && offset <= end)
+      .map(offset => offset - start);
+  }
+
+  private appendStderr(chunk: string, final = false): void {
+    const skip = this.skipStderrPrefix(chunk);
+    if (skip > 0) {
+      const rawSuffix = this.stderrMaskedSuffix + chunk.slice(0, skip);
+      this.rememberMaskedSuffix(rawSuffix, 0, rawSuffix.length, this.stderrKnownEnds);
+    }
+    this.stderrPending += chunk.slice(skip);
+    // Raw overlap is bounded by the diagnostic window and the longest known secret.
+    const overlap = Math.max(ACP_MAX_STDERR_BYTES, this.stderrSecretOverlap);
+    const boundary = final ? this.stderrPending.length : this.stderrPending.length - overlap;
+    if (boundary <= 0) return;
+    const prefix = this.stderrMaskedSuffix.length;
+    const raw = this.stderrMaskedSuffix + this.stderrPending;
+    const { text, end, maskedFrom, knownEnds, open, pemBody } = projectStderr(raw, prefix + boundary, this.secretValues, prefix, this.stderrKnownEnds);
+    this.stderrTail = (this.stderrTail + text).slice(-ACP_MAX_STDERR_BYTES);
+    this.stderrPending = raw.slice(end);
+    this.rememberMaskedSuffix(raw, maskedFrom, end, knownEnds);
+    if (final || !open) return;
+    if (open === 'pem') {
+      this.stderrOpen = { kind: 'pem', prefix: '', label: null, dashes: 0 };
+      // Remember a partial END marker already present in this chunk.
+      this.skipStderrPrefix(raw.slice(pemBody));
+    } else {
+      this.stderrOpen = { kind: open };
+    }
+  }
+
+  async start(): Promise<void> {
+    if (this.child || this.closed) return;
+    const { childEnv, args } = await launchEnvironment(this.options);
+    if (this.closed) return;
+    this.secretValues = [...new Set([...this.secretValues, ...proxySecretValues(childEnv)].filter(Boolean))];
+    this.stderrSecretOverlap = this.secretValues.reduce((size, value) => Math.max(size, value.length - 1), 0);
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const child = spawn(this.options.command, args, {
+        cwd: this.options.cwd,
+        env: childEnv,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        shell: false,
+      });
+      this.child = child;
+
+      child.once('error', (err) => {
+        const enoent = (err as NodeJS.ErrnoException)?.code === 'ENOENT';
+        const wrapped = new AcpProtocolError(
+          enoent ? 'ACP_BINARY_NOT_FOUND' : 'ACP_SPAWN_FAILED',
+          this.redact(err.message),
+        );
+        this.exited = true;
+        this.exitResolve?.();
+        this.failAllPending(wrapped);
+        if (!settled) {
+          settled = true;
+          reject(wrapped);
+        } else if (!this.closed) {
+          this.handlers.onUnexpectedClose?.(wrapped);
+        }
+      });
+
+      child.once('spawn', () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      });
+
+      child.stdout.on('data', (chunk: Buffer) => {
+        this.onStdoutChunk(chunk);
+      });
+
+      child.stderr.on('data', (chunk: Buffer) => {
+        this.appendStderr(this.stderrDecoder.write(chunk));
+      });
+
+      child.stdin.on('error', () => {
+        // EPIPE during close/teardown is expected and handled by exit/close listeners.
+      });
+
+      child.once('close', (code, signal) => {
+        this.appendStderr(this.stderrDecoder.end(), true);
+        this.stderrMaskedSuffix = '';
+        this.stderrKnownEnds = [];
+        this.stderrOpen = undefined;
+        this.flushStdoutTrailing();
+        this.exited = true;
+        this.exitResolve?.();
+        const detail = this.stderrSummary();
+        const exitMsg = `ACP process exited (code=${String(code)}, signal=${String(signal)})${detail ? `: ${detail}` : ''}`;
+        const err = new AcpProtocolError('ACP_PROCESS_EXITED', exitMsg);
+        this.failAllPending(err);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        } else if (!this.closed) {
+          this.handlers.onUnexpectedClose?.(err);
+        }
+      });
+    });
+  }
+
+  private onStdoutChunk(chunk: Buffer): void {
+    const decoded = this.decoder.write(chunk);
+    this.stdoutLineBuffer += decoded;
+    if (this.stdoutLineBuffer.length > ACP_MAX_LINE_BYTES) {
+      const err = new AcpProtocolError('ACP_FRAME_TOO_LARGE', 'ACP stdout message exceeded 8MB safety limit.');
+      this.stdoutLineBuffer = '';
+      this.failAllPending(err);
+      void this.close();
+      return;
+    }
+    let nlIdx = this.stdoutLineBuffer.indexOf('\n');
+    while (nlIdx !== -1) {
+      const line = this.stdoutLineBuffer.slice(0, nlIdx).replace(/\r$/, '').trim();
+      this.stdoutLineBuffer = this.stdoutLineBuffer.slice(nlIdx + 1);
+      if (line.length > 0) {
+        this.handleLine(line);
+      }
+      nlIdx = this.stdoutLineBuffer.indexOf('\n');
+    }
+  }
+
+  private flushStdoutTrailing(): void {
+    const rest = (this.stdoutLineBuffer + this.decoder.end()).replace(/\r$/, '').trim();
+    this.stdoutLineBuffer = '';
+    if (rest.length > 0) {
+      this.handleLine(rest);
+    }
+  }
+
+  private handleLine(line: string): void {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const msg = asObject(raw);
+    if (!msg) return;
+
+    const method = typeof msg.method === 'string' ? msg.method : undefined;
+    if (method && hasRpcId(msg)) {
+      void this.handleIncomingRequest(msg.id, method, asObject(msg.params) ?? {});
+      return;
+    }
+    if (method && !hasRpcId(msg)) {
+      if (method === 'session/update') {
+        try {
+          this.handlers.onSessionUpdate?.(asObject(msg.params) ?? {});
+        } catch {
+          // Isolate update listener failures.
+        }
+      }
+      return;
+    }
+    if (hasRpcId(msg) && typeof msg.id === 'number') {
+      const entry = this.pending.get(msg.id);
+      if (!entry) return;
+      this.pending.delete(msg.id);
+      if (entry.timer) clearTimeout(entry.timer);
+      const rpcErr = asObject(msg.error);
+      if (rpcErr) {
+        const rpcCode = typeof rpcErr.code === 'number' ? rpcErr.code : null;
+        const rpcMessage = this.redact(typeof rpcErr.message === 'string' ? rpcErr.message : 'ACP JSON-RPC error');
+        const mappedCode =
+          rpcCode === -32601 ? 'ACP_METHOD_NOT_FOUND' : rpcCode === -32000 ? 'ACP_AUTH_REQUIRED'
+            : rpcCode === null ? 'ACP_RPC_REJECTED' : `ACP_RPC_${rpcCode}`;
+        entry.reject(new AcpProtocolError(mappedCode, `${entry.method}: ${rpcMessage}`));
+        return;
+      }
+      entry.resolve(msg.result);
+    }
+  }
+
+  private async handleIncomingRequest(
+    id: string | number,
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<void> {
+    if (method === 'session/request_permission') {
+      try {
+        const result = this.handlers.onPermissionRequest
+          ? await this.handlers.onPermissionRequest(params)
+          : ({ outcome: { outcome: 'cancelled' } } satisfies AcpPermissionResponsePayload);
+        this.writeFrame({ jsonrpc: '2.0', id, result });
+      } catch {
+        this.writeFrame({
+          jsonrpc: '2.0',
+          id,
+          result: { outcome: { outcome: 'cancelled' } },
+        });
+      }
+      return;
+    }
+
+    // Explicitly reject filesystem/terminal delegation and unknown host methods so external agents never stall.
+    this.writeFrame({
+      jsonrpc: '2.0',
+      id,
+      error: {
+        code: -32601,
+        message: `Client method not supported: ${method}`,
+      },
+    });
+  }
+
+  private writeFrame(payload: Record<string, unknown>): void {
+    const child = this.child;
+    if (!child || this.closed || this.exited || !child.stdin.writable) return;
+    try {
+      child.stdin.write(JSON.stringify(payload) + '\n');
+    } catch {
+      // Ignore write failures when shutting down.
+    }
+  }
+
+  private failAllPending(err: Error): void {
+    for (const [id, entry] of this.pending) {
+      this.pending.delete(id);
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.reject(err);
+    }
+  }
+
+  request(
+    method: string,
+    params: Record<string, unknown>,
+    options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+  ): Promise<unknown> {
+    if (!this.isAlive) {
+      return Promise.reject(new AcpProtocolError('ACP_NOT_CONNECTED', 'ACP process is not running.'));
+    }
+    const id = this.nextId++;
+    const timeoutMs = options?.timeoutMs;
+    return new Promise<unknown>((resolve, reject) => {
+      if (options?.signal?.aborted) {
+        reject(new AcpProtocolError('ACP_ABORTED', `${method}: aborted`));
+        return;
+      }
+
+      const onAbort = () => {
+        const item = this.pending.get(id);
+        if (!item) return;
+        this.pending.delete(id);
+        if (item.timer) clearTimeout(item.timer);
+        reject(new AcpProtocolError('ACP_ABORTED', `${method}: aborted`));
+      };
+
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      if (typeof timeoutMs === 'number' && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          const item = this.pending.get(id);
+          if (!item) return;
+          this.pending.delete(id);
+          options?.signal?.removeEventListener('abort', onAbort);
+          const stderr = this.stderrSummary();
+          reject(new AcpProtocolError('ACP_RPC_TIMEOUT', `${method} timed out after ${timeoutMs}ms${stderr ? `: ${stderr}` : ''}`));
+        }, timeoutMs);
+      }
+
+      options?.signal?.addEventListener('abort', onAbort, { once: true });
+
+      this.pending.set(id, {
+        method,
+        timer,
+        resolve: (val) => {
+          options?.signal?.removeEventListener('abort', onAbort);
+          resolve(val);
+        },
+        reject: (err) => {
+          options?.signal?.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+      });
+
+      this.writeFrame({ jsonrpc: '2.0', id, method, params });
+    });
+  }
+
+  notify(method: string, params: Record<string, unknown>): void {
+    this.writeFrame({ jsonrpc: '2.0', method, params });
+  }
+
+  async initialize(options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal }): Promise<AcpInitializeResult> {
+    const res = asObject(
+      await this.request(
+        'initialize',
+        {
+          protocolVersion: 1,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+            session: { configOptions: { boolean: {} } },
+          },
+          clientInfo: {
+            name: 'omnisurge-acp',
+            version: '1.0.0',
+          },
+        },
+        { timeoutMs: options?.timeoutMs ?? ACP_DEFAULT_RPC_TIMEOUT_MS, signal: options?.signal },
+      ),
+    );
+    const protocolVersion = res?.protocolVersion;
+    if (typeof protocolVersion !== 'number' || !Number.isSafeInteger(protocolVersion) || protocolVersion < 1) {
+      throw new AcpProtocolError('ACP_INITIALIZE_INVALID', 'initialize did not return a valid protocolVersion.');
+    }
+    if (protocolVersion !== 1) {
+      throw new AcpProtocolError('ACP_PROTOCOL_UNSUPPORTED', 'The assistant did not negotiate ACP protocol version 1.');
+    }
+    const rawAuth = Array.isArray(res?.authMethods) ? res.authMethods : [];
+    const authMethods = rawAuth.flatMap(item => {
+      const method = asObject(item);
+      const id = acpWireSelection(method?.id, this.secretValues);
+      if (!id) return [];
+      const name = acpWireText(method?.name, this.secretValues, 160);
+      return [{ id, ...(name ? { name } : {}) }];
+    });
+    const caps = asObject(res?.agentCapabilities);
+    const sessionCaps = asObject(caps?.sessionCapabilities);
+    const capabilities: AcpAgentCapabilitiesView = {
+      loadSession: caps?.loadSession === true,
+      resumeSession: Boolean(sessionCaps?.resume),
+    };
+    this.protocolVersion = protocolVersion;
+    this.capabilities = capabilities;
+    return { protocolVersion, authMethods, capabilities };
+  }
+
+  async authenticate(methodId: string, timeoutMs = ACP_DEFAULT_RPC_TIMEOUT_MS): Promise<void> {
+    await this.request('authenticate', { methodId }, { timeoutMs });
+  }
+
+  async newSession(cwd: string, timeoutMs = ACP_DEFAULT_RPC_TIMEOUT_MS): Promise<AcpNewSessionResult> {
+    const res = asObject(await this.request('session/new', { cwd, mcpServers: [] }, { timeoutMs }));
+    const sessionId = typeof res?.sessionId === 'string' ? res.sessionId.trim() : '';
+    if (!sessionId) {
+      throw new AcpProtocolError('ACP_SESSION_INVALID', 'session/new did not return a sessionId.');
+    }
+    this.configOptions = normalizeConfigOptions(res, this.secretValues);
+    return { sessionId, configOptions: this.discoveredOptions };
+  }
+
+  async resumeOrLoadSession(
+    acpSessionId: string,
+    cwd: string,
+    timeoutMs = ACP_DEFAULT_RPC_TIMEOUT_MS,
+  ): Promise<void> {
+    const tryOrder: ('session/resume' | 'session/load')[] = this.capabilities.resumeSession
+      ? ['session/resume', 'session/load']
+      : this.capabilities.loadSession
+        ? ['session/load', 'session/resume']
+        : ['session/resume', 'session/load'];
+
+    let lastErr: unknown = null;
+    for (const method of tryOrder) {
+      try {
+        const result = await this.request(method, { sessionId: acpSessionId, cwd, mcpServers: [] }, { timeoutMs });
+        this.configOptions = normalizeConfigOptions(asObject(result), this.secretValues) ?? this.configOptions;
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (err instanceof AcpProtocolError && err.code === 'ACP_METHOD_NOT_FOUND') {
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (lastErr instanceof AcpProtocolError && lastErr.code === 'ACP_METHOD_NOT_FOUND') {
+      throw new AcpProtocolError(
+        'ACP_RESUME_UNSUPPORTED',
+        'External ACP agent supports neither session/resume nor session/load.',
+      );
+    }
+    throw lastErr instanceof Error
+      ? lastErr
+      : new AcpProtocolError('ACP_RESUME_FAILED', 'Failed to resume external ACP session.');
+  }
+
+  async setConfigOption(
+    acpSessionId: string,
+    configId: string,
+    value: AcpOptionValue,
+    timeoutMs = ACP_DEFAULT_RPC_TIMEOUT_MS,
+    fallbackKind?: AcpConfigFallbackKind,
+  ): Promise<readonly AcpDiscoveredOption[]> {
+    if (!isAcpConfigId(configId) || !acpWireSelection(configId, this.secretValues) ||
+      (typeof value === 'string' && !acpWireSelection(value, this.secretValues))) {
+      throw new AcpProtocolError('ACP_CONFIG_OPTIONS_INVALID', 'Invalid or secret-like option ID or value.');
+    }
+    const fallback = fallbackKind ?? (configId === 'model' || configId === 'mode' ? configId : undefined);
+    const selected = this.configOptions?.find(option => option.id === configId);
+    let usedLegacyFallback = false;
+    let result: unknown;
+    try {
+      result = await this.request('session/set_config_option', {
+        sessionId: acpSessionId, configId, value, ...(typeof value === 'boolean' ? { type: 'boolean' } : {}),
+      }, { timeoutMs });
+    } catch (err) {
+      if (!fallback || typeof value !== 'string' || !(err instanceof AcpProtocolError) || err.code !== 'ACP_METHOD_NOT_FOUND') throw err;
+      result = fallback === 'mode'
+        ? await this.request('session/set_mode', { sessionId: acpSessionId, modeId: value }, { timeoutMs })
+        : await this.request('session/set_model', { sessionId: acpSessionId, modelId: value }, { timeoutMs });
+      usedLegacyFallback = true;
+    }
+    const response = asObject(result);
+    const latest = normalizeConfigOptions(response, this.secretValues);
+    const settingModel = fallback === 'model' || (selected && acpConfigKind(selected) === 'model');
+    const withSelectedValue = (option: AcpDiscoveredOption) => option.id === configId ? { ...option, currentValue: value } : option;
+    if (latest) {
+      // A modern list is authoritative for modern fields, not for a separate legacy catalogue.
+      const legacy = this.discoveredOptions.filter(option => {
+        const kind = option.fallbackKind;
+        return kind && response && !Object.hasOwn(response, kind === 'model' ? 'models' : 'modes') &&
+          !latest.some(candidate => acpConfigKind(candidate) === kind);
+      });
+      this.configOptions = [...latest, ...legacy.map(withSelectedValue)];
+      if (settingModel) {
+        const model = latest.find(option => option.id === configId) ?? latest.find(option => acpConfigKind(option) === 'model');
+        if (model?.currentValue !== undefined && model.currentValue !== value) {
+          throw new AcpProtocolError('ACP_CONFIG_SELECTION_UNCONFIRMED', 'The assistant reported a different selected model.');
+        }
+      }
+    } else {
+      const legacyAck = selected?.fallbackKind || usedLegacyFallback;
+      if (settingModel && selected?.currentValue !== value) {
+        if (selected && !legacyAck) {
+          this.configOptions = undefined;
+          throw new AcpProtocolError('ACP_CONFIG_OPTIONS_MISSING', 'Model changed but the assistant did not return the updated options.');
+        }
+        // The ACK confirms the model, not its modern dependents. Keep the session mode's own setter.
+        if (legacyAck) this.configOptions = this.configOptions?.filter(option =>
+          option.id === configId || option.fallbackKind || acpConfigKind(option) === 'mode');
+      }
+      this.configOptions = this.configOptions?.map(withSelectedValue);
+    }
+    return this.discoveredOptions;
+  }
+
+  async prompt(
+    acpSessionId: string,
+    text: string,
+    signal?: AbortSignal,
+  ): Promise<AcpPromptResult> {
+    const res = asObject(
+      await this.request(
+        'session/prompt',
+        { sessionId: acpSessionId, prompt: [{ type: 'text', text }] },
+        { signal },
+      ),
+    );
+    const stopReason = typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn';
+    const usage = normalizeAcpUsage(res?.usage);
+    return { stopReason, ...(usage ? { usage } : {}) };
+  }
+
+  cancel(acpSessionId: string): void {
+    this.notify('session/cancel', { sessionId: acpSessionId });
+  }
+
+  async close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
+    this.closed = true;
+    this.closePromise = (async () => {
+      const child = this.child;
+      if (!child || this.exited) {
+        this.failAllPending(new AcpProtocolError('ACP_CLOSED', 'ACP connection closed.'));
+        return;
+      }
+      this.failAllPending(new AcpProtocolError('ACP_CLOSED', 'ACP connection closing.'));
+
+      // Escalation: EOF -> SIGTERM -> SIGKILL, awaiting actual child termination.
+      try {
+        if (!child.stdin.destroyed) child.stdin.end();
+      } catch {
+        // Ignore.
+      }
+      const exitedAfterEof = await waitRace(this.exitPromise, this.graceEofMs);
+      if (exitedAfterEof || this.exited) return;
+
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Ignore if already dead.
+      }
+      const exitedAfterTerm = await waitRace(this.exitPromise, this.graceTermMs);
+      if (exitedAfterTerm || this.exited) return;
+
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Ignore.
+      }
+      await waitRace(this.exitPromise, 500);
+    })();
+    return this.closePromise;
+  }
+}
+
+async function waitRace(target: Promise<void>, timeoutMs: number): Promise<boolean> {
+  let done = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const result = await Promise.race([
+    target.then(() => {
+      done = true;
+      return true;
+    }),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(done), timeoutMs);
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+  return result;
+}

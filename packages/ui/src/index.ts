@@ -1,7 +1,25 @@
 export { Badge, type BadgeProps, type BadgeTone } from "./Badge.js";
 export { Banner, StatusLine, type BannerProps, type BannerTone, type StatusLineProps, type StatusLineTone } from "./StatusLine.js";
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from "./Button.js";
+export { FilePickButton, type FilePickButtonProps } from "./FilePickButton.js";
 export { Card, type CardProps, type CardTone, type CardVariant } from "./Card.js";
+export {
+  AgentEmblem,
+  ChatTaskCard,
+  type AgentEmblemProps,
+  type ChatTaskCardAppearance,
+  type ChatTaskCardApproval,
+  type ChatTaskCardDirectory,
+  type ChatTaskCardEmblemSize,
+  type ChatTaskCardEmblemTone,
+  type ChatTaskCardOutputCopy,
+  type ChatTaskCardProps,
+  type ChatTaskCardState,
+  type ChatTaskCardStep,
+  type ChatTaskCardStepStatus,
+  type ChatTaskCardStopControl,
+  type ChatTaskCardWaitingKind,
+} from "./ChatTaskCard.js";
 export { Dialog, type DialogProps } from "./Dialog.js";
 export { Drawer, type DrawerProps } from "./Drawer.js";
 export { latestRefresh, watchCatalog, type CatalogEvents } from "./catalog-refresh.js";
@@ -14,6 +32,7 @@ export {
   type CapsuleOption,
   type CapsuleSwitchProps,
 } from "./CapsuleSwitch.js";
+export { SidebarUpdateAction, type SidebarUpdateActionProps, type SidebarUpdateTone } from "./SidebarUpdateAction.js";
 export { IconButton, type IconButtonProps, type IconButtonSize } from "./IconButton.js";
 export { SegmentBar, type SegmentBarProps, type SegmentOption } from "./SegmentBar.js";
 export {

@@ -1,10 +1,11 @@
 import * as React from 'react';
-import {ActionGroup,Badge,Banner,Button,CapsuleSwitch,Checkbox,Disclosure,Field,FormGrid,KeyValueList,ListRow,PasswordInput,Select,SettingsCard,Skeleton,StatusLine,TextInput,injectStyles,showConfirm,showToast} from '@omnisurge/dsh-ui';
+import {ActionGroup,Badge,Banner,Button,CapsuleSwitch,Checkbox,Disclosure,Field,FormGrid,KeyValueList,ListRow,PasswordInput,Select,SettingsCard,SidebarUpdateAction,Skeleton,StatusLine,TextInput,injectStyles,showConfirm,showToast} from '@omnisurge/dsh-ui';
 import {TYPERT_REMOTE as REMOTE} from '../lib/typert.remote-client.js';
 import {developmentReadiness} from './src/readiness.js';
 import {apply as applySearchClient, inject as SEARCH_CLIENT_INJECT} from './src/search/client.js';
 import {applyToolsPanel} from './src/tools/client.js';
 import {applySecretInputClient} from './src/secret-input/client.js';
+import {applyAcpClient} from './src/acp/client.js';
 import {apply as applyTeamsCard, inject as TEAMS_CARD_INJECT} from './src/teams/client.js';
 import {applyCompactionBudgetCard, BUDGET_CARD_INJECT} from './src/compaction-budget/client.js';
 import {apply as applyOcrCard, inject as OCR_CARD_INJECT} from './src/ocr/client.js';
@@ -16,7 +17,7 @@ import {unwrapRemoteResult} from './src/shared/client-remote.js';
 import {DiagnosticDisclosure} from './src/shared/DiagnosticDisclosure.js';
 import {buildCapabilityOverview} from './src/suite/capability-overview.js';
 import {formatSuiteDiagnostics} from './src/suite/diagnostics-redact.js';
-import {createSuiteTransport} from './src/suite/upgrade-flow.js';
+import {createSuiteTransport,isSuiteReloadDisconnect} from './src/suite/upgrade-flow.js';
 import {UpgradeAnnouncer} from './src/ambient.ts';
 import {PUBLIC_SUITE_REPOSITORY,SUITE_UPDATE_TOKEN_REF} from './src/types.ts';
 import {boundedRemoteCall,CLIENT_CHECK_TIMEOUT_MS,CLIENT_UPGRADE_TIMEOUT_MS} from './src/remote-timeout.js';
@@ -37,6 +38,10 @@ const observedRuntime=()=>bootReleaseVersion(globalThis.__DSH_BOOT__)??undefined
 const AMBIENT_INTERVAL_MS=600000;
 const AMBIENT_FIRST_DELAY_MS=5000;
 const AMBIENT_FIRST_ATTEMPTS=12;
+const RECONCILE_POLL_MS=2000;
+const RECONCILE_MAX_POLLS=90;
+const RELOAD_GRACE_MS=3000;
+const MANUAL_LOCAL_CHECK_MS=360;
 const MULTIMODAL_POLL_INTERVAL_MS=10000;
 const h=React.createElement,NS='omnisurge.suite.development';
 // ADR-068: the update source is the Host row's own configuration (Config.updateSource is .volatile()), so the
@@ -44,11 +49,61 @@ const h=React.createElement,NS='omnisurge.suite.development';
 // bundle is the row this repository inserts — never a second store and never a copy of the value.
 const CONFIG_NS='omnisurge-suite-development';
 const STORAGE_DEV_MODE='omnisurge.suite.devMode';
+const STORAGE_UPGRADE_HANDOFF='omnisurge.suite.upgradeHandoff';
+const UPGRADE_HANDOFF_TTL_MS=180000;
+const currentPageOrigin=()=>{
+ const t=globalThis.window?.performance?.timeOrigin;
+ return typeof t==='number'&&Number.isFinite(t)?t:null;
+};
+const readUpgradeHandoff=()=>{
+ try{
+  const raw=globalThis.window?.sessionStorage?.getItem(STORAGE_UPGRADE_HANDOFF);
+  if(!raw)return null;
+  const parsed=JSON.parse(raw);
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return null;
+  const target=typeof parsed.target==='string'?parsed.target.trim():'';
+  const startedAt=typeof parsed.startedAt==='number'&&Number.isFinite(parsed.startedAt)?parsed.startedAt:0;
+  const age=Date.now()-startedAt;
+  const pageOrigin=currentPageOrigin();
+  const storedOrigin=typeof parsed.pageOrigin==='number'&&Number.isFinite(parsed.pageOrigin)?parsed.pageOrigin:null;
+  if(!target||age<0||age>=UPGRADE_HANDOFF_TTL_MS||(pageOrigin!==null&&storedOrigin!==null&&storedOrigin!==pageOrigin)){
+   globalThis.window?.sessionStorage?.removeItem(STORAGE_UPGRADE_HANDOFF);
+   return null;
+  }
+  return {
+   from:typeof parsed.from==='string'?parsed.from:'',
+   target,
+   channel:typeof parsed.channel==='string'&&parsed.channel?parsed.channel:'public-stable',
+   staged:parsed.staged!==false,
+   phase:typeof parsed.phase==='string'&&parsed.phase?parsed.phase:'installing',
+   startedAt,
+  };
+ }catch{return null;}
+};
+const writeUpgradeHandoff=entry=>{
+ try{globalThis.window?.sessionStorage?.setItem(STORAGE_UPGRADE_HANDOFF,JSON.stringify({...entry,pageOrigin:currentPageOrigin()}));}catch{/* Storage may be unavailable. */}
+ return entry;
+};
+const clearUpgradeHandoff=()=>{
+ try{globalThis.window?.sessionStorage?.removeItem(STORAGE_UPGRADE_HANDOFF);}catch{/* Storage may be unavailable. */}
+};
+const reloadAppWindow=()=>{
+ clearUpgradeHandoff();
+ try{(globalThis.location??globalThis.window?.location)?.reload?.();}catch{/* Reload may be unavailable. */}
+};
 const PUBLIC_SOURCE={kind:'github',...PUBLIC_SUITE_REPOSITORY,channel:'stable',credentialRef:''};
 const PRIVATE_SOURCE={...PUBLIC_SOURCE,repo:'dsh-suite-private',channel:'prerelease',credentialRef:SUITE_UPDATE_TOKEN_REF};
 const sourceSegmentOf=source=>source.kind==='local'?'local':source.owner?.toLowerCase()===PUBLIC_SOURCE.owner&&source.repo?.toLowerCase()===PUBLIC_SOURCE.repo&&!source.credentialRef?(source.channel==='prerelease'?'public-beta':'public-stable'):'private-repo';
 const CHANNEL_BADGES={'public-stable':'upgradeChannelBadgePublic','public-beta':'upgradeChannelBadgePublicBeta','private-repo':'upgradeChannelBadgeInternalBeta',local:'upgradeChannelBadgeInternalDev'};
 const UPDATE_CHANNELS=['stable','prerelease'];
+const receiptPhase=receipt=>{
+ const receiptCode=receipt?.code;
+ if(!receiptCode)return null;
+ if(receiptCode==='SUITE_UPGRADE_RESTART_REQUIRED')return 'restart';
+ if(receiptCode==='SUITE_UPGRADE_SUBMITTED')return 'submitted';
+ if(receiptCode==='SUITE_UPGRADE_UNCONFIRMED')return 'unknown';
+ return 'failed';
+};
 const refusalDetailKey=code=>code?.startsWith('UPGRADE_RUNTIME_')?'upgradeDetailRuntimeMismatch':code?.startsWith('UPGRADE_SUMS_')||code?.startsWith('UPGRADE_SUITE_')?'upgradeDetailChecksumInvalid':null;
 /** Keep machine codes in the technical disclosure; each check refusal has a localized explanation. */
 const FETCH_KEYS={FETCH_NETWORK_UNREACHABLE:'fetchNetworkUnreachable',FETCH_ASSET_MISSING:'fetchAssetMissing',FETCH_CHECKSUM_MISMATCH:'fetchChecksumMismatch',FETCH_COMPONENT_MANIFEST_MISMATCH:'fetchComponentManifestMismatch',FETCH_VERSION_STALE:'fetchVersionStale',FETCH_TOKEN_MISSING:'fetchTokenMissing',FETCH_RATE_LIMITED:'fetchRateLimited',FETCH_ABORTED:'fetchAborted',FETCH_REDIRECT_REFUSED:'fetchRedirectRefused'};
@@ -98,6 +153,8 @@ export default {
     guard('skills-mcp panel',()=>rootCtx.inject(['slots','locale','remote'],ctx=>applyToolsPanel(ctx,{mountError:()=>remoteState.mountError})));
     // ADR-136: isolated in-conversation secret input right-sidebar panel, dock recovery, and row indicator.
     guard('secret-input panel',()=>rootCtx.inject(['slots','locale','remote','sidebarRight','sidebarRightTabs'],ctx=>applySecretInputClient(ctx,{mountError:()=>remoteState.mountError})));
+    // ADR-138: external ACP delegation settings card, live run stream, and inline conversation task cards.
+    guard('acp delegation client',()=>rootCtx.inject(['slots','locale','remote'],ctx=>applyAcpClient(ctx)));
     // The management surface is registered synchronously at the top level of apply. The Remote handle only
     // adds capability; gating this registration on it is what once made the developer switch disappear.
     guard('suite management contribution',()=>rootCtx.effect(()=>{
@@ -111,13 +168,6 @@ export default {
       ctx.inject(NAMESPACE_INJECT,inner=>{
        wire.namespace=inner.remote.omnisurgeSuiteDev;
        return ()=>{wire.namespace=null;};
-      });
-      // ADR-068: the update source is this row's own configuration fact, so the official settings form is its
-      // only write path. Both handles live in their own scoped injects: a profile without the settings or the
-      // credentials service keeps the page and gets one readable sentence, instead of losing the surface.
-      ctx.inject(['configForms'],inner=>{
-       try{wire.form=inner.configForms.get(CONFIG_NS);}catch{wire.form=null;}
-       return ()=>{wire.form=null;};
       });
       ctx.inject(['remote','remote.credentials'],inner=>{
        wire.credentials=inner.remote.credentials??null;
@@ -134,50 +184,120 @@ export default {
        const text=typeof dict[key]==='string'?dict[key]:(typeof en[key]==='string'?en[key]:key);
        return fillTemplate(text,values);
       };
-      // The announcement path lives outside the Manager component: it publishes the outcome through this
-      // sink, which the component fills in on mount. Calling the component setter from here would be an
-      // unresolved reference (round-2 review N1).
-      const outcomeSink={current:null};
+       // One snapshot per loaded Client contribution. A sidebar mount has no polling of its own; it
+       // can surface an ambient result or a durable install verdict even before the settings page opens.
+       const initialHandoff=readUpgradeHandoff();
+       let update={upgrade:null,channel:initialHandoff?.channel||'public-stable',receipt:null,install:null,reconnecting:Boolean(initialHandoff),handoff:initialHandoff};
+       const listeners=new Set();
+       // A status RPC started before/during an install can finish after the receipt. It is not a
+       // fresh disk observation and must not invalidate the newer receipt or re-offer the old target.
+       let installEpoch=0;
+       const subscribeUpdate=listener=>{listeners.add(listener);return()=>listeners.delete(listener);};
+       const getUpdate=()=>update;
+       const publishUpdate=patch=>{update={...update,...patch};for(const listener of listeners)listener();};
+       const convergeReceipt=(receipt,status)=>{
+        if(receipt?.code==='SUITE_UPGRADE_SUBMITTED'||receipt?.code==='SUITE_UPGRADE_UNCONFIRMED'){
+         const onDisk=status.onDiskVersion;
+         // A previously staged version can differ from the running one without superseding this attempt.
+         if(onDisk!==receipt.target&&(!onDisk||onDisk===status.currentVersion||onDisk===receipt.diskBeforeInstall)&&convergeUpgradeReceipt(null,status)?.target!==receipt.target)return receipt;
+        }
+        return convergeUpgradeReceipt(receipt,status);
+       };
+       const acceptUpgradeStatus=(status,source,epoch,clearFailure=false)=>{
+        if(epoch!==installEpoch||sourceChanged(source))return false;
+        const channel=sourceSegmentOf(wire.form?.getSnapshot()?.value?.updateSource??PUBLIC_SOURCE);
+        let handoff=update.handoff;
+        if(handoff&&Date.now()-handoff.startedAt>=UPGRADE_HANDOFF_TTL_MS){clearUpgradeHandoff();handoff=null;}
+        let seedReceipt=update.receipt;
+        const canPromoteNeutral=Boolean(seedReceipt&&(receiptPhase(seedReceipt)==='submitted'||receiptPhase(seedReceipt)==='unknown')&&seedReceipt.target===handoff?.target);
+        if(!update.install&&(!seedReceipt||canPromoteNeutral)&&handoff&&status?.currentVersion===handoff.target&&handoff.from!==handoff.target&&(status.onDiskVersion==null||status.onDiskVersion===handoff.target)){
+         seedReceipt={code:'SUITE_UPGRADE_RESTART_REQUIRED',target:handoff.target,operations:seedReceipt?.operations??[],diagnostic:seedReceipt?.diagnostic??null,onDisk:status.onDiskVersion??handoff.target,activationUnconfirmed:false};
+         handoff=writeUpgradeHandoff({...handoff,phase:'applied'});
+        }
+        const stillInstallingOnHost=Boolean(handoff&&status?.lastInstall?.phase==='installing'&&status?.lastInstall?.target===handoff.target);
+        const receipt=update.install||(clearFailure&&receiptPhase(seedReceipt)==='failed')?null:convergeReceipt(seedReceipt,status);
+        if(!update.install&&!stillInstallingOnHost&&handoff&&receipt===null){clearUpgradeHandoff();handoff=null;}
+        if(!update.install)clearTimeout(reloadTimer);
+        publishUpdate({upgrade:{...status,checkedSource:source},channel,receipt,handoff,reconnecting:update.install?update.reconnecting:stillInstallingOnHost});
+        return true;
+       };
       const liveSource=()=>{
        const snapshot=wire.form?.getSnapshot();if(snapshot?.status!=='ready')return null;
        const {updateSource:source=PUBLIC_SOURCE,releaseDirectory}=snapshot.value;
        return source.kind==='local'?JSON.stringify(['local',releaseDirectory]):JSON.stringify(['github',source.owner,source.repo,source.channel,source.credentialRef]);
       };
       const checkAgain=()=>showToast({text:say('upgradeInstallCheckAgain'),kind:'suite-source-action',tone:'warn',durationMs:5000,closeLabel:say('closeLabel')});
-      const sourceChanged=captured=>{const live=liveSource();return captured!==null&&live!==null&&captured!==live;};
-      let ambientNotice=null,ambientDialog=null;
-      const installAmbient=(candidate,current,channel,source)=>{
-       const {version,staged}=candidate;
-       if(!version||sourceChanged(source)){checkAgain();return;}
-       ambientDialog=showConfirm({title:say('upgradeConfirmTitle',{version}),text:say(staged===false?'upgradeConfirmBodyRemote':'upgradeConfirmBody',{version,current,channel:say(CHANNEL_BADGES[channel])}),cancelLabel:say('upgradeCancel'),confirmLabel:say('upgradeConfirmRun'),tone:'danger',
-        onConfirm:()=>{if(sourceChanged(source)){checkAgain();return;}void(async()=>{
-         const progress=showToast({text:say(staged===false?'upgradeDownloading':'upgradeInstalling',{version}),kind:'suite-upgrade-progress',tone:'loading',durationMs:null,closeLabel:say('closeLabel')});
-         const outcome=await upgradeOutcome(version);
-         progress.close();
-         // review B3: the announcement path writes the same receipt the card reads, so a success cannot
-         // leave the card saying "no action needed" and a failure cannot vanish with its toast.
-         if(outcomeSink.current)outcomeSink.current(outcome,version);
-         if(outcome.state==='restart')showToast({text:say('upgradeInstalledRestart',{version:outcome.target}),kind:'suite-upgrade-progress',tone:'ok',durationMs:20000,closeLabel:say('closeLabel')});
-         else if(outcome.state==='submitted')showToast({text:say('upgradeInstallSubmitted'),kind:'suite-upgrade-progress',tone:'warn',durationMs:30000,closeLabel:say('closeLabel')});
-         else if(outcome.state==='unknown')showToast({text:say('upgradeInstallUnconfirmed'),kind:'suite-upgrade-progress',tone:'warn',durationMs:30000,closeLabel:say('closeLabel')});
-         // 失败提示不再常驻：以前是 durationMs:null，一次早期失败会一直挂着，看起来像“这次也没装上”。
-         else if(outcome.code==='UPGRADE_PROFILE_STORE_MISMATCH')showToast({text:say('upgradeDetailStoreMismatch'),kind:'suite-upgrade-progress',tone:'danger',durationMs:30000,closeLabel:say('closeLabel')});
-         else showToast({text:say('upgradeInstallFailed'),kind:'suite-upgrade-progress',tone:'danger',durationMs:30000,closeLabel:say('closeLabel')});
-        })();}});
+      const sourceChanged=captured=>{
+       const live=liveSource();
+       // A loading source form cannot bind an answer; no-form installations still work.
+       return captured!==live||(wire.form!==null&&live===null);
       };
+      // ADR-068: the settings form owns the selected source and its only write path.
+      ctx.inject(['configForms'],inner=>{
+       try{wire.form=inner.configForms.get(CONFIG_NS)??null;}catch{wire.form=null;}
+       const unsubscribe=wire.form?.subscribe?.(()=>publishUpdate({}));
+       publishUpdate({});
+       return ()=>{unsubscribe?.();wire.form=null;publishUpdate({});};
+      });
+       let ambientNotice=null,upgradeDialog=null,progressToast=null,reloadTimer=initialHandoff?setTimeout(()=>publishUpdate({reconnecting:false}),RELOAD_GRACE_MS):null,disposed=false;
+       const closeUpgradeDialog=()=>{upgradeDialog?.close();upgradeDialog=null;};
+       const runUpgrade=async(candidate,source,announce)=>{
+        if(update.install||disposed)return;
+        if(sourceChanged(source)){checkAgain();return;}
+        const {version,staged}=candidate;
+         const diskBeforeInstall=update.upgrade?.onDiskVersion;
+        const fromVersion=update.upgrade?.currentVersion??'';
+        const handoff=writeUpgradeHandoff({from:fromVersion,target:version,channel:update.channel,staged:staged!==false,phase:'installing',startedAt:Date.now()});
+        ambientNotice?.close();
+        clearTimeout(reloadTimer);
+        installEpoch+=1;
+         publishUpdate({install:candidate,receipt:null,reconnecting:false,handoff});
+        if(announce)progressToast=showToast({text:say(staged===false?'upgradeDownloading':'upgradeInstalling',{version}),kind:'suite-upgrade-progress',tone:'loading',durationMs:null,closeLabel:say('closeLabel')});
+        const outcome=await upgradeOutcome(version);
+        if(disposed)return;
+        progressToast?.close();progressToast=null;
+        const receipt={code:outcome.code,target:outcome.target,operations:outcome.operations,diagnostic:outcome.diagnostic,readback:outcome.readback,onDisk:outcome.onDisk,diskBeforeInstall,activationUnconfirmed:outcome.activationUnconfirmed};
+        const reconnecting=outcome.state!=='failed';
+        const nextHandoff=outcome.state==='failed'?(clearUpgradeHandoff(),null):writeUpgradeHandoff({...handoff,target:outcome.target??version,phase:outcome.state});
+        installEpoch+=1;
+        publishUpdate({install:null,receipt,reconnecting,handoff:nextHandoff});
+        if(reconnecting)reloadTimer=setTimeout(()=>publishUpdate({reconnecting:false}),RELOAD_GRACE_MS);
+        if(!announce)return;
+        const word=outcome.state==='restart'?'upgradeInstalledRestart':outcome.state==='submitted'?'upgradeInstallSubmitted':outcome.state==='unknown'?'upgradeInstallUnconfirmed':outcome.code==='UPGRADE_PROFILE_STORE_MISMATCH'?'upgradeDetailStoreMismatch':'upgradeInstallFailed';
+        showToast({text:say(word,{version}),kind:'suite-upgrade-progress',tone:outcome.state==='restart'?'ok':outcome.state==='failed'?'danger':'neutral',durationMs:outcome.state==='restart'?20000:30000,closeLabel:say('closeLabel')});
+       };
+       const confirmUpgrade=(candidate,current,channel,source,{returnFocusTo,announce=false,translate=say}={})=>{
+        if(!candidate?.version||update.install)return;
+        if(sourceChanged(source)){checkAgain();return;}
+        const {version,staged}=candidate;
+        closeUpgradeDialog();
+        upgradeDialog=showConfirm({title:fillTemplate(translate('upgradeConfirmTitle'),{version}),text:fillTemplate(translate(staged===false?'upgradeConfirmBodyRemote':'upgradeConfirmBody'),{version,current,channel:translate(CHANNEL_BADGES[channel])}),cancelLabel:translate('upgradeCancel'),confirmLabel:translate('upgradeConfirmRun'),tone:'danger',returnFocusTo,
+         onCancel:()=>{upgradeDialog=null;},
+         onConfirm:()=>{upgradeDialog=null;void runUpgrade(candidate,source,announce);}});
+        return upgradeDialog;
+       };
       // Returns whether the Host answered at all; silence about a candidate is still a reached Host.
       // ADR-068 D5: a background check is still a check, so it asks the one Remote that is allowed to touch the
       // network. `upgradeStatus` only reads the directories that are already on disk -- asking it here would
       // mean the Suite never looks for a new release at all, which is a missing feature, not a cheap one.
-      const checkAmbient=async()=>{
+      const isReconcilingHandoff=()=>{
+       const {handoff,install,receipt,upgrade}=update;
+       return Boolean(handoff&&!install&&!receiptPhase(receipt)&&(Date.now()-handoff.startedAt<UPGRADE_HANDOFF_TTL_MS)&&(!upgrade||(upgrade.lastInstall?.phase==='installing'&&upgrade.lastInstall?.target===handoff.target)));
+      };
+      const checkAmbient=async(reconcileOnly=false)=>{
        try{
-        const source=liveSource();
-        const candidate=await callWithRuntimeCheck('checkRelease'),latest=candidate&&candidate.latest?{version:String(candidate.latest.version??''),currentVersion:candidate.currentVersion??null}:null;
-        if(sourceChanged(source))return true;
-        const channel=sourceSegmentOf(wire.form?.getSnapshot()?.value?.updateSource??PUBLIC_SOURCE);
-        const version=ambient.decide(latest);
-        if(version!==null)ambientNotice=showToast({text:say('upgradeAmbient',{version,current:String(candidate.currentVersion??'')}),kind:'suite-upgrade-available',tone:'warn',durationMs:20000,closeLabel:say('closeLabel'),
-         action:{label:say('upgradeAmbientAction'),run:()=>installAmbient(candidate.latest,candidate.currentVersion,channel,source)}});
+        const source=liveSource(),epoch=installEpoch;
+         const candidate=reconcileOnly?await callWithRuntimeRead('upgradeStatus'):await callWithRuntimeCheck('checkRelease');
+         if(disposed||epoch!==installEpoch)return true;
+         // A late-bound source invalidates this answer, not the existing bounded boot retry.
+         if(!acceptUpgradeStatus(candidate,source,epoch))return false;
+         if(!reconcileOnly){
+          const {channel,receipt,install}=update;
+          const latest=candidate.latest;
+          const version=install||receipt?.code==='SUITE_UPGRADE_RESTART_REQUIRED'?null:ambient.decide(latest);
+          if(version!==null)ambientNotice=showToast({text:say('upgradeAmbient',{version,current:String(candidate.currentVersion??'')}),kind:'suite-upgrade-available',tone:'warn',durationMs:20000,closeLabel:say('closeLabel'),
+           action:{label:say('upgradeAmbientAction'),run:()=>confirmUpgrade(latest,candidate.currentVersion,channel,source,{announce:true})}});
+         }
         return true;
        }catch{
         // Reachability and refusals are the page own topic; ambient discovery stays silent instead of
@@ -186,28 +306,42 @@ export default {
        }
       };
       ctx.effect(()=>{
-       let stopped=false,timer=null,attempts=0,inFlight=false;
-       const tick=async()=>{
+       let stopped=false,timer=null,attempts=0,reconcilePolls=0,inFlight=false;
+       const tick=async(reconcileOnly=false)=>{
         if(stopped||inFlight)return;
         inFlight=true;
         let reached=false;
-        try{reached=await checkAmbient();}finally{inFlight=false;}
+        try{reached=await checkAmbient(reconcileOnly);}finally{inFlight=false;}
         if(stopped)return;
+        if(isReconcilingHandoff()&&reconcilePolls<RECONCILE_MAX_POLLS){
+         reconcilePolls+=1;
+         timer=setTimeout(()=>void tick(true),RECONCILE_POLL_MS);
+         return;
+        }
+        reconcilePolls=0;
         // A boot-time miss retries on a fixed budget (the Remote mounts after apply); afterwards the
         // cadence is the long one, so an unreachable Host cannot turn this into a retry loop.
         if(!reached&&attempts<AMBIENT_FIRST_ATTEMPTS)attempts+=1;else attempts=0;
         const delay=reached===false&&attempts>0?AMBIENT_FIRST_DELAY_MS:AMBIENT_INTERVAL_MS;
-        timer=setTimeout(()=>void tick(),delay);
+        timer=setTimeout(()=>void tick(false),delay);
        };
-       const onReturn=()=>{if(document.visibilityState==='hidden')return;attempts=0;if(timer!==null)clearTimeout(timer);void tick();};
+       const onReturn=()=>{if(document.visibilityState==='hidden')return;attempts=0;reconcilePolls=0;if(timer!==null)clearTimeout(timer);void tick(false);};
        document.addEventListener('visibilitychange',onReturn);
        window.addEventListener('focus',onReturn);
        void tick();
-       return ()=>{stopped=true;ambientNotice?.close();ambientDialog?.close();if(timer!==null)clearTimeout(timer);document.removeEventListener('visibilitychange',onReturn);window.removeEventListener('focus',onReturn);};
+        return ()=>{stopped=true;disposed=true;ambientNotice?.close();closeUpgradeDialog();progressToast?.close();clearTimeout(reloadTimer);if(timer!==null)clearTimeout(timer);document.removeEventListener('visibilitychange',onReturn);window.removeEventListener('focus',onReturn);};
       },'suite ambient upgrade discovery');
       ctx.effect(()=>ctx.locale.register(NS,{en,zh}),'suite manager: locale');
       function Manager({t:translate}){
-       const [state,setState]=React.useState(null),[components,setComponents]=React.useState(null),[upgrade,setUpgrade]=React.useState(null),[multimodal,setMultimodal]=React.useState(null),[error,setError]=React.useState(null),[confirmed,setConfirmed]=React.useState(false),[upgradeReceipt,setUpgradeReceipt]=React.useState(null),[upgradeError,setUpgradeError]=React.useState(null),[upgradeBusy,setUpgradeBusy]=React.useState(false);
+        const {upgrade:sharedUpgrade,receipt:upgradeReceipt,install,reconnecting,handoff}=React.useSyncExternalStore(subscribeUpdate,getUpdate,getUpdate);
+        const upgradeBusy=install!==null;
+        const [state,setState]=React.useState(null),[components,setComponents]=React.useState(null),[multimodal,setMultimodal]=React.useState(null),[readIssue,setReadIssue]=React.useState(null),[confirmed,setConfirmed]=React.useState(false);
+        const reloadRead=Boolean(readIssue?.temporary&&(upgradeBusy||reconnecting));
+        const error=reloadRead?null:readIssue?.text??null;
+        // An ambient candidate does not complete this page's initial status read. Only ongoing,
+        // completed, or HMR-handed-off install feedback can appear before the first full snapshot.
+        const upgrade=state!==null||upgradeBusy||upgradeReceipt?sharedUpgrade:null;
+        const upgradeCardActive=Boolean(upgrade||upgradeBusy||upgradeReceipt||handoff);
        // ADR-068 (2026-10-29 修订): 勾选框与人话确认一起删除——确认就是那次绑定版本的主按钮点击。卡片只保留
        // “你会付出什么”的告知（当前版本 · 装完退出并重开），不再要第二次点击。
        // 检查回执与安装回执是两条事实：检查回答里带着抓取器的码（FETCH_*），而之后的读盘回答没有它，所以它必须
@@ -218,7 +352,14 @@ export default {
        const [pat,setPat]=React.useState(''),[patBusy,setPatBusy]=React.useState(false);
         const sourceFormRef=React.useRef(null),sourceBaseRevRef=React.useRef(null),sourceDraftRef=React.useRef(null),sourceNoticeRef=React.useRef(null),sourceBusyRef=React.useRef(false);
        sourceDraftRef.current=sourceDraft;sourceNoticeRef.current=sourceNotice;sourceBusyRef.current=sourceBusy;
-       const [checkBusy,setCheckBusy]=React.useState(false),[checkedAt,setCheckedAt]=React.useState(null),[retryBusy,setRetryBusy]=React.useState(false);
+        const [checkBusy,setCheckBusy]=React.useState(false),[checkedAt,setCheckedAt]=React.useState(null),[retryBusy,setRetryBusy]=React.useState(false);
+        const [checkMotion,setCheckMotion]=React.useState(null);
+         const managerOwner=React.useRef(null);
+         React.useEffect(()=>{
+          const owner={finishCheckDelay:null};
+          managerOwner.current=owner;
+          return ()=>{managerOwner.current=null;owner.finishCheckDelay?.();};
+         },[]);
        const [healBusy,setHealBusy]=React.useState(null);
        const [op,setOp]=React.useState(null);
        // A release install is the normal case and is already stated once, in the developer panel; the other
@@ -228,7 +369,6 @@ export default {
         if(code==='HMR_UNCONFIRMED')return translate('noticeHmrUnconfirmed');
         if(code==='HOST_PROTOCOL_OLD')return translate('noticeHostProtocolOld');
         return null;})();
-       React.useEffect(()=>{outcomeSink.current=(outcome,version)=>{setUpgradeReceipt(outcome.state==='restart'?{code:'SUITE_UPGRADE_RESTART_REQUIRED',target:version,operations:outcome.operations,diagnostic:outcome.diagnostic,onDisk:outcome.onDisk??version,activationUnconfirmed:true}:{code:outcome.code,target:version,operations:outcome.operations,diagnostic:outcome.diagnostic,onDisk:outcome.onDisk??null});};},[]);
        const [developer,setDeveloper]=React.useState(()=>{try{return window.localStorage.getItem('omnisurge.suite.developer')==='1';}catch{return false;}});
        const toggleDeveloper=value=>{setDeveloper(value);try{window.localStorage.setItem('omnisurge.suite.developer',value?'1':'0');}catch{}};
        const [devModeLocal,setDevModeLocal]=React.useState(()=>{try{return window.localStorage.getItem(STORAGE_DEV_MODE)==='1';}catch{return false;}});
@@ -242,29 +382,20 @@ export default {
           setDevModeLocal(true);toggleDeveloper(true);toast(translate('devUnlockToast'));
          }else if(taps.current.length>=3)toast(fillTemplate(translate('devUnlockHintToast'),{count:5-taps.current.length}));
         };
-        const confirmRef=React.useRef(null);
-       React.useEffect(()=>()=>{confirmRef.current?.close?.();confirmRef.current=null;},[]);
-       // An unanswered install is not evidence. Only offer it for convergence when a disk read or
-       // the canonical durable-record verdict confirms its target.
-       const convergeReceipt=(receipt,status)=>{
-        if(receipt?.code==='SUITE_UPGRADE_SUBMITTED'||receipt?.code==='SUITE_UPGRADE_UNCONFIRMED'){
-         if(!status.onDiskVersion&&convergeUpgradeReceipt(null,status)?.target!==receipt.target)return receipt;
-        }
-        return convergeUpgradeReceipt(receipt,status);
-       };
-       const receiptRef=React.useRef(null);
-       React.useEffect(()=>{receiptRef.current=upgradeReceipt;});
+        const setError=issue=>setReadIssue(issue===null?null:{text:String(issue?.message??issue),temporary:isSuiteReloadDisconnect(issue)});
        const readInFlightRef=React.useRef(null);
-       const runReadOnce=async announce=>{
-        if(announce)setCheckBusy(true);
-        try{
-         const next=await callRead('status'),set=await callRead('componentsStatus'),source=liveSource(),candidates=await callWithRuntimeRead('upgradeStatus');
-         setState(next);setComponents(set);if(!sourceChanged(source))setUpgrade({...candidates,checkedSource:source});setError(null);
-         {const converged=convergeReceipt(receiptRef.current,candidates);if(converged!==receiptRef.current){receiptRef.current=converged;setUpgradeReceipt(converged);if(converged===null)setUpgradeError(null);}}
-         if(announce)setCheckedAt(new Date().toLocaleTimeString());
-        }catch(issue){setError(String(issue&&issue.message?issue.message:issue));}
-        finally{if(announce)setCheckBusy(false);}
-       };
+        const runReadOnce=async announce=>{
+         const owner=managerOwner.current;
+         if(!owner)return;
+         if(announce)setCheckBusy(true);
+         try{
+          const next=await callRead('status'),set=await callRead('componentsStatus'),source=liveSource(),epoch=installEpoch,candidates=await callWithRuntimeRead('upgradeStatus');
+          if(managerOwner.current!==owner)return;
+          setState(next);setComponents(set);acceptUpgradeStatus(candidates,source,epoch);setError(null);
+          if(announce)setCheckedAt(new Date().toLocaleTimeString());
+         }catch(issue){if(managerOwner.current===owner)setError(issue);}
+         finally{if(announce&&managerOwner.current===owner)setCheckBusy(false);}
+        };
        // GAP-API-C-02: coalesce overlapping passive polls so 750ms ticks never fight manual retry or stack requests.
        const read=async(announce=false,{force=false}={})=>{
         if(readInFlightRef.current){
@@ -293,40 +424,53 @@ export default {
        // ADR-068 D5: “检查更新” is the one user action that may touch the network, so it asks the one Remote that
        // is allowed to: checkRelease(). upgradeStatus reads the disk only, so using it here would mean the button
        // never checks anything. The disk read afterwards is what fills the identity/component/heal facts.
-       const runCheck=async()=>{
-        if(checkBusy)return;
-        setCheckBusy(true);setCheckFailure(null);
-        let answered=false;
-        const source=liveSource();
-        try{
-         const answer=await callWithRuntimeCheck('checkRelease');
-         if(sourceChanged(source))return;
-         answered=true;
-         setUpgrade({...answer,checkedSource:source});setError(null);
-         const refusals=Array.isArray(answer&&answer.refusals)?answer.refusals:[];
-         const fetch=refusals.find(item=>isFetchCode(item&&item.code))??null;
-         // The code is kept for the technical disclosure only; the row renders this page's own sentence.
-         setCheckReceipt(fetch===null?null:{code:String(fetch.code),directory:typeof fetch.directory==='string'?fetch.directory:null,
-          reasonKey:FETCH_KEYS[String(fetch.code)]});
-        }catch(issue){
-         const raw=String((issue&&issue.message)||issue);
-         // 装完未重启的窗口：旧 Host 没有 checkRelease。这不是通道坏了，而是这个进程还没有新 Host——
-         // 页面说“重启后再检查”，并且退回读盘（读盘仍是旧 Host 能给的全部答案）。
-         if(/^SUITE_NAMESPACE_MISSING checkRelease/.test(raw)&&wire.namespace){markStaleHost();}
-         else setCheckFailure({code:typeof issue?.code==='string'&&issue.code.length>0?issue.code:raw,at:new Date().toLocaleTimeString()});
-        }finally{
-         await read(false,{force:true});
-         if(answered&&!sourceChanged(source))setCheckedAt(new Date().toLocaleTimeString());
-         setCheckBusy(false);
-        }
-       };
+         const runCheck=async()=>{
+          const owner=managerOwner.current;
+          if(!owner||checkBusy)return;
+          setCheckBusy(true);setCheckFailure(null);setCheckMotion('checking');
+          const source=liveSource(),epoch=installEpoch;
+          const minVisible=sourceSegmentOf(wire.form?.getSnapshot()?.value?.updateSource??PUBLIC_SOURCE)==='local'
+           ?new Promise(resolve=>{
+            const finish=()=>{clearTimeout(timer);owner.finishCheckDelay=null;resolve();};
+            const timer=setTimeout(finish,MANUAL_LOCAL_CHECK_MS);
+            owner.finishCheckDelay=finish;
+           }):null;
+          let answered=false;
+          try{
+           const answer=await callWithRuntimeCheck('checkRelease');
+            if(managerOwner.current!==owner)return;
+            const refusals=Array.isArray(answer?.refusals)?answer.refusals:[];
+            const fetch=refusals.find(item=>isFetchCode(item?.code))??null;
+            if(!acceptUpgradeStatus(answer,source,epoch,fetch===null))return;
+            answered=true;setError(null);
+           // The code is kept for the technical disclosure only; the row renders this page's own sentence.
+           setCheckReceipt(fetch===null?null:{code:String(fetch.code),directory:typeof fetch.directory==='string'?fetch.directory:null,
+            reasonKey:FETCH_KEYS[String(fetch.code)]});
+          }catch(issue){
+           if(managerOwner.current===owner){
+            const raw=String(issue?.message??issue);
+            // Older installations may not offer this action until restart; still preserve other read errors.
+            if(/^SUITE_NAMESPACE_MISSING checkRelease/.test(raw)&&wire.namespace){markStaleHost();}
+            else setCheckFailure({code:typeof issue?.code==='string'&&issue.code.length>0?issue.code:raw,at:new Date().toLocaleTimeString()});
+           }
+          }finally{
+           if(managerOwner.current===owner)await read(false,{force:true});
+           if(minVisible)await minVisible;
+           if(managerOwner.current===owner){
+            const settled=answered&&epoch===installEpoch&&!sourceChanged(source);
+            if(settled)setCheckedAt(new Date().toLocaleTimeString());
+            setCheckMotion(settled?'settled':null);
+            setCheckBusy(false);
+           }
+          }
+         };
        const dismissHeal=async entryId=>{
         setHealBusy(entryId);
         try{
          await call('healAcknowledge',entryId);
          await read(true,{force:true});
          showToast({text:translate('healDismissedToast'),kind:'suite-heal-action',tone:'ok',durationMs:4000,closeLabel:translate('closeLabel')});
-        }catch(issue){setError(String(issue&&issue.message?issue.message:issue));}
+         }catch(issue){setError(issue);}
         finally{setHealBusy(null);}
        };
        const rescanHeal=async()=>{
@@ -383,33 +527,11 @@ export default {
          if(phase==='published')showToast({text:translate(next?.hostHmr?'buildAppliedToast':'buildDoneToast'),kind:'suite-dev-build',tone:'ok',durationMs:5000,closeLabel:translate('closeLabel')});
         }catch(issue){setOp({phase:'failed',error:String((issue&&issue.message)||issue)});}
        };
-       const runUpgrade=async version=>{
-        if(!version||sourceChanged(upgrade.checkedSource)){checkAgain();return;}
-        setUpgradeBusy(true);setUpgradeError(null);setUpgradeReceipt(null);
-        const outcome=await upgradeOutcome(version);
-        // ADR-047 D3/D4: the receipt is the record for every outcome -- the row reads 'installed, restart pending'
-        // from it, and a failure keeps its machine reason in the one technical area.
-        setUpgradeReceipt({code:outcome.code,target:outcome.target,operations:outcome.operations,diagnostic:outcome.diagnostic,readback:outcome.readback,onDisk:outcome.onDisk,activationUnconfirmed:outcome.activationUnconfirmed});
-        if(outcome.state!=='restart'&&outcome.state!=='submitted')setUpgradeError(outcome.code+(outcome.diagnostic?' \u00b7 '+outcome.diagnostic:''));
-        await read(false,{force:true});
-        setUpgradeBusy(false);
-       };
-       const confirmUpgrade=()=>{
-        const target=upgrade?.latest?.version;
-        if(!target||upgradeBusy)return;
-        const trigger=globalThis.document?.querySelector?.('[data-testid="suite-upgrade-run"]');
-        confirmRef.current?.close?.();
-        confirmRef.current=showConfirm({
-         title:translate('upgradeConfirmTitle').replace('{version}',String(target)),
-         text:fillTemplate(translate(upgrade.latest.staged===false?'upgradeConfirmBodyRemote':'upgradeConfirmBody'),{channel:channelLabel,current:upgrade.currentVersion,version:target}),
-         cancelLabel:translate('upgradeCancel'),
-         confirmLabel:translate('upgradeConfirmRun'),
-         tone:'danger',
-         returnFocusTo:trigger instanceof HTMLElement?trigger:undefined,
-         onCancel:()=>{confirmRef.current=null;},
-         onConfirm:()=>{confirmRef.current=null;void runUpgrade(target);}
-        });
-       };
+        const cardDialog=React.useRef(null);
+        React.useEffect(()=>()=>{if(cardDialog.current===upgradeDialog)closeUpgradeDialog();},[]);
+        const confirmFromCard=event=>{
+         cardDialog.current=confirmUpgrade(upgrade?.latest,upgrade?.currentVersion,activeSegment,upgrade?.checkedSource,{returnFocusTo:event.currentTarget,translate});
+        };
        // Readiness is the loaded generation's own proof: stamped and remote dispatch at the protocol this
        // manager speaks. Anything else is a stale builder and is reported instead of assumed ready.
        const readiness=state?{ready:Boolean(state.hostCapabilities&&state.hostCapabilities.hostStamped&&state.hostCapabilities.hostRemote&&state.hostProtocol===state.managerProtocol)}:null;
@@ -486,7 +608,7 @@ export default {
         const sourceDisabled=!sourceReady||sourceBusy||patBusy||checkBusy||upgradeBusy||sourceNotice==='stale';
         const sourceStoredText=[sourceStored.owner,sourceStored.repo].filter(Boolean).join('/');
         const sourceEdit=sourceDraft??{repo:sourceStoredText,channel:sourceStored.channel,directory:sourceSnapshot?.value?.releaseDirectory??upgrade?.releaseDirectory??''};
-        React.useEffect(()=>{setCheckReceipt(null);setCheckFailure(null);setCheckedAt(null);},[activeSegment,sourceStoredText,sourceStored.channel,sourceStored.credentialRef,sourceSnapshot?.value?.releaseDirectory]);
+        React.useEffect(()=>{setCheckReceipt(null);setCheckFailure(null);setCheckedAt(null);setCheckMotion(null);},[activeSegment,sourceStoredText,sourceStored.channel,sourceStored.credentialRef,sourceSnapshot?.value?.releaseDirectory]);
         const sourceRef=sourceStored.credentialRef;
         React.useEffect(()=>{setPat('');},[activeSegment,sourceRef,developer]);
         React.useEffect(()=>{
@@ -530,10 +652,15 @@ export default {
          }
           sourceDraftRef.current=null;setSourceDraft(null);
          sourceNoticeRef.current='saved';setSourceNotice('saved');setSourceError(null);
-          confirmRef.current?.close();ambientNotice?.close();ambientDialog?.close();
-          toast(translate(op.path[0]==='releaseDirectory'?'devLocalDirSaved':'updateSourceSaved'));
-          setUpgrade(prev=>prev&&({...prev,latest:null,upToDate:false,refusals:[]}));
-          await read(false,{force:true});
+           closeUpgradeDialog();ambientNotice?.close();
+           toast(translate(op.path[0]==='releaseDirectory'?'devLocalDirSaved':'updateSourceSaved'));
+           clearUpgradeHandoff();
+           publishUpdate({
+             upgrade:update.upgrade&&{...update.upgrade,latest:null,upToDate:false,refusals:[]},
+             receipt:receiptPhase(update.receipt)==='failed'?null:update.receipt,
+             handoff:null,
+            });
+           await read(false,{force:true});
         }else{
          const isStale=Boolean(latestSnapshot&&latestSnapshot.revision!==expectedRev);
          const nextNotice=isStale?'stale':'refused';
@@ -597,8 +724,9 @@ export default {
         if(record.outcome==='refused-readonly')return translate('healRefused').replace('{module}',module);
         return translate('healPending').replace('{module}',module);
        };
-       const receiptCodeStr=String(upgradeReceipt?.code??'');
-       const restartSuppressed=receiptCodeStr==='SUITE_UPGRADE_RESTART_REQUIRED';
+        const phase=receiptPhase(upgradeReceipt);
+        const restartSuppressed=phase==='restart';
+        const upgradeError=phase==='failed'?upgradeReceipt.code+(upgradeReceipt.diagnostic?' · '+upgradeReceipt.diagnostic:''):null;
        const channelSuppressed=Boolean(checkFailure)||modeMismatchVisible;
        const p1Rows=[];
        for(const record of healRecords){
@@ -683,17 +811,20 @@ export default {
        }
        const noticeRows=[...p1Rows,...p2Rows,...p3Rows];
        // ── CARD-EMB-03 ────────────────────────────────────────────────────────────────────────────────
+       const hostHotSwitched=phase==='restart'&&Boolean(upgradeReceipt?.target)&&Boolean(upgrade?.currentVersion)&&upgrade.currentVersion===upgradeReceipt.target;
+       const reconcilingHandoff=Boolean(handoff)&&(!upgrade||(upgrade.lastInstall?.phase==='installing'&&upgrade.lastInstall?.target===handoff.target));
        const upgradeRow=(()=>{
+        if(upgradeBusy)return {tone:'idle',title:fillTemplate(translate('upgradeRowInstalling'),{version:install.version}),version:null,detail:install.staged===false?fillTemplate(translate('upgradeDownloading'),{version:install.version}):translate('upgradeDetailInstalling')};
+        if(reconcilingHandoff&&!upgradeReceipt)return {tone:'idle',title:fillTemplate(translate('upgradeReconcilingTitle'),{version:handoff.target}),version:null,detail:translate('upgradeReconcilingDetail')};
         if(!upgrade)return {tone:'idle',title:translate('upgradeRowTitle'),version:null,detail:translate('upgradeCheckedNever')};
         const latest=upgrade.latest?String(upgrade.latest.version):null;
         const installed=typeof upgrade.currentVersion==='string'?upgrade.currentVersion:null;
-        if(upgradeBusy&&latest!==null)return {tone:'warn',title:translate('upgradeRowInstalling').replace('{version}',latest),version:null,detail:translate(upgrade.latest.staged===false?'upgradeDownloading':'upgradeDetailInstalling')};
         if(checkBusy)return {tone:'idle',title:translate('upgradeChecking'),version:null,detail:translate('upgradeDetailChecking')};
         if(upgradeReceipt){
          const receiptCode=String(upgradeReceipt.code??'');
-         if(receiptCode==='SUITE_UPGRADE_RESTART_REQUIRED')return {tone:'warn',title:translate('upgradeRowInstalled').replace('{version}',String(upgradeReceipt.target??installed??'')),version:null,detail:translate('upgradeDetailInstalled')};
-         if(receiptCode==='SUITE_UPGRADE_SUBMITTED')return {tone:'warn',title:translate('upgradeRowSubmitted'),version:upgradeReceipt.target?String(upgradeReceipt.target):null,retry:false,detail:translate('upgradeDetailSubmitted')};
-         if(receiptCode==='SUITE_UPGRADE_UNCONFIRMED')return {tone:'warn',title:translate('upgradeRowUnconfirmed'),version:upgradeReceipt.target?String(upgradeReceipt.target):null,retry:true,detail:translate('upgradeDetailUnconfirmed')};
+         if(phase==='restart')return {tone:'ok',title:translate('upgradeRowInstalled').replace('{version}',String(upgradeReceipt.target??installed??'')),version:null,detail:hostHotSwitched?fillTemplate(translate('upgradeDetailHotSwitched'),{version:String(upgradeReceipt.target??installed??'')}):translate('upgradeDetailInstalled')};
+         if(phase==='submitted')return {tone:'idle',title:translate('upgradeRowSubmitted'),version:upgradeReceipt.target?String(upgradeReceipt.target):null,retry:false,detail:translate('upgradeDetailSubmitted')};
+         if(phase==='unknown')return {tone:'idle',title:translate('upgradeRowUnconfirmed'),version:upgradeReceipt.target?String(upgradeReceipt.target):null,retry:true,detail:translate('upgradeDetailUnconfirmed')};
          if(isFetchCode(receiptCode)||refusalDetailKey(receiptCode))return {tone:'error',title:translate('upgradeRowFailed'),version:upgradeReceipt.target,retry:true,detail:translate(FETCH_KEYS[receiptCode]??refusalDetailKey(receiptCode))};
          if(receiptCode==='UPGRADE_PROFILE_STORE_MISMATCH')return {tone:'error',title:translate('upgradeRowFailed'),version:upgradeReceipt.target?String(upgradeReceipt.target):null,retry:Boolean(upgrade?.latest),
           detail:translate('upgradeDetailStoreMismatch')+(upgrade?.latest?'':' \u00b7 '+translate('upgradeDetailFailedGone'))};
@@ -713,16 +844,21 @@ export default {
         if(!upgrade.upToDate&&!refusals.some(item=>item.code==='UPGRADE_NOT_NEWER'))return {tone:'idle',title:translate('upgradeRowNoInstallable'),version:null,detail:translate('upgradeDetailEmptyChannel')};
         return {tone:'ok',title:translate('upgradeUpToDate'),version:installed,detail:checkedAt?translate('upgradeDetailRelease'):translate('upgradeDetailUnchecked')};
        })();
-       const upgradeStatusRowEl=()=>h(ListRow,{'data-testid':'suite-upgrade-status-row',
+       const settledCheck=checkMotion==='settled';
+       const showRunButton=Boolean(upgrade?.latest)&&!(phase==='restart'&&(!upgradeReceipt?.target||upgrade.latest.version===upgradeReceipt.target));
+       const upgradeStatusRowEl=()=>h(ListRow,{'data-testid':'suite-upgrade-status-row',className:'omni-ui-checkAnchor'+(settledCheck?' omni-ui-checkSettling':''),'aria-busy':checkMotion==='checking'||upgradeBusy||undefined,
         title:h('span',{'data-testid':'suite-upgrade-status-title'},
-         h('span',{'className':'omni-ui-stateDot','data-tone':upgradeRow.tone,'aria-hidden':'true'}),
+         h('span',{'className':'omni-ui-stateDot'+(settledCheck&&upgradeRow.tone==='ok'&&!upgradeReceipt?' omni-ui-checkDotPulse':''),'data-tone':upgradeRow.tone,'aria-hidden':'true'}),
          h('span',null,upgradeRow.title),
          upgradeRow.version?h('span',{'data-testid':'suite-upgrade-status-version','className':'omni-ui-stateVersion'},upgradeRow.version):null),
         description:h('span',{'data-testid':'suite-upgrade-status-detail'},upgradeRow.detail),
         actions:h(ActionGroup,null,
-         h(Button,{'data-testid':'suite-upgrade-check',busy:checkBusy,disabled:upgradeBusy||sourceBusy,onClick:()=>void runCheck()},checkBusy?translate('upgradeChecking'):translate('upgradeCheck')),
-         upgrade?.latest&&h(Button,{'data-testid':'suite-upgrade-run',variant:'primary',busy:upgradeBusy,disabled:upgradeBusy||checkBusy||sourceBusy,onClick:()=>confirmUpgrade()},
-          upgradeBusy?translate('upgradeWorking'):((upgradeRow.retry?translate('upgradeRunRetryWithVersion'):translate('upgradeRunWithVersion')).replace('{version}',String(upgrade.latest.version)))))});
+         h(Button,{'data-testid':'suite-upgrade-check',busy:checkBusy,disabled:upgradeBusy||sourceBusy||reconcilingHandoff,onClick:()=>void runCheck()},checkBusy?translate('upgradeChecking'):translate('upgradeCheck')),
+         phase==='restart'&&hostHotSwitched&&h(Button,{'data-testid':'suite-upgrade-refresh',variant:'primary',onClick:reloadAppWindow},translate('upgradeRefreshUi')),
+         phase==='restart'&&!hostHotSwitched&&h(Button,{'data-testid':'suite-upgrade-restart-required',className:'omni-ui-btnRestartRequired',disabled:true},translate('upgradeRestartRequiredBtn')),
+         showRunButton&&h(Button,{'data-testid':'suite-upgrade-run',className:settledCheck&&!upgradeReceipt?'omni-ui-checkCtaReveal':undefined,variant:'primary',busy:upgradeBusy,disabled:upgradeBusy||checkBusy||sourceBusy,onClick:confirmFromCard},
+          upgradeBusy?translate('upgradeWorking'):((upgradeRow.retry?translate('upgradeRunRetryWithVersion'):translate('upgradeRunWithVersion')).replace('{version}',String(upgrade.latest.version)))))},
+        checkMotion==='checking'&&h('div',{className:'omni-ui-checkSweep','data-testid':'suite-upgrade-check-sweep','aria-hidden':'true'}));
        const sourceFeedback=()=>h(React.Fragment,null,
          sourceNotice==='stale'&&h(Banner,{tone:'warn',role:'status','data-testid':'suite-upgrade-source-stale'},
           h('div',{'className':'omni-ui-stack'},
@@ -735,13 +871,18 @@ export default {
            h('span',null,translate('updateSourceRefused')),
            sourceError&&h(DiagnosticDisclosure,{title:translate('technicalDetails'),text:sourceError,testId:'suite-upgrade-source-error-details'}))),
          sourceNotice==='unavailable'&&h(StatusLine,{tone:'warn','data-testid':'suite-upgrade-source-result'},translate('updateSourceUnavailable')));
-       const upgradeCard=!upgrade?null:(
+       const displayVersion=upgrade?.currentVersion||handoff?.from||'';
+       const displayChannelKey=wire.form?activeSegment:(handoff?.channel||activeSegment);
+       const displayChannelLabel=translate(CHANNEL_BADGES[displayChannelKey]??CHANNEL_BADGES[activeSegment]);
+       const inlineReconnecting=(reloadRead||(reconcilingHandoff&&!upgradeReceipt))&&!error;
+       const upgradeCard=!upgradeCardActive?null:(
         h(SettingsCard,{'data-testid':'suite-upgrade-card',title:h('span',{className:'omni-ui-cardTitleRow'},
          h('span',null,translate('upgradeRowTitle')),
-         h(Button,{type:'button',variant:'link','data-testid':'suite-upgrade-current-version',title:fillTemplate(translate('upgradeCurrentVersionTitle'),{version:upgrade.currentVersion}),onClick:unlockDeveloper},'v'+upgrade.currentVersion),
-         h(Badge,{tone:activeSegment==='public-stable'?'muted':'warn','data-testid':'suite-upgrade-channel-badge'},channelLabel),
-         checkedAt?h('span',{'data-testid':'suite-upgrade-checked',className:'omni-ui-cardMeta'},fillTemplate(translate('upgradeCheckedAt'),{time:checkedAt})):h('span',{className:'omni-ui-cardMeta'},translate('upgradeCheckedNever')))},
+         displayVersion&&h(Button,{type:'button',variant:'link','data-testid':'suite-upgrade-current-version',title:fillTemplate(translate('upgradeCurrentVersionTitle'),{version:displayVersion}),onClick:unlockDeveloper},'v'+displayVersion),
+         h(Badge,{tone:displayChannelKey==='public-stable'?'muted':'warn','data-testid':'suite-upgrade-channel-badge'},displayChannelLabel),
+         checkedAt?h('span',{'data-testid':'suite-upgrade-checked',className:'omni-ui-cardMeta'+(settledCheck?' omni-ui-checkTimeFlash':'')},fillTemplate(translate('upgradeCheckedAt'),{time:checkedAt})):h('span',{className:'omni-ui-cardMeta'},translate('upgradeCheckedNever')))},
          h('ul',{'data-testid':'suite-upgrade-status','className':'omni-ui-list omni-ui-list--flush'},upgradeStatusRowEl()),
+         inlineReconnecting&&h(StatusLine,{tone:'loading',role:'status','data-testid':'suite-read-reconnecting'},translate(upgradeBusy?'statusUpgradingHint':'statusRecheckingHint')),
          checkFailure&&h('div',{'data-testid':'suite-upgrade-check-failure'},h(StatusLine,{tone:'warn',role:'alert'},translate('checkFailed'))),
          modeMismatchVisible&&h('div',{'data-testid':'suite-upgrade-mode-mismatch'},h(StatusLine,{tone:'warn'},translate('upgradeModeMismatch').replace('{mode}',String(modeWord(upgrade.mode)??upgrade.mode)))),
          actionableCount>0&&h('div',{'data-testid':'suite-upgrade-refusal-actionable','className':'omni-ui-stack'},
@@ -752,20 +893,25 @@ export default {
             h('ul',null,group.items.map(item=>h('li',{key:item.directory},fillTemplate(translate('upgradeRowCandidateInvalid'),{version:maskDirName(item.directory),reason:refusalWords(group.code)}))))))))),
          h('div',{'data-testid':'suite-upgrade-public-channel',className:'omni-ui-stack'},
           h('span',{className:'omni-ui-label'},translate('upgradePublicChannelLabel')),
-          h(CapsuleSwitch,{'aria-label':translate('upgradePublicChannelLabel'),disabled:sourceDisabled,value:internal?'':activeSegment,onChange:chooseSource,
-           options:[{id:'public-stable',label:translate('upgradeChannelPublicStable')},{id:'public-beta',label:translate('upgradeChannelPublicBeta')}]}),
-          h('p',{className:'omni-ui-hint'},translate(internal?'upgradeInternalOverrideHint':activeSegment==='public-beta'?'upgradePublicBetaHint':'upgradePublicStableHint')),
+          h(CapsuleSwitch,{'aria-label':translate('upgradePublicChannelLabel'),disabled:sourceDisabled,value:activeSegment,onChange:chooseSource,
+           options:[{id:'public-stable',label:translate('upgradeChannelPublicStable')},{id:'public-beta',label:translate('upgradeChannelPublicBeta')}],
+           secondaryOptions:[{id:'private-repo',label:translate('devSourceInternalBeta')},{id:'local',label:translate('devSourceInternalDev')}],
+           secondaryExpanded:devModeVisible,secondaryTestId:'suite-upgrade-source'}),
+          h('p',{className:'omni-ui-hint'},translate(({local:'upgradeInternalLocalHint','private-repo':'upgradeInternalBetaHint','public-beta':'upgradePublicBetaHint'})[activeSegment]??'upgradePublicStableHint')),
           !sourceReady&&h(StatusLine,{tone:'warn'},translate('updateSourceUnavailable')),
           (!internal||!developer)&&sourceFeedback())));
        // ── PAGE-04 Status Card (loading / read error) ─────────────────────────────────────────────────
-       const statusCard=error
+       const statusCard=reloadRead&&!upgradeCardActive
+        ?h(SettingsCard,{'data-testid':'suite-status-card',title:translate('statusCardTitle'),badge:h(Badge,{tone:'muted'},translate('statusCardReconnecting'))},
+          h(StatusLine,{tone:'loading',role:'status','data-testid':'suite-read-reconnecting'},translate(upgradeBusy?'statusUpgradingHint':'statusRecheckingHint')))
+        :error
         ?h(SettingsCard,{'data-testid':'suite-status-card',title:translate('statusCardTitle'),badge:h(Badge,{tone:'err'},translate('statusCardErrorBadge'))},
           h('div',{'data-testid':'suite-read-failure','className':'omni-ui-stack'},
            h(Banner,{tone:'err',role:'alert'},translate('readFailed')),
            h(ActionGroup,{align:'start'},
             h(Button,{'data-testid':'suite-read-retry',variant:'default',size:'sm',busy:retryBusy,onClick:()=>void retryRead()},retryBusy?translate('retryingRead'):translate('retryRead'))),
            h(DiagnosticDisclosure,{title:translate('technicalDetails'),text:String(error),testId:'suite-read-error-details',preTestId:'suite-read-error-raw'})))
-        :(!state&&!components&&!upgrade
+        :(!state&&!components&&!upgradeCardActive
          ?h(SettingsCard,{'data-testid':'suite-status-card',title:translate('statusCardTitle'),badge:h(Badge,{tone:'muted'},translate('statusCardReadingBadge'))},
            h('div',{'data-testid':'suite-read-pending','className':'omni-ui-stack'},
             h(StatusLine,{tone:'loading'},translate('waitingHost')),
@@ -805,9 +951,7 @@ export default {
        // ── PANEL-03 Block ①: BLOCK-01 Update Source Card ─────────────────────────────────────────────
        const updateSourceBlock=()=>h(SettingsCard,{'data-testid':'suite-update-source-card',title:translate('devInternalSourceTitle')},
         h('div',{className:'omni-ui-stack'},
-         h('div',{'data-testid':'suite-upgrade-source'},h(CapsuleSwitch,{'aria-label':translate('devInternalSourceTitle'),disabled:sourceDisabled,
-          value:internal?activeSegment:'',onChange:chooseSource,options:[{id:'private-repo',label:translate('devSourceInternalBeta')},{id:'local',label:translate('devSourceInternalDev')}]})),
-         !internal&&h('p',{className:'omni-ui-hint'},translate('devInternalInactiveHint')),
+         !internal&&h('p',{className:'omni-ui-hint'},fillTemplate(translate('devInternalInactiveHint'),{channel:channelLabel})),
          internal&&sourceFeedback(),
          activeSegment==='private-repo'&&h('div',{'data-testid':'suite-upgrade-source-github',className:'omni-ui-stack'},
           h(FormGrid,{columns:'2'},
@@ -883,7 +1027,7 @@ export default {
         h(Disclosure,{
          'data-testid':'suite-technical-details',
          title:translate('technicalDetailsToggle'),
-         defaultOpen:Boolean(upgradeReceipt&&String(upgradeReceipt.code??'')!=='SUITE_UPGRADE_RESTART_REQUIRED')
+         defaultOpen:phase==='failed'
         },
          upgradeDetails.length>0&&h(KeyValueList,{'data-testid':'suite-upgrade-kv',items:[...upgradeDetails,
           {label:translate('devTechActive'),value:channelLabel+' ('+activeSegment+')'},
@@ -939,6 +1083,47 @@ export default {
        return h('div',{'data-testid':'suite-development-manager','className':'omni-ui-tokens omni-ui-pageContent'},
         statusCard,upgradeCard,noticesCard,componentsCard,developerCard);
       }
+      function SidebarUpdate({wide,t}){
+       const {upgrade,channel,receipt,install,navigation,handoff}=React.useSyncExternalStore(subscribeUpdate,getUpdate,getUpdate);
+       const reconcilingHandoff=!install&&!receiptPhase(receipt)&&Boolean(handoff)&&(!upgrade||(upgrade.lastInstall?.phase==='installing'&&upgrade.lastInstall?.target===handoff.target));
+       const phase=install?'busy':receiptPhase(receipt)??(reconcilingHandoff?'reconciling':'available');
+       const latest=upgrade?.latest;
+       if(phase==='available'&&(!latest?.version||sourceChanged(upgrade.checkedSource)))return null;
+       const hostHotSwitched=phase==='restart'&&Boolean(receipt?.target)&&Boolean(upgrade?.currentVersion)&&upgrade.currentVersion===receipt.target;
+       const values={version:install?.version??receipt?.target??handoff?.target??latest?.version??'',current:upgrade?.currentVersion??handoff?.from??''};
+       const words={
+        available:['warn','sidebarUpdateAvailable','sidebarUpdateTitle','sidebarUpdateDetail'],
+        busy:['busy','sidebarUpdateBusy','sidebarUpdateBusy',install?.staged===false?'upgradeDownloading':'sidebarUpdateProgress'],
+        reconciling:['busy','upgradeReconcilingTitle','upgradeReconcilingTitle','upgradeReconcilingDetail'],
+        restart:hostHotSwitched
+         ?['ok','sidebarUpdateHotSwitched','sidebarUpdateHotSwitchedTitle','sidebarUpdateHotSwitchedDetail']
+         :['ok','sidebarUpdateReady','sidebarUpdateRestart','upgradeDetailInstalled'],
+        submitted:['neutral','upgradeRowSubmitted','upgradeRowSubmitted','upgradeDetailSubmitted'],
+        unknown:['neutral','upgradeRowUnconfirmed','upgradeRowUnconfirmed','upgradeDetailUnconfirmed'],
+        failed:['err','sidebarUpdateFailed','sidebarUpdateFailed',receipt?.code==='UPGRADE_PROFILE_STORE_MISMATCH'?'upgradeDetailStoreMismatch':'sidebarUpdateFailedDetail'],
+       };
+       const [tone,label,title,description]=words[phase];
+       const word=key=>fillTemplate(t(key),values);
+       return h(SidebarUpdateAction,{wide,tone,label:word(label),title:word(title),description:word(description),
+        version:phase==='available'?(values.current?values.current+' → '+values.version:values.version):values.version,
+        badge:h(Badge,{tone:channel==='public-stable'?'muted':'warn'},t(CHANNEL_BADGES[channel])),
+        progress:phase==='busy'||phase==='reconciling'?'indeterminate':undefined,progressLabel:word(label),
+        testId:'suite-sidebar-update',popoverTestId:'suite-sidebar-update-dialog'},close=>h(ActionGroup,null,
+         phase==='available'&&h(Button,{variant:'primary',size:'sm','data-testid':'suite-sidebar-update-install',onClick:()=>{
+          close();confirmUpgrade(latest,values.current,channel,upgrade.checkedSource,{translate:t});
+         }},t('sidebarUpdateInstall')),
+         phase==='restart'&&hostHotSwitched&&h(Button,{variant:'primary',size:'sm','data-testid':'suite-sidebar-update-refresh',onClick:()=>{
+          close();reloadAppWindow();
+         }},t('upgradeRefreshUi')),
+         phase==='restart'&&!hostHotSwitched&&h(Button,{size:'sm',className:'omni-ui-btnRestartRequired',disabled:true,'data-testid':'suite-sidebar-update-restart'},t('upgradeRestartRequiredBtn')),
+         navigation&&h(Button,{size:'sm','data-testid':'suite-sidebar-update-settings',onClick:()=>{
+          close();navigation.openBundle('@omnisurge/dsh-suite');
+         }},t('sidebarUpdateSettings')),
+         h(Button,{variant:'ghost',size:'sm','data-testid':'suite-sidebar-update-close',onClick:close},t(phase==='restart'?'sidebarUpdateAcknowledge':'upgradeCancel'))));
+      }
+      // Public optional Client service; it changes the active bundle without changing the ongoing session.
+      ctx.inject(['pluginNavigation'],inner=>{publishUpdate({navigation:inner.pluginNavigation});return()=>publishUpdate({navigation:null});});
+      ctx.slots.inject('sidebar.footer.action',()=>ctx.slots.register({name:'sidebar.footer.action',id:'omnisurge-suite-update',locale:NS,label:'sidebarUpdateSettings'},SidebarUpdate));
       ctx.slots.inject('plugins.bundle.config',()=>ctx.slots.register({name:'plugins.bundle.config',key:'@omnisurge/dsh-suite',locale:NS},Manager));
      });
      return ()=>contribution?.dispose?.();

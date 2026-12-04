@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -72,12 +72,30 @@
     "./mcp-disclosure-types": {
       "types": "./lib/mcp-disclosure-types.d.ts",
       "default": "./lib/mcp-disclosure-types.js"
+    },
+    "./acp-types": {
+      "types": "./lib/acp-types.d.ts",
+      "default": "./lib/acp-types.js"
     }
   },
   "files": [
     "ATTRIBUTION-effort-slider.md",
     "components",
     "cordis.patch.yml",
+    "lib/acp-permission.d.ts",
+    "lib/acp-permission.js",
+    "lib/acp-presets.d.ts",
+    "lib/acp-presets.js",
+    "lib/acp-protocol.d.ts",
+    "lib/acp-protocol.js",
+    "lib/acp-service.d.ts",
+    "lib/acp-service.js",
+    "lib/acp-store.d.ts",
+    "lib/acp-store.js",
+    "lib/acp-tools.d.ts",
+    "lib/acp-tools.js",
+    "lib/acp-types.d.ts",
+    "lib/acp-types.js",
     "lib/agent-teams.d.ts",
     "lib/agent-teams.js",
     "lib/ambient.d.ts",
@@ -257,7 +275,7 @@
         "win32",
         "linux"
       ],
-      "note": "Suite 0.5.1 stable release targets macOS DSH 0.2.2-rc.5; macOS isolated loopback native GUI G5 (verify:gui) and full promotion/release gate receipts are recorded in docs/evidence/release-0.5.1.md. Production Desktop online-upgrade G5, Windows/Linux G6b and real external providers remain unverified; NAS execution is frozen by ADR0048. Earlier 0.5.1-1, 0.5.0, 0.4.0 and rc.3 results are historical only."
+      "note": "Suite 0.5.2 stable release (zero-drift promotion from 0.5.2-6) targets macOS DSH 0.2.2-rc.5; macOS isolated loopback native GUI G5 (verify:gui), check:promote equivalence, and release gate receipts are recorded in docs/evidence/release-0.5.2.md. Windows/Linux G6b remain unverified; NAS execution is frozen by ADR0048. Earlier 0.5.2-6, 0.5.2-5, 0.5.2-4, 0.5.2-3, 0.5.2-2, 0.5.2-1, 0.5.1, 0.5.0, 0.4.0 and rc.3 results are historical only."
     }
   },
   "dependencies": {

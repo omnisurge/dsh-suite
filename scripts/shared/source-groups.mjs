@@ -24,6 +24,12 @@ export const GROUP={
   'secret-input/locale.js':'client',
   'secret-input/panel.js':'client',
   'secret-input/client.js':'client',
+  'acp/event-projection.js':'shared',
+  'acp/agent-emblem.js':'client',
+  'acp/locale.js':'client',
+  'acp/task-card-node.js':'client',
+  'acp/settings-card.js':'client',
+  'acp/client.js':'client',
   'teams/client.js':'client',
   'teams/notes-editor.js':'client',
   'teams/notes-approval.js':'client',
@@ -130,6 +136,15 @@ export const GROUP={
   // ADR-136: Host-owned pending secret prompt service, ephemeral store, and request_secret/run_with_secret tools.
   'secret-input-service.ts':'host',
   'secret-input-tool.ts':'host',
+  // ADR-138: Host-owned external ACP delegation pool, protocol, permission guardrails, and agent tools.
+  'acp-presets.ts':'host',
+  'acp-store.ts':'host',
+  'acp-protocol.ts':'host',
+  'acp-permission.ts':'host',
+  'acp-service.ts':'host',
+  'acp-tools.ts':'host',
+  // ADR-138: Shared ACP delegation contracts (no node:*, no React, no SDK runtime imports).
+  'acp-types.ts':'shared',
 
   'development.ts':'host',
   // ADR-068: the release fetcher is Host-only (node:fs/node:crypto, network, the credentials seam); the

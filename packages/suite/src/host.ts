@@ -38,6 +38,26 @@ import {registerSshTools} from './ssh-tool.js';
 import type {SshConnectionDraft,SshConnectionsCatalog,SshDeleteResult,SshNoteReference,SshSaveMode,SshSaveResult,SshTestInput,SshTestResult,SshTrustHostKeyInput} from './ssh-types.js';
 import {createSecretInputService,type CredentialsServiceLike as SecretCredentialsServiceLike,type SecretInputService} from './secret-input-service.js';
 import {registerSecretInputTools} from './secret-input-tool.js';
+import {createAcpService,type AcpCredentialProviderLike,type AcpService} from './acp-service.js';
+import {registerAcpTools} from './acp-tools.js';
+import type {
+ AcpAgentDeleteRequest,
+ AcpAgentDeleteResult,
+ AcpAgentSaveRequest,
+ AcpAgentSaveResult,
+ AcpAgentsCatalog,
+ AcpCancelRunRequest,
+ AcpCancelRunResult,
+ AcpDecidePermissionRequest,
+ AcpDecidePermissionResult,
+ AcpInspectCredentialRefRequest,
+ AcpInspectCredentialRefResult,
+ AcpProbeAgentRequest,
+ AcpProbeAgentResult,
+ AcpRunsStreamFrame,
+ AcpSettingsUpdateRequest,
+ AcpSettingsUpdateResult,
+} from './acp-types.js';
 import {SECRET_POSIX_REF_RE} from './secret-input-types.js';
 import type {SecretInspectRefResponse,SecretManagedPreset,SecretRejectRequest,SecretRejectResponse,SecretRequestsStreamFrame,SecretSubmitRequest,SecretSubmitResponse} from './types.js';
 import {SSH_PROMPT_ORDER,SSH_PROMPT_SECTION,sshSectionTextSync} from './ssh-prompt.js';
@@ -136,6 +156,8 @@ export class SuiteDevelopment extends TypertRemoteService {
  private readonly sshService:SshService;
  /** ADR-136: Host-owned pending secret prompts and session-scoped ephemeral secret store. */
  private readonly secretInputService:SecretInputService;
+ /** ADR-138: Host-owned ACP external coding assistant process pool, permission guardrails, and session durability. */
+ private readonly acpService:AcpService;
  /** ADR-130: volatile switch and latest assembly observation for PTC `tools:sdk` dedup. */
  private readonly ptcSdkDedupConfig:()=>boolean;
  private ptcSdkDedupLastRun:PtcSdkDedupStats|null=null;
@@ -175,6 +197,11 @@ export class SuiteDevelopment extends TypertRemoteService {
    this.secretInputService=createSecretInputService({
     credentials:()=>this.ctx.get('credentials') as SecretCredentialsServiceLike|undefined,
     managedPresets:()=>this.secretManagedPresets(config),
+   });
+   this.acpService=createAcpService({
+    ctx:this.ctx,
+    profileDir:()=>this.profileDir(),
+    credentials:()=>this.ctx.get('credentials') as AcpCredentialProviderLike|undefined,
    });
    this.ocrConfig=()=>normalizeOcrConfig(config?.multimodal);
   // ADR-062：极限模式的权威事实搬到 agent-teams 行（卡片自己拥有它编辑的配置），套件行不再持有它。
@@ -285,14 +312,18 @@ export class SuiteDevelopment extends TypertRemoteService {
   ctx.effect(()=>async()=>{
    this.closing=true;this.abort.abort();this.componentAbort.abort();this.upgradeAbort.abort();this.skillsAbort.abort();
    this.secretInputService.dispose();
+   const acpDispose=this.acpService.dispose();
    // Package transactions belong to PluginManager and may await this fiber's disposal.
    // Signal cancellation, but never await that same reload transaction from its disposer.
-   await this.pending;
+   await Promise.all([this.pending,acpDispose]);
   },'suite manager: cancel owned compiler/component/upgrade request; await compiler cleanup');
   ctx.on('session/disposed' as never,(session:unknown)=>{
    const rec=session as {id?:unknown;header?:{id?:unknown}}|undefined;
    const sessionId=typeof rec?.header?.id==='string'&&rec.header.id.trim().length>0?rec.header.id.trim():(typeof rec?.id==='string'?rec.id.trim():'');
-   if(sessionId)this.secretInputService.clearSession(sessionId);
+   if(sessionId){
+    this.secretInputService.clearSession(sessionId);
+    void this.acpService.clearSession(sessionId);
+   }
   },{global:true});
   // The boot sentinel is written once this Suite actually loads, and a previous generation that never
   // reached readiness turns into one row-level recovery. Nothing here writes outside the Suite's own
@@ -383,6 +414,7 @@ export class SuiteDevelopment extends TypertRemoteService {
    });
    ctx.effect(()=>registerSshTools(ctx,this.sshService),'omnisurge: ssh agent tools');
    ctx.effect(()=>registerSecretInputTools(ctx,this.secretInputService),'omnisurge: secret input agent tools');
+   ctx.effect(()=>registerAcpTools(ctx,this.acpService),'omnisurge: acp delegation agent tools');
    ctx.effect(()=>registerMcpDisclosureTools(ctx,{
     searchTools:(input,agent)=>this.mcpDisclosure.searchTools(input,agent as DisclosureAgentLike|undefined),
     loadTools:(agent,input)=>this.mcpDisclosure.loadTools(agent as DisclosureAgentLike|undefined,input),
@@ -1559,6 +1591,48 @@ export class SuiteDevelopment extends TypertRemoteService {
  @Remote
  async inspectSecretCredentialRef(ref:string):Promise<SecretInspectRefResponse>{
   return this.secretInputService.inspectCredentialRef(ref);
+ }
+ @Remote
+ async acpAgentsCatalog():Promise<AcpAgentsCatalog>{
+  return this.acpService.catalog();
+ }
+ @Remote
+ async saveAcpAgent(request:AcpAgentSaveRequest):Promise<AcpAgentSaveResult>{
+  return this.acpService.saveAgent(request.agent);
+ }
+ @Remote
+ async deleteAcpAgent(request:AcpAgentDeleteRequest):Promise<AcpAgentDeleteResult>{
+  return this.acpService.deleteAgent(request.id);
+ }
+ @Remote
+ async updateAcpSettings(request:AcpSettingsUpdateRequest):Promise<AcpSettingsUpdateResult>{
+  return this.acpService.updateSettings(request);
+ }
+ @Remote
+ async probeAcpAgent(request:AcpProbeAgentRequest):Promise<AcpProbeAgentResult>{
+  return this.acpService.probeAgent(request.id,request.previewModel);
+ }
+ @Remote
+ async inspectAcpCredentialRef(request:AcpInspectCredentialRefRequest):Promise<AcpInspectCredentialRefResult>{
+  return this.acpService.inspectCredentialRef(request.ref);
+ }
+ @Remote({mode:'stream'})
+ followAcpRuns(signal?:AbortSignal):AsyncIterable<AcpRunsStreamFrame>{
+  return this.acpService.followRuns(combined(signal,this.skillsAbort.signal));
+ }
+ @Remote
+ async decideAcpPermission(request:AcpDecidePermissionRequest):Promise<AcpDecidePermissionResult>{
+  return this.acpService.decidePermission({
+   runId:request.runId,
+   requestId:request.requestId,
+   allow:request.allow,
+   ...(request.reason?{reason:request.reason}:{}),
+   actor:'human',
+  });
+ }
+ @Remote
+ async cancelAcpRun(request:AcpCancelRunRequest):Promise<AcpCancelRunResult>{
+  return this.acpService.cancelRun({runId:request.runId,enforceSession:false});
  }
 }
 /** Capture the configured release directory once per read; an explicitly blank value disables it. */

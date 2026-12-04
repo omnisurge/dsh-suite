@@ -6,10 +6,13 @@ import {CLIENT_CHECK_TIMEOUT_MS,CLIENT_READ_TIMEOUT_MS,CLIENT_UPGRADE_TIMEOUT_MS
 import {assertRemoteEnvelope} from '../shared/client-remote.js';
 
 const reason=error=>error&&typeof error==='object'?String(error.code??error.name??'REMOTE_ERROR')+': '+String(error.message??error):String(error);
+const issueText=issue=>String(issue?.message??issue);
+const carrierLost=issue=>issue?.code==='gateway/internal'&&/client api: (?:omnisurgeSuiteDev\/(?:status|componentsStatus|upgradeStatus|upgradeSuite) failed:|Remote method omnisurgeSuiteDev\/(?:status|componentsStatus|upgradeStatus|upgradeSuite) is no longer mounted)/.test(issueText(issue));
+export const isSuiteReloadDisconnect=issue=>/^SUITE_(?:NAMESPACE_MISSING|REMOTE_LOST)\b/.test(issueText(issue))||issue?.code==='gateway/cancelled'||issue?.code==='gateway/offline'||issue?.code==='SUITE_REMOTE_TIMEOUT'||carrierLost(issue);
 
 export function createSuiteTransport({wire,remoteState,observedRuntime}){
  // 安装后的读回是有界重试：用对象而不是两个裸常量，保留可命中的 `attempts` 变异锚点。
- const UPGRADE_READBACK={attempts:12,delayMs:1000};
+ const UPGRADE_READBACK={attempts:5,delayMs:500,timeoutMs:2500}; // 5 × 2.5 s + 4 × 0.5 s at most.
  const call=async(method,...args)=>{
   const namespace=wire.namespace;
   if(!namespace||typeof namespace[method]!=='function')throw Error('SUITE_NAMESPACE_MISSING '+method+(remoteState.mountError?' (owned Remote mount failed: '+remoteState.mountError+')':' (the Host namespace is not mounted in this window)'));
@@ -53,8 +56,7 @@ export function createSuiteTransport({wire,remoteState,observedRuntime}){
   const receiptRecord=receipt&&receipt.lastInstall&&typeof receipt.lastInstall==='object'?receipt.lastInstall:null;
   const TRANSPORT_LOSS=new Set(['gateway/cancelled','SUITE_HOST_REFUSED','SUITE_REMOTE_TIMEOUT']);
   // The official client wraps both a disconnected carrier and a withdrawn endpoint in gateway/internal.
-  const carrierLost=refusalCode==='gateway/internal'&&/client api: (?:omnisurgeSuiteDev\/upgradeSuite failed:|Remote method omnisurgeSuiteDev\/upgradeSuite is no longer mounted)/.test(transport);
-  const heardVerdict=(code!==null&&!TRANSPORT_LOSS.has(code))||(refusalCode!==null&&!TRANSPORT_LOSS.has(refusalCode)&&!carrierLost);
+   const heardVerdict=(code!==null&&!TRANSPORT_LOSS.has(code))||(refusalCode!==null&&!TRANSPORT_LOSS.has(refusalCode)&&!carrierLost(failure));
   if(code==='SUITE_UPGRADE_RESTART_REQUIRED')return {state:'restart',code,operations,diagnostic,target:version,onDisk,activationUnconfirmed:unconfirmed,readback:false};
   if(heardVerdict&&code!==null)return {state:'failed',code,operations,diagnostic,target:version,onDisk:onDisk??null,activationUnconfirmed:false,readback:false};
   if(heardVerdict&&refusalCode!==null)return {state:'failed',code:refusalCode,operations,diagnostic,target:version,onDisk:onDisk??null,activationUnconfirmed:false,readback:false};
@@ -64,11 +66,11 @@ export function createSuiteTransport({wire,remoteState,observedRuntime}){
    return {state:'restart',code:'SUITE_UPGRADE_RESTART_REQUIRED',operations,diagnostic,target:version,onDisk,activationUnconfirmed:true,readback:false};
   if(!couldDispatch)return {state:'failed',code:'SUITE_NAMESPACE_MISSING',operations,diagnostic,target:version,onDisk:onDisk??null,activationUnconfirmed:false,readback:false};
   if(wire.namespace===null&&!heardVerdict)return {state:'submitted',code:'SUITE_UPGRADE_SUBMITTED',operations,diagnostic,target:version,onDisk:onDisk??null,activationUnconfirmed:true,readback:false};
-  const readbackBudget=heardVerdict?1:UPGRADE_READBACK.attempts;
+  const readbackBudget=UPGRADE_READBACK.attempts;
   const recordWrittenStatus=status=>status!==null&&typeof status==='object'&&status.lastInstall!==null&&typeof status.lastInstall==='object'?status.lastInstall:null;
   let installed=null,record=null,namespaceLost=false;
   for(let attempt=0;attempt<readbackBudget;attempt+=1){
-   try{const status=await callWithRuntimeRead('upgradeStatus');installed=status?.onDiskVersion===undefined?status?.currentVersion??null:status.onDiskVersion;record=status?.onDiskVersion&&status.onDiskVersion!==version?null:recordWrittenStatus(status);}
+   try{const status=await bounded(callWithRuntime,'upgradeStatus',UPGRADE_READBACK.timeoutMs,[]);installed=status?.onDiskVersion===undefined?status?.currentVersion??null:status.onDiskVersion;record=status?.onDiskVersion&&status.onDiskVersion!==version?null:recordWrittenStatus(status);}
    catch(issue){
     installed=null;record=null;
     if(/^SUITE_NAMESPACE_MISSING/.test(String((issue&&issue.message)||issue))){namespaceLost=true;break;}

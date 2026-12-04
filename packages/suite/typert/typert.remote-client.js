@@ -19,7 +19,7 @@ const _omnisurge_dsh_suite_omnisurgeSearxngSetup_check_result$schema = () => (_o
   'customEngines': z.string(),
   'timeoutMs': z.number(),
 }),
-  'credentialState': z.union([z.literal("unknown"), z.literal("not-required"), z.literal("configured"), z.literal("missing")]),
+  'credentialState': z.union([z.literal("unknown"), z.literal("missing"), z.literal("not-required"), z.literal("configured")]),
   'globalSelection': z.literal("unknown"),
   'codes': z.array(z.string()),
   'nextSteps': z.array(z.string()),
@@ -68,7 +68,7 @@ const _omnisurge_dsh_suite_omnisurgeSearxngSetup_checkSaved_result$schema = () =
   'customEngines': z.string(),
   'timeoutMs': z.number(),
 }),
-  'credentialState': z.union([z.literal("unknown"), z.literal("not-required"), z.literal("configured"), z.literal("missing")]),
+  'credentialState': z.union([z.literal("unknown"), z.literal("missing"), z.literal("not-required"), z.literal("configured")]),
   'globalSelection': z.literal("unknown"),
   'codes': z.array(z.string()),
   'nextSteps': z.array(z.string()),
@@ -108,7 +108,7 @@ const _omnisurge_dsh_suite_omnisurgeSearxngSetup_inspect_result$schema = () => (
   'customEngines': z.string(),
   'timeoutMs': z.number(),
 }),
-  'credentialState': z.union([z.literal("unknown"), z.literal("not-required"), z.literal("configured"), z.literal("missing")]),
+  'credentialState': z.union([z.literal("unknown"), z.literal("missing"), z.literal("not-required"), z.literal("configured")]),
   'globalSelection': z.literal("unknown"),
   'codes': z.array(z.string()),
   'nextSteps': z.array(z.string()),
@@ -119,6 +119,95 @@ const _omnisurge_dsh_suite_omnisurgeSearxngSetup_settingsOwner_result$schema = (
   'rowId': z.string(),
   'source': z.union([z.literal("plugin-manager"), z.literal("own-package")]),
   'diagnostic': z.union([z.literal(null), z.string()]),
+}))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_acpAgentsCatalog_result$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_acpAgentsCatalog_result$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_acpAgentsCatalog_result$schema$value ??= z.object({
+  'available': z.boolean().readonly(),
+  'code': z.union([z.literal(null), z.string()]).readonly(),
+  'message': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'settings': z.object({
+  'leadAgentAutoApproveWorkspace': z.boolean().readonly(),
+  'cardAppearance': z.union([z.literal("satin"), z.literal("aurora")]).readonly(),
+}).readonly(),
+  'agents': z.array(z.object({
+  'id': z.string().readonly(),
+  'builtIn': z.boolean().readonly(),
+  'enabled': z.boolean().readonly(),
+  'displayName': z.string().readonly(),
+  'emblem': z.string().readonly(),
+  'iconDataUrl': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'command': z.string().readonly(),
+  'args': z.array(z.string()).readonly(),
+  'env': z.record(z.string(), z.string()).readonly(),
+  'credentialBindings': z.array(z.object({
+  'envVar': z.string().readonly(),
+  'credentialRef': z.string().readonly(),
+  'configured': z.boolean().readonly(),
+  'dangling': z.boolean().readonly(),
+  'writable': z.boolean().readonly(),
+})).readonly(),
+  'recommendedCredentials': z.array(z.string()).readonly(),
+  'installHints': z.array(z.string()).readonly(),
+  'defaultMode': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'defaultModel': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'defaultConfigOptions': z.union([z.undefined(), z.record(z.string(), z.union([z.string(), z.literal(false), z.literal(true)]))]).readonly().optional(),
+  'note': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'detected': z.boolean().readonly(),
+  'resolvedCommand': z.union([z.literal(null), z.string()]).readonly(),
+  'detectedSource': z.union([z.literal(null), z.literal("path"), z.literal("explicit"), z.literal("common-dir"), z.literal("app-bundle"), z.literal("managed")]).readonly(),
+  'hasDanglingCredentials': z.boolean().readonly(),
+  'danglingRefs': z.array(z.string()).readonly(),
+  'probe': z.union([z.literal("ready"), z.literal("failed"), z.literal("detected"), z.literal("missing")]).readonly(),
+  'probeMessage': z.union([z.literal(null), z.string()]).readonly(),
+  'readiness': z.union([z.literal("ready"), z.literal("failed"), z.literal("missing"), z.literal("auth_required"), z.literal("unreachable"), z.literal("unverified")]).readonly(),
+  'probeCode': z.union([z.literal(null), z.string()]).readonly(),
+  'probeDetail': z.union([z.literal(null), z.string()]).readonly(),
+  'authMethods': z.array(z.object({
+  'id': z.string().readonly(),
+  'name': z.union([z.undefined(), z.string()]).readonly().optional(),
+})).readonly(),
+  'discoveredOptions': z.array(z.object({
+  'id': z.string().readonly(),
+  'name': z.string().readonly(),
+  'description': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'category': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'type': z.union([z.literal("boolean"), z.literal("select")]).readonly(),
+  'currentValue': z.union([z.undefined(), z.string(), z.literal(false), z.literal(true)]).readonly().optional(),
+  'options': z.union([z.undefined(), z.array(z.object({
+  'value': z.string().readonly(),
+  'name': z.string().readonly(),
+  'description': z.union([z.undefined(), z.string()]).readonly().optional(),
+}))]).readonly().optional(),
+  'groups': z.union([z.undefined(), z.array(z.object({
+  'group': z.string().readonly(),
+  'name': z.string().readonly(),
+  'options': z.array(z.object({
+  'value': z.string().readonly(),
+  'name': z.string().readonly(),
+  'description': z.union([z.undefined(), z.string()]).readonly().optional(),
+})).readonly(),
+}))]).readonly().optional(),
+  'fallbackKind': z.union([z.undefined(), z.literal("mode"), z.literal("model")]).readonly().optional(),
+})).readonly(),
+  'probedAt': z.union([z.literal(null), z.number()]).readonly(),
+  'protocolVersion': z.union([z.literal(null), z.number()]).readonly(),
+  'capabilities': z.union([z.literal(null), z.object({
+  'loadSession': z.boolean().readonly(),
+  'resumeSession': z.boolean().readonly(),
+})]).readonly(),
+  'lastError': z.union([z.undefined(), z.literal(null), z.object({
+  'code': z.string().readonly(),
+  'message': z.string().readonly(),
+  'at': z.number().readonly(),
+  'source': z.union([z.literal("probe"), z.literal("run")]).readonly(),
+})]).readonly().optional(),
+  'recoveryHint': z.union([z.undefined(), z.literal(null), z.string()]).readonly().optional(),
+})).readonly(),
+  'knownCredentialRefs': z.array(z.object({
+  'ref': z.string().readonly(),
+  'configured': z.boolean().readonly(),
+  'writable': z.boolean().readonly(),
+})).readonly(),
 }))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_addMcpServer_parameter_0$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_addMcpServer_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_addMcpServer_parameter_0$schema$value ??= z.object({
@@ -267,15 +356,28 @@ const _omnisurge_dsh_suite_omnisurgeSuiteDev_build_result$schema = () => (_omnis
   'code': z.union([z.literal("RELEASE_PACKAGE"), z.literal("HMR_ENABLED"), z.literal("HMR_UNCONFIRMED"), z.literal("HOST_PROTOCOL_OLD")]),
 }).describe('Machine-readable fact only: wording and language belong to the Client that renders it.'),
 }))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_cancelAcpRun_parameter_0$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_cancelAcpRun_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_cancelAcpRun_parameter_0$schema$value ??= z.object({
+  'runId': z.string().readonly(),
+}))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_cancelAcpRun_result$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_cancelAcpRun_result$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_cancelAcpRun_result$schema$value ??= z.object({
+  'ok': z.boolean().readonly(),
+  'code': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'message': z.union([z.undefined(), z.string()]).readonly().optional(),
+}))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_checkRelease_parameter_0$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_checkRelease_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_checkRelease_parameter_0$schema$value ??= z.union([z.undefined(), z.string()]))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_checkRelease_result$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_checkRelease_result$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_checkRelease_result$schema$value ??= z.object({
+  'upToDate': z.union([z.undefined(), z.literal(false), z.literal(true)]).optional(),
+  'devUpdateUnlocked': z.union([z.undefined(), z.literal(false), z.literal(true)]).optional(),
   'mode': z.union([z.literal("release"), z.literal("source")]),
   'currentVersion': z.string().describe('The running Suite manifest. May be unreadable during an official replacement; distinct from the disk.'),
   'onDiskVersion': z.union([z.undefined(), z.literal(null), z.string()]).optional().describe('The version the profile actually holds on disk, or null when it cannot be read. The Client uses this to keep an earlier durable install record from becoming a permanent restart banner after an external (official CLI) update.'),
   'releaseDirectory': z.string(),
   'latest': z.union([z.literal(null), z.object({
+  'staged': z.union([z.undefined(), z.literal(false), z.literal(true)]).optional(),
   'version': z.string(),
   'filename': z.string(),
   'directory': z.string(),
@@ -383,6 +485,29 @@ const _omnisurge_dsh_suite_omnisurgeSuiteDev_createSkill_result$schema = () => (
   'name': z.string(),
   'scope': z.union([z.literal("user"), z.literal("project")]),
   'applied': z.union([z.literal("pending"), z.literal("live")]),
+}))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_decideAcpPermission_parameter_0$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_decideAcpPermission_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_decideAcpPermission_parameter_0$schema$value ??= z.object({
+  'runId': z.string().readonly(),
+  'requestId': z.string().readonly(),
+  'allow': z.boolean().readonly(),
+  'reason': z.union([z.undefined(), z.string()]).readonly().optional(),
+}))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_decideAcpPermission_result$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_decideAcpPermission_result$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_decideAcpPermission_result$schema$value ??= z.object({
+  'ok': z.boolean().readonly(),
+  'code': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'message': z.union([z.undefined(), z.string()]).readonly().optional(),
+}))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteAcpAgent_parameter_0$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteAcpAgent_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_deleteAcpAgent_parameter_0$schema$value ??= z.object({
+  'id': z.string().readonly(),
+}))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteAcpAgent_result$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteAcpAgent_result$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_deleteAcpAgent_result$schema$value ??= z.object({
+  'ok': z.boolean().readonly(),
+  'code': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'message': z.union([z.undefined(), z.string()]).readonly().optional(),
 }))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteEnvironmentNoteEntry_parameter_0$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteEnvironmentNoteEntry_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_deleteEnvironmentNoteEntry_parameter_0$schema$value ??= z.string())
@@ -603,6 +728,75 @@ const _omnisurge_dsh_suite_omnisurgeSuiteDev_environmentNotes_result$schema = ()
   'id': z.union([z.undefined(), z.string()]).optional(),
   'message': z.union([z.undefined(), z.string()]).optional(),
 }))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_followAcpRuns_result$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_followAcpRuns_result$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_followAcpRuns_result$schema$value ??= z.object({
+  'type': z.literal("snapshot").readonly(),
+  'revision': z.number().readonly(),
+  'runs': z.array(z.object({
+  'runId': z.string().readonly(),
+  'acpSessionId': z.union([z.literal(null), z.string()]).readonly(),
+  'childSessionId': z.union([z.literal(null), z.string()]).readonly(),
+  'parentSessionId': z.string().readonly(),
+  'anchorSeq': z.number().readonly(),
+  'agentId': z.string().readonly(),
+  'agentName': z.string().readonly(),
+  'emblem': z.string().readonly(),
+  'title': z.string().readonly(),
+  'cwd': z.string().readonly(),
+  'status': z.union([z.literal("waiting"), z.literal("done"), z.literal("running"), z.literal("error"), z.literal("stopped")]).readonly(),
+  'waitingKind': z.union([z.undefined(), z.literal("manual"), z.literal("assistant"), z.literal("hardguard")]).readonly().optional(),
+  'activityPhase': z.union([z.literal("idle"), z.literal("thinking"), z.literal("tool"), z.literal("responding"), z.literal("waiting_approval")]).readonly(),
+  'summary': z.string().readonly(),
+  'steps': z.array(z.object({
+  'id': z.string().readonly(),
+  'status': z.union([z.literal("running"), z.literal("ok"), z.literal("warn"), z.literal("err")]).readonly(),
+  'kind': z.string().readonly(),
+  'detail': z.string().readonly(),
+  'meta': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'startedAt': z.union([z.undefined(), z.number()]).readonly().optional(),
+  'elapsedMs': z.union([z.undefined(), z.number()]).readonly().optional(),
+})).readonly(),
+  'outputTail': z.string().readonly(),
+  'errorCode': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'errorMessage': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'pendingPermission': z.union([z.literal(null), z.object({
+  'requestId': z.string().readonly(),
+  'kind': z.string().readonly(),
+  'title': z.string().readonly(),
+  'detail': z.string().readonly(),
+  'targetPath': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'commandLine': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'hardguard': z.boolean().readonly(),
+  'hardguardReason': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'leadAgentEligible': z.boolean().readonly(),
+  'waitingKind': z.union([z.literal("manual"), z.literal("assistant"), z.literal("hardguard")]).readonly(),
+  'createdAt': z.number().readonly(),
+})]).readonly(),
+  'startedAt': z.number().readonly(),
+  'updatedAt': z.number().readonly(),
+  'lastEventAt': z.number().readonly(),
+  'lastEventKind': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'eventCount': z.number().readonly(),
+  'idleMs': z.union([z.undefined(), z.number()]).readonly().optional(),
+  'turnCount': z.number().readonly(),
+  'stopReason': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'revision': z.number().readonly(),
+  'usage': z.union([z.undefined(), z.object({
+  'inputTokens': z.union([z.undefined(), z.number()]).readonly().optional(),
+  'outputTokens': z.union([z.undefined(), z.number()]).readonly().optional(),
+  'totalTokens': z.union([z.undefined(), z.number()]).readonly().optional(),
+  'thoughtTokens': z.union([z.undefined(), z.number()]).readonly().optional(),
+  'cachedReadTokens': z.union([z.undefined(), z.number()]).readonly().optional(),
+  'costUsd': z.union([z.undefined(), z.number()]).readonly().optional(),
+})]).readonly().optional(),
+  'thoughtTail': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'plan': z.union([z.undefined(), z.array(z.object({
+  'content': z.string().readonly(),
+  'status': z.string().readonly(),
+  'priority': z.union([z.undefined(), z.string()]).readonly().optional(),
+}))]).readonly().optional(),
+})).readonly(),
+}))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_followSecretRequests_result$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_followSecretRequests_result$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_followSecretRequests_result$schema$value ??= z.object({
   'type': z.literal("snapshot"),
@@ -661,6 +855,17 @@ const _omnisurge_dsh_suite_omnisurgeSuiteDev_healScan_result$schema = () => (_om
   'attempts': z.number().describe('How many times this Suite attempted the containment. Retries are bounded, never a loop.'),
   'acknowledged': z.boolean().describe('The user has seen this notice and dismissed it; a dismissed notice is never shown again.'),
 })))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectAcpCredentialRef_parameter_0$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectAcpCredentialRef_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_inspectAcpCredentialRef_parameter_0$schema$value ??= z.object({
+  'ref': z.string().readonly(),
+}))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectAcpCredentialRef_result$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectAcpCredentialRef_result$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_inspectAcpCredentialRef_result$schema$value ??= z.object({
+  'ref': z.string().readonly(),
+  'valid': z.boolean().readonly(),
+  'configured': z.boolean().readonly(),
+  'writable': z.boolean().readonly(),
+}))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectSecretCredentialRef_parameter_0$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectSecretCredentialRef_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_inspectSecretCredentialRef_parameter_0$schema$value ??= z.string())
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectSecretCredentialRef_result$schema$value
@@ -1079,6 +1284,65 @@ const _omnisurge_dsh_suite_omnisurgeSuiteDev_previewEnvironmentNotesMigration_re
 })]).optional(),
 })),
 }))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_probeAcpAgent_parameter_0$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_probeAcpAgent_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_probeAcpAgent_parameter_0$schema$value ??= z.object({
+  'id': z.string().readonly(),
+  'previewModel': z.union([z.undefined(), z.string()]).readonly().optional(),
+}))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_probeAcpAgent_result$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_probeAcpAgent_result$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_probeAcpAgent_result$schema$value ??= z.object({
+  'ok': z.boolean().readonly(),
+  'id': z.string().readonly(),
+  'code': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'message': z.string().readonly(),
+  'probe': z.union([z.literal("ready"), z.literal("failed"), z.literal("detected"), z.literal("missing")]).readonly(),
+  'detected': z.boolean().readonly(),
+  'resolvedCommand': z.union([z.literal(null), z.string()]).readonly(),
+  'detectedSource': z.union([z.literal(null), z.literal("path"), z.literal("explicit"), z.literal("common-dir"), z.literal("app-bundle"), z.literal("managed")]).readonly(),
+  'readiness': z.union([z.literal("ready"), z.literal("failed"), z.literal("missing"), z.literal("auth_required"), z.literal("unreachable"), z.literal("unverified")]).readonly(),
+  'probeCode': z.union([z.literal(null), z.string()]).readonly(),
+  'probeDetail': z.union([z.literal(null), z.string()]).readonly(),
+  'authMethods': z.array(z.object({
+  'id': z.string().readonly(),
+  'name': z.union([z.undefined(), z.string()]).readonly().optional(),
+})).readonly(),
+  'discoveredOptions': z.array(z.object({
+  'id': z.string().readonly(),
+  'name': z.string().readonly(),
+  'description': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'category': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'type': z.union([z.literal("boolean"), z.literal("select")]).readonly(),
+  'currentValue': z.union([z.undefined(), z.string(), z.literal(false), z.literal(true)]).readonly().optional(),
+  'options': z.union([z.undefined(), z.array(z.object({
+  'value': z.string().readonly(),
+  'name': z.string().readonly(),
+  'description': z.union([z.undefined(), z.string()]).readonly().optional(),
+}))]).readonly().optional(),
+  'groups': z.union([z.undefined(), z.array(z.object({
+  'group': z.string().readonly(),
+  'name': z.string().readonly(),
+  'options': z.array(z.object({
+  'value': z.string().readonly(),
+  'name': z.string().readonly(),
+  'description': z.union([z.undefined(), z.string()]).readonly().optional(),
+})).readonly(),
+}))]).readonly().optional(),
+  'fallbackKind': z.union([z.undefined(), z.literal("mode"), z.literal("model")]).readonly().optional(),
+})).readonly(),
+  'probedAt': z.union([z.literal(null), z.number()]).readonly(),
+  'protocolVersion': z.union([z.literal(null), z.number()]).readonly(),
+  'capabilities': z.union([z.literal(null), z.object({
+  'loadSession': z.boolean().readonly(),
+  'resumeSession': z.boolean().readonly(),
+})]).readonly(),
+  'lastError': z.union([z.undefined(), z.literal(null), z.object({
+  'code': z.string().readonly(),
+  'message': z.string().readonly(),
+  'at': z.number().readonly(),
+  'source': z.union([z.literal("probe"), z.literal("run")]).readonly(),
+})]).readonly().optional(),
+  'recoveryHint': z.union([z.undefined(), z.literal(null), z.string()]).readonly().optional(),
+}))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_probeMcpServer_parameter_0$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_probeMcpServer_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_probeMcpServer_parameter_0$schema$value ??= z.string())
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_probeMcpServer_result$schema$value
@@ -1227,6 +1491,108 @@ const _omnisurge_dsh_suite_omnisurgeSuiteDev_removeSkill_result$schema = () => (
   'name': z.string(),
   'scope': z.union([z.literal("user"), z.literal("project")]),
   'applied': z.union([z.literal("pending"), z.literal("live")]),
+}))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_saveAcpAgent_parameter_0$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_saveAcpAgent_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_saveAcpAgent_parameter_0$schema$value ??= z.object({
+  'agent': z.object({
+  'id': z.string().readonly(),
+  'builtIn': z.boolean().readonly(),
+  'enabled': z.boolean().readonly(),
+  'displayName': z.string().readonly(),
+  'emblem': z.string().readonly(),
+  'iconDataUrl': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'command': z.string().readonly(),
+  'args': z.array(z.string()).readonly(),
+  'env': z.record(z.string(), z.string()).readonly(),
+  'credentialBindings': z.array(z.object({
+  'envVar': z.string().readonly(),
+  'credentialRef': z.string().readonly(),
+})).readonly(),
+  'defaultMode': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'defaultModel': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'defaultConfigOptions': z.union([z.undefined(), z.record(z.string(), z.union([z.string(), z.literal(false), z.literal(true)]))]).readonly().optional(),
+  'note': z.union([z.undefined(), z.string()]).readonly().optional(),
+}).readonly(),
+}))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_saveAcpAgent_result$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_saveAcpAgent_result$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_saveAcpAgent_result$schema$value ??= z.object({
+  'ok': z.boolean().readonly(),
+  'code': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'message': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'agent': z.union([z.undefined(), z.object({
+  'id': z.string().readonly(),
+  'builtIn': z.boolean().readonly(),
+  'enabled': z.boolean().readonly(),
+  'displayName': z.string().readonly(),
+  'emblem': z.string().readonly(),
+  'iconDataUrl': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'command': z.string().readonly(),
+  'args': z.array(z.string()).readonly(),
+  'env': z.record(z.string(), z.string()).readonly(),
+  'credentialBindings': z.array(z.object({
+  'envVar': z.string().readonly(),
+  'credentialRef': z.string().readonly(),
+  'configured': z.boolean().readonly(),
+  'dangling': z.boolean().readonly(),
+  'writable': z.boolean().readonly(),
+})).readonly(),
+  'recommendedCredentials': z.array(z.string()).readonly(),
+  'installHints': z.array(z.string()).readonly(),
+  'defaultMode': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'defaultModel': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'defaultConfigOptions': z.union([z.undefined(), z.record(z.string(), z.union([z.string(), z.literal(false), z.literal(true)]))]).readonly().optional(),
+  'note': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'detected': z.boolean().readonly(),
+  'resolvedCommand': z.union([z.literal(null), z.string()]).readonly(),
+  'detectedSource': z.union([z.literal(null), z.literal("path"), z.literal("explicit"), z.literal("common-dir"), z.literal("app-bundle"), z.literal("managed")]).readonly(),
+  'hasDanglingCredentials': z.boolean().readonly(),
+  'danglingRefs': z.array(z.string()).readonly(),
+  'probe': z.union([z.literal("ready"), z.literal("failed"), z.literal("detected"), z.literal("missing")]).readonly(),
+  'probeMessage': z.union([z.literal(null), z.string()]).readonly(),
+  'readiness': z.union([z.literal("ready"), z.literal("failed"), z.literal("missing"), z.literal("auth_required"), z.literal("unreachable"), z.literal("unverified")]).readonly(),
+  'probeCode': z.union([z.literal(null), z.string()]).readonly(),
+  'probeDetail': z.union([z.literal(null), z.string()]).readonly(),
+  'authMethods': z.array(z.object({
+  'id': z.string().readonly(),
+  'name': z.union([z.undefined(), z.string()]).readonly().optional(),
+})).readonly(),
+  'discoveredOptions': z.array(z.object({
+  'id': z.string().readonly(),
+  'name': z.string().readonly(),
+  'description': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'category': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'type': z.union([z.literal("boolean"), z.literal("select")]).readonly(),
+  'currentValue': z.union([z.undefined(), z.string(), z.literal(false), z.literal(true)]).readonly().optional(),
+  'options': z.union([z.undefined(), z.array(z.object({
+  'value': z.string().readonly(),
+  'name': z.string().readonly(),
+  'description': z.union([z.undefined(), z.string()]).readonly().optional(),
+}))]).readonly().optional(),
+  'groups': z.union([z.undefined(), z.array(z.object({
+  'group': z.string().readonly(),
+  'name': z.string().readonly(),
+  'options': z.array(z.object({
+  'value': z.string().readonly(),
+  'name': z.string().readonly(),
+  'description': z.union([z.undefined(), z.string()]).readonly().optional(),
+})).readonly(),
+}))]).readonly().optional(),
+  'fallbackKind': z.union([z.undefined(), z.literal("mode"), z.literal("model")]).readonly().optional(),
+})).readonly(),
+  'probedAt': z.union([z.literal(null), z.number()]).readonly(),
+  'protocolVersion': z.union([z.literal(null), z.number()]).readonly(),
+  'capabilities': z.union([z.literal(null), z.object({
+  'loadSession': z.boolean().readonly(),
+  'resumeSession': z.boolean().readonly(),
+})]).readonly(),
+  'lastError': z.union([z.undefined(), z.literal(null), z.object({
+  'code': z.string().readonly(),
+  'message': z.string().readonly(),
+  'at': z.number().readonly(),
+  'source': z.union([z.literal("probe"), z.literal("run")]).readonly(),
+})]).readonly().optional(),
+  'recoveryHint': z.union([z.undefined(), z.literal(null), z.string()]).readonly().optional(),
+})]).readonly().optional(),
 }))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_saveEnvironmentNotes_parameter_0$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_saveEnvironmentNotes_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_saveEnvironmentNotes_parameter_0$schema$value ??= z.string())
@@ -1581,6 +1947,21 @@ const _omnisurge_dsh_suite_omnisurgeSuiteDev_trustSshHostKey_result$schema = () 
 }),
   'publicKeyFingerprint': z.union([z.undefined(), z.string()]).optional(),
 }))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_updateAcpSettings_parameter_0$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_updateAcpSettings_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_updateAcpSettings_parameter_0$schema$value ??= z.object({
+  'leadAgentAutoApproveWorkspace': z.union([z.undefined(), z.literal(false), z.literal(true)]).readonly().optional(),
+  'cardAppearance': z.union([z.undefined(), z.literal("satin"), z.literal("aurora")]).readonly().optional(),
+}))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_updateAcpSettings_result$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_updateAcpSettings_result$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_updateAcpSettings_result$schema$value ??= z.object({
+  'ok': z.boolean().readonly(),
+  'code': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'message': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'settings': z.union([z.undefined(), z.object({
+  'leadAgentAutoApproveWorkspace': z.boolean().readonly(),
+  'cardAppearance': z.union([z.literal("satin"), z.literal("aurora")]).readonly(),
+})]).readonly().optional(),
+}))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_updateMcpServer_parameter_0$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_updateMcpServer_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_updateMcpServer_parameter_0$schema$value ??= z.string())
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_updateMcpServer_parameter_1$schema$value
@@ -1636,11 +2017,14 @@ let _omnisurge_dsh_suite_omnisurgeSuiteDev_upgradeStatus_parameter_0$schema$valu
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_upgradeStatus_parameter_0$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_upgradeStatus_parameter_0$schema$value ??= z.union([z.undefined(), z.string()]))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_upgradeStatus_result$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_upgradeStatus_result$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_upgradeStatus_result$schema$value ??= z.object({
+  'upToDate': z.union([z.undefined(), z.literal(false), z.literal(true)]).optional(),
+  'devUpdateUnlocked': z.union([z.undefined(), z.literal(false), z.literal(true)]).optional(),
   'mode': z.union([z.literal("release"), z.literal("source")]),
   'currentVersion': z.string().describe('The running Suite manifest. May be unreadable during an official replacement; distinct from the disk.'),
   'onDiskVersion': z.union([z.undefined(), z.literal(null), z.string()]).optional().describe('The version the profile actually holds on disk, or null when it cannot be read. The Client uses this to keep an earlier durable install record from becoming a permanent restart banner after an external (official CLI) update.'),
   'releaseDirectory': z.string(),
   'latest': z.union([z.literal(null), z.object({
+  'staged': z.union([z.undefined(), z.literal(false), z.literal(true)]).optional(),
   'version': z.string(),
   'filename': z.string(),
   'directory': z.string(),
@@ -1690,11 +2074,14 @@ const _omnisurge_dsh_suite_omnisurgeSuiteDev_upgradeSuite_result$schema = () => 
 })),
   'diagnostic': z.union([z.literal(null), z.string()]),
   'status': z.union([z.literal(null), z.object({
+  'upToDate': z.union([z.undefined(), z.literal(false), z.literal(true)]).optional(),
+  'devUpdateUnlocked': z.union([z.undefined(), z.literal(false), z.literal(true)]).optional(),
   'mode': z.union([z.literal("release"), z.literal("source")]),
   'currentVersion': z.string().describe('The running Suite manifest. May be unreadable during an official replacement; distinct from the disk.'),
   'onDiskVersion': z.union([z.undefined(), z.literal(null), z.string()]).optional().describe('The version the profile actually holds on disk, or null when it cannot be read. The Client uses this to keep an earlier durable install record from becoming a permanent restart banner after an external (official CLI) update.'),
   'releaseDirectory': z.string(),
   'latest': z.union([z.literal(null), z.object({
+  'staged': z.union([z.undefined(), z.literal(false), z.literal(true)]).optional(),
   'version': z.string(),
   'filename': z.string(),
   'directory': z.string(),
@@ -1850,6 +2237,10 @@ const _omnisurge_dsh_suite_omnisurgeSuiteDev_applyEnvironmentNotesMigration_para
 })))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_build_parameter_0_strict$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_build_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_build_parameter_0_strict$schema$value ??= z.number())
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_cancelAcpRun_parameter_0_strict$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_cancelAcpRun_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_cancelAcpRun_parameter_0_strict$schema$value ??= z.strictObject({
+  'runId': z.string().readonly(),
+}))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_checkRelease_parameter_0_strict$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_checkRelease_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_checkRelease_parameter_0_strict$schema$value ??= z.union([z.undefined(), z.string()]))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_createSkill_parameter_0_strict$schema$value
@@ -1861,6 +2252,17 @@ const _omnisurge_dsh_suite_omnisurgeSuiteDev_createSkill_parameter_0_strict$sche
   'modelInvocable': z.union([z.undefined(), z.literal(false), z.literal(true)]).optional(),
   'userInvocable': z.union([z.undefined(), z.literal(false), z.literal(true)]).optional(),
   'scope': z.union([z.undefined(), z.literal("user"), z.literal("project")]).optional(),
+}))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_decideAcpPermission_parameter_0_strict$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_decideAcpPermission_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_decideAcpPermission_parameter_0_strict$schema$value ??= z.strictObject({
+  'runId': z.string().readonly(),
+  'requestId': z.string().readonly(),
+  'allow': z.boolean().readonly(),
+  'reason': z.union([z.undefined(), z.string()]).readonly().optional(),
+}))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteAcpAgent_parameter_0_strict$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteAcpAgent_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_deleteAcpAgent_parameter_0_strict$schema$value ??= z.strictObject({
+  'id': z.string().readonly(),
 }))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteEnvironmentNoteEntry_parameter_0_strict$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteEnvironmentNoteEntry_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_deleteEnvironmentNoteEntry_parameter_0_strict$schema$value ??= z.string())
@@ -1889,6 +2291,10 @@ let _omnisurge_dsh_suite_omnisurgeSuiteDev_documentParseSetEnabled_parameter_0_s
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_documentParseSetEnabled_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_documentParseSetEnabled_parameter_0_strict$schema$value ??= z.boolean())
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_healAcknowledge_parameter_0_strict$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_healAcknowledge_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_healAcknowledge_parameter_0_strict$schema$value ??= z.string())
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectAcpCredentialRef_parameter_0_strict$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectAcpCredentialRef_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_inspectAcpCredentialRef_parameter_0_strict$schema$value ??= z.strictObject({
+  'ref': z.string().readonly(),
+}))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectSecretCredentialRef_parameter_0_strict$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectSecretCredentialRef_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_inspectSecretCredentialRef_parameter_0_strict$schema$value ??= z.string())
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_listSkills_parameter_0_strict$schema$value
@@ -1934,6 +2340,11 @@ let _omnisurge_dsh_suite_omnisurgeSuiteDev_ocrSetEnabled_parameter_0_strict$sche
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_ocrSetEnabled_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_ocrSetEnabled_parameter_0_strict$schema$value ??= z.boolean())
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_ocrSetProvider_parameter_0_strict$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_ocrSetProvider_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_ocrSetProvider_parameter_0_strict$schema$value ??= z.string())
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_probeAcpAgent_parameter_0_strict$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_probeAcpAgent_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_probeAcpAgent_parameter_0_strict$schema$value ??= z.strictObject({
+  'id': z.string().readonly(),
+  'previewModel': z.union([z.undefined(), z.string()]).readonly().optional(),
+}))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_probeMcpServer_parameter_0_strict$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_probeMcpServer_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_probeMcpServer_parameter_0_strict$schema$value ??= z.string())
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_readSkill_parameter_0_strict$schema$value
@@ -1950,6 +2361,28 @@ let _omnisurge_dsh_suite_omnisurgeSuiteDev_removeSkill_parameter_0_strict$schema
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_removeSkill_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_removeSkill_parameter_0_strict$schema$value ??= z.string())
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_removeSkill_parameter_1_strict$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_removeSkill_parameter_1_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_removeSkill_parameter_1_strict$schema$value ??= z.union([z.undefined(), z.literal("user"), z.literal("project")]))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_saveAcpAgent_parameter_0_strict$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_saveAcpAgent_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_saveAcpAgent_parameter_0_strict$schema$value ??= z.strictObject({
+  'agent': z.strictObject({
+  'id': z.string().readonly(),
+  'builtIn': z.boolean().readonly(),
+  'enabled': z.boolean().readonly(),
+  'displayName': z.string().readonly(),
+  'emblem': z.string().readonly(),
+  'iconDataUrl': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'command': z.string().readonly(),
+  'args': z.array(z.string()).readonly(),
+  'env': z.record(z.string(), z.string()).readonly(),
+  'credentialBindings': z.array(z.strictObject({
+  'envVar': z.string().readonly(),
+  'credentialRef': z.string().readonly(),
+})).readonly(),
+  'defaultMode': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'defaultModel': z.union([z.undefined(), z.string()]).readonly().optional(),
+  'defaultConfigOptions': z.union([z.undefined(), z.record(z.string(), z.union([z.string(), z.literal(false), z.literal(true)]))]).readonly().optional(),
+  'note': z.union([z.undefined(), z.string()]).readonly().optional(),
+}).readonly(),
+}))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_saveEnvironmentNotes_parameter_0_strict$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_saveEnvironmentNotes_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_saveEnvironmentNotes_parameter_0_strict$schema$value ??= z.string())
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_saveSshConnection_parameter_0_strict$schema$value
@@ -2044,6 +2477,11 @@ const _omnisurge_dsh_suite_omnisurgeSuiteDev_trustSshHostKey_parameter_0_strict$
   'fingerprint': z.string(),
   'replaceMismatch': z.union([z.undefined(), z.literal(false), z.literal(true)]).optional(),
 }))
+let _omnisurge_dsh_suite_omnisurgeSuiteDev_updateAcpSettings_parameter_0_strict$schema$value
+const _omnisurge_dsh_suite_omnisurgeSuiteDev_updateAcpSettings_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_updateAcpSettings_parameter_0_strict$schema$value ??= z.strictObject({
+  'leadAgentAutoApproveWorkspace': z.union([z.undefined(), z.literal(false), z.literal(true)]).readonly().optional(),
+  'cardAppearance': z.union([z.undefined(), z.literal("satin"), z.literal("aurora")]).readonly().optional(),
+}))
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_updateMcpServer_parameter_0_strict$schema$value
 const _omnisurge_dsh_suite_omnisurgeSuiteDev_updateMcpServer_parameter_0_strict$schema = () => (_omnisurge_dsh_suite_omnisurgeSuiteDev_updateMcpServer_parameter_0_strict$schema$value ??= z.string())
 let _omnisurge_dsh_suite_omnisurgeSuiteDev_updateMcpServer_parameter_1_strict$schema$value
@@ -2119,7 +2557,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         mode: 'strict',
         typeSymbol: '@omnisurge/dsh-suite/searxng#SetupCheck',
         create: _omnisurge_dsh_suite_omnisurgeSearxngSetup_check_result$schema,
-        jsonSchema: {"type":"object","properties":{"inspection":{"type":"object","properties":{"version":{"type":"string"},"providerId":{"type":"string"},"capability":{"type":"string","const":"read-only"},"configurationFingerprint":{"type":"string"},"schemaJson":{"type":"string"},"configuration":{"type":"object","properties":{"endpointConfigured":{"type":"boolean"},"transport":{"type":"string","enum":["none","http","https"]},"credentialReferenceConfigured":{"type":"boolean"},"engineGroup":{"type":"string"},"customEngines":{"type":"string"},"timeoutMs":{"type":"number"}},"required":["endpointConfigured","transport","credentialReferenceConfigured","engineGroup","customEngines","timeoutMs"],"additionalProperties":true},"credentialState":{"type":"string","enum":["unknown","not-required","configured","missing"]},"globalSelection":{"type":"string","const":"unknown"},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["version","providerId","capability","configurationFingerprint","schemaJson","configuration","credentialState","globalSelection","codes","nextSteps"],"additionalProperties":true},"scope":{"type":"string","const":"own-provider"},"state":{"type":"string","enum":["ready","cancelled","degraded","blocked","busy"]},"configurationChanged":{"type":"boolean"},"elapsedMs":{"type":"number"},"probes":{"type":"array","items":{"type":"object","properties":{"language":{"type":"string","enum":["en","zh"]},"query":{"type":"string"},"elapsedMs":{"type":"number"},"httpStatus":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"jsonState":{"type":"string","enum":["unknown","valid","invalid"]},"sourceCount":{"type":"number"},"expectedDomainMatched":{"type":"boolean"},"unresponsiveEngineCount":{"type":"number"},"fallbackUsed":{"type":"boolean"},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["language","query","elapsedMs","httpStatus","jsonState","sourceCount","expectedDomainMatched","unresponsiveEngineCount","fallbackUsed","codes","nextSteps"],"additionalProperties":true}},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["inspection","scope","state","configurationChanged","elapsedMs","probes","codes","nextSteps"],"additionalProperties":true},
+        jsonSchema: {"type":"object","properties":{"inspection":{"type":"object","properties":{"version":{"type":"string"},"providerId":{"type":"string"},"capability":{"type":"string","const":"read-only"},"configurationFingerprint":{"type":"string"},"schemaJson":{"type":"string"},"configuration":{"type":"object","properties":{"endpointConfigured":{"type":"boolean"},"transport":{"type":"string","enum":["none","http","https"]},"credentialReferenceConfigured":{"type":"boolean"},"engineGroup":{"type":"string"},"customEngines":{"type":"string"},"timeoutMs":{"type":"number"}},"required":["endpointConfigured","transport","credentialReferenceConfigured","engineGroup","customEngines","timeoutMs"],"additionalProperties":true},"credentialState":{"type":"string","enum":["unknown","missing","not-required","configured"]},"globalSelection":{"type":"string","const":"unknown"},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["version","providerId","capability","configurationFingerprint","schemaJson","configuration","credentialState","globalSelection","codes","nextSteps"],"additionalProperties":true},"scope":{"type":"string","const":"own-provider"},"state":{"type":"string","enum":["ready","cancelled","degraded","blocked","busy"]},"configurationChanged":{"type":"boolean"},"elapsedMs":{"type":"number"},"probes":{"type":"array","items":{"type":"object","properties":{"language":{"type":"string","enum":["en","zh"]},"query":{"type":"string"},"elapsedMs":{"type":"number"},"httpStatus":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"jsonState":{"type":"string","enum":["unknown","valid","invalid"]},"sourceCount":{"type":"number"},"expectedDomainMatched":{"type":"boolean"},"unresponsiveEngineCount":{"type":"number"},"fallbackUsed":{"type":"boolean"},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["language","query","elapsedMs","httpStatus","jsonState","sourceCount","expectedDomainMatched","unresponsiveEngineCount","fallbackUsed","codes","nextSteps"],"additionalProperties":true}},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["inspection","scope","state","configurationChanged","elapsedMs","probes","codes","nextSteps"],"additionalProperties":true},
       },
       sourceLocation: {"file":"packages/suite/src/search/setup.ts","line":43,"column":9},
     },
@@ -2149,7 +2587,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         mode: 'strict',
         typeSymbol: '@omnisurge/dsh-suite/searxng#SetupCheck',
         create: _omnisurge_dsh_suite_omnisurgeSearxngSetup_checkSaved_result$schema,
-        jsonSchema: {"type":"object","properties":{"inspection":{"type":"object","properties":{"version":{"type":"string"},"providerId":{"type":"string"},"capability":{"type":"string","const":"read-only"},"configurationFingerprint":{"type":"string"},"schemaJson":{"type":"string"},"configuration":{"type":"object","properties":{"endpointConfigured":{"type":"boolean"},"transport":{"type":"string","enum":["none","http","https"]},"credentialReferenceConfigured":{"type":"boolean"},"engineGroup":{"type":"string"},"customEngines":{"type":"string"},"timeoutMs":{"type":"number"}},"required":["endpointConfigured","transport","credentialReferenceConfigured","engineGroup","customEngines","timeoutMs"],"additionalProperties":true},"credentialState":{"type":"string","enum":["unknown","not-required","configured","missing"]},"globalSelection":{"type":"string","const":"unknown"},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["version","providerId","capability","configurationFingerprint","schemaJson","configuration","credentialState","globalSelection","codes","nextSteps"],"additionalProperties":true},"scope":{"type":"string","const":"own-provider"},"state":{"type":"string","enum":["ready","cancelled","degraded","blocked","busy"]},"configurationChanged":{"type":"boolean"},"elapsedMs":{"type":"number"},"probes":{"type":"array","items":{"type":"object","properties":{"language":{"type":"string","enum":["en","zh"]},"query":{"type":"string"},"elapsedMs":{"type":"number"},"httpStatus":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"jsonState":{"type":"string","enum":["unknown","valid","invalid"]},"sourceCount":{"type":"number"},"expectedDomainMatched":{"type":"boolean"},"unresponsiveEngineCount":{"type":"number"},"fallbackUsed":{"type":"boolean"},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["language","query","elapsedMs","httpStatus","jsonState","sourceCount","expectedDomainMatched","unresponsiveEngineCount","fallbackUsed","codes","nextSteps"],"additionalProperties":true}},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["inspection","scope","state","configurationChanged","elapsedMs","probes","codes","nextSteps"],"additionalProperties":true},
+        jsonSchema: {"type":"object","properties":{"inspection":{"type":"object","properties":{"version":{"type":"string"},"providerId":{"type":"string"},"capability":{"type":"string","const":"read-only"},"configurationFingerprint":{"type":"string"},"schemaJson":{"type":"string"},"configuration":{"type":"object","properties":{"endpointConfigured":{"type":"boolean"},"transport":{"type":"string","enum":["none","http","https"]},"credentialReferenceConfigured":{"type":"boolean"},"engineGroup":{"type":"string"},"customEngines":{"type":"string"},"timeoutMs":{"type":"number"}},"required":["endpointConfigured","transport","credentialReferenceConfigured","engineGroup","customEngines","timeoutMs"],"additionalProperties":true},"credentialState":{"type":"string","enum":["unknown","missing","not-required","configured"]},"globalSelection":{"type":"string","const":"unknown"},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["version","providerId","capability","configurationFingerprint","schemaJson","configuration","credentialState","globalSelection","codes","nextSteps"],"additionalProperties":true},"scope":{"type":"string","const":"own-provider"},"state":{"type":"string","enum":["ready","cancelled","degraded","blocked","busy"]},"configurationChanged":{"type":"boolean"},"elapsedMs":{"type":"number"},"probes":{"type":"array","items":{"type":"object","properties":{"language":{"type":"string","enum":["en","zh"]},"query":{"type":"string"},"elapsedMs":{"type":"number"},"httpStatus":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"jsonState":{"type":"string","enum":["unknown","valid","invalid"]},"sourceCount":{"type":"number"},"expectedDomainMatched":{"type":"boolean"},"unresponsiveEngineCount":{"type":"number"},"fallbackUsed":{"type":"boolean"},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["language","query","elapsedMs","httpStatus","jsonState","sourceCount","expectedDomainMatched","unresponsiveEngineCount","fallbackUsed","codes","nextSteps"],"additionalProperties":true}},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["inspection","scope","state","configurationChanged","elapsedMs","probes","codes","nextSteps"],"additionalProperties":true},
       },
       sourceLocation: {"file":"packages/suite/src/search/setup.ts","line":45,"column":9},
     },
@@ -2163,7 +2601,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         mode: 'strict',
         typeSymbol: '@omnisurge/dsh-suite/searxng#SetupInspection',
         create: _omnisurge_dsh_suite_omnisurgeSearxngSetup_inspect_result$schema,
-        jsonSchema: {"type":"object","properties":{"version":{"type":"string"},"providerId":{"type":"string"},"capability":{"type":"string","const":"read-only"},"configurationFingerprint":{"type":"string"},"schemaJson":{"type":"string"},"configuration":{"type":"object","properties":{"endpointConfigured":{"type":"boolean"},"transport":{"type":"string","enum":["none","http","https"]},"credentialReferenceConfigured":{"type":"boolean"},"engineGroup":{"type":"string"},"customEngines":{"type":"string"},"timeoutMs":{"type":"number"}},"required":["endpointConfigured","transport","credentialReferenceConfigured","engineGroup","customEngines","timeoutMs"],"additionalProperties":true},"credentialState":{"type":"string","enum":["unknown","not-required","configured","missing"]},"globalSelection":{"type":"string","const":"unknown"},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["version","providerId","capability","configurationFingerprint","schemaJson","configuration","credentialState","globalSelection","codes","nextSteps"],"additionalProperties":true},
+        jsonSchema: {"type":"object","properties":{"version":{"type":"string"},"providerId":{"type":"string"},"capability":{"type":"string","const":"read-only"},"configurationFingerprint":{"type":"string"},"schemaJson":{"type":"string"},"configuration":{"type":"object","properties":{"endpointConfigured":{"type":"boolean"},"transport":{"type":"string","enum":["none","http","https"]},"credentialReferenceConfigured":{"type":"boolean"},"engineGroup":{"type":"string"},"customEngines":{"type":"string"},"timeoutMs":{"type":"number"}},"required":["endpointConfigured","transport","credentialReferenceConfigured","engineGroup","customEngines","timeoutMs"],"additionalProperties":true},"credentialState":{"type":"string","enum":["unknown","missing","not-required","configured"]},"globalSelection":{"type":"string","const":"unknown"},"codes":{"type":"array","items":{"type":"string"}},"nextSteps":{"type":"array","items":{"type":"string"}}},"required":["version","providerId","capability","configurationFingerprint","schemaJson","configuration","credentialState","globalSelection","codes","nextSteps"],"additionalProperties":true},
       },
       sourceLocation: {"file":"packages/suite/src/search/setup.ts","line":41,"column":9},
     },
@@ -2180,6 +2618,19 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         jsonSchema: {"type":"object","properties":{"owner":{"type":"string"},"rowId":{"type":"string"},"source":{"type":"string","enum":["plugin-manager","own-package"]},"diagnostic":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["owner","rowId","source","diagnostic"],"additionalProperties":true},
       },
       sourceLocation: {"file":"packages/suite/src/search/setup.ts","line":48,"column":9},
+    },
+    'omnisurgeSuiteDev/acpAgentsCatalog': {
+      service: 'omnisurgeSuiteDev',
+      invocation: { kind: 'direct' },
+      parameters: [
+      ],
+      result: {
+        mode: 'strict',
+        typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpAgentsCatalog',
+        create: _omnisurge_dsh_suite_omnisurgeSuiteDev_acpAgentsCatalog_result$schema,
+        jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
+      },
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1596,"column":8},
     },
     'omnisurgeSuiteDev/addMcpServer': {
       service: 'omnisurgeSuiteDev',
@@ -2209,7 +2660,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_addMcpServer_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["disabled","added","updated","removed","enabled"]},"rowId":{"type":"string"},"name":{"type":"string"},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","rowId","name","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":531,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":558,"column":8},
     },
     'omnisurgeSuiteDev/applyCompactionSmallWindowPreset': {
       service: 'omnisurgeSuiteDev',
@@ -2223,7 +2674,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_applyCompactionSmallWindowPreset_result$schema,
         jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean","const":true},"presetId":{"type":"string"},"entryId":{"type":"string"},"applied":{"type":"object","properties":{"thresholdRatio":{"type":"number"},"maxTokens":{"type":"number"},"headroomTokens":{"type":"number"}},"required":["thresholdRatio","maxTokens","headroomTokens"],"additionalProperties":true},"current":{"type":"object","properties":{"thresholdRatio":{"type":"number"},"maxTokens":{"type":"number"},"headroomTokens":{"type":"number"}},"required":["thresholdRatio","maxTokens","headroomTokens"],"additionalProperties":true}},"required":["ok","presetId","applied","current"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1199,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1226,"column":8},
     },
     'omnisurgeSuiteDev/applyEnvironmentNotesMigration': {
       service: 'omnisurgeSuiteDev',
@@ -2253,7 +2704,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_applyEnvironmentNotesMigration_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":953,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":980,"column":8},
     },
     'omnisurgeSuiteDev/build': {
       service: 'omnisurgeSuiteDev',
@@ -2282,11 +2733,40 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_build_result$schema,
         jsonSchema: {"type":"object","properties":{"linked":{"type":"boolean"},"sourceRoot":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"hostPid":{"type":"number"},"hostHmr":{"type":"boolean"},"managerProtocol":{"type":"string"},"hostRevision":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"hostProtocol":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"hostCapabilities":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"hostStamped":{"type":"boolean"},"hostRemote":{"type":"boolean"}},"required":["hostStamped","hostRemote"],"additionalProperties":true}]},"operation":{"type":"object","properties":{"epoch":{"type":"number"},"phase":{"type":"string","enum":["failed","idle","building","published"]},"error":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"target":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"protocol":{"type":"string"},"builderVersion":{"type":"string"},"entryFingerprint":{"type":"string"},"sourceFingerprint":{"type":"string"},"hostRevision":{"type":"string"},"clientRevision":{"type":"string"},"capabilities":{"type":"object","properties":{"hostStamped":{"type":"boolean"},"hostRemote":{"type":"boolean"},"clientRemote":{"type":"boolean"},"clientFlow":{"type":"boolean"}},"required":["hostStamped","hostRemote","clientRemote","clientFlow"],"additionalProperties":true},"changed":{"type":"number"}},"required":["protocol","builderVersion","entryFingerprint","sourceFingerprint","hostRevision","clientRevision","capabilities","changed"],"additionalProperties":true}]}},"required":["epoch","phase","error","target"],"additionalProperties":true},"notice":{"type":"object","properties":{"code":{"type":"string","enum":["RELEASE_PACKAGE","HMR_ENABLED","HMR_UNCONFIRMED","HOST_PROTOCOL_OLD"]}},"required":["code"],"additionalProperties":true,"description":"Machine-readable fact only: wording and language belong to the Client that renders it."}},"required":["linked","sourceRoot","hostPid","hostHmr","managerProtocol","hostRevision","hostProtocol","hostCapabilities","operation","notice"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1497,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1521,"column":8},
+    },
+    'omnisurgeSuiteDev/cancelAcpRun': {
+      service: 'omnisurgeSuiteDev',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpCancelRunRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_cancelAcpRun_parameter_0$schema,
+            jsonSchema: {"type":"object","properties":{"runId":{"type":"string"}},"required":["runId"],"additionalProperties":true},
+          },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpCancelRunRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_cancelAcpRun_parameter_0_strict$schema,
+            jsonSchema: {"type":"object","properties":{"runId":{"type":"string"}},"required":["runId"],"additionalProperties":false},
+          },
+        },
+      ],
+      result: {
+        mode: 'strict',
+        typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpCancelRunResult',
+        create: _omnisurge_dsh_suite_omnisurgeSuiteDev_cancelAcpRun_result$schema,
+        jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"code":{"type":"string"},"message":{"type":"string"}},"required":["ok"],"additionalProperties":true},
+      },
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1634,"column":8},
     },
     'omnisurgeSuiteDev/checkRelease': {
       service: 'omnisurgeSuiteDev',
-      description: 'ADR-068 D5: the explicit check of the configured external source. Networking happens only here, when a caller asks for it: a page render, an agent status read and an install receipt read the disk only. The answer keeps the `UpgradeStatus` shape the card already renders, with the fetch\'s own machine code in `refusals` when nothing could be landed ("no update", never a half-landed candidate).',
+      description: 'Phase one reads release metadata; only a version-bound upgrade can download an archive.',
       invocation: { kind: 'direct' },
       parameters: [
         {
@@ -2311,9 +2791,9 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         mode: 'strict',
         typeSymbol: '@omnisurge/dsh-suite/types#UpgradeStatus',
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_checkRelease_result$schema,
-        jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["release","source"]},"currentVersion":{"type":"string","description":"The running Suite manifest. May be unreadable during an official replacement; distinct from the disk."},"onDiskVersion":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile actually holds on disk, or null when it cannot be read. The Client uses this to keep an earlier durable install record from becoming a permanent restart banner after an external (official CLI) update."},"releaseDirectory":{"type":"string"},"latest":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"version":{"type":"string"},"filename":{"type":"string"},"directory":{"type":"string"},"suiteSha256":{"type":"string"},"suiteBytes":{"type":"number"},"components":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"module":{"type":"string"},"rowId":{"type":"string"}},"required":["id","module","rowId"],"additionalProperties":true}}},"required":["version","filename","directory","suiteSha256","suiteBytes","components"],"additionalProperties":true}]},"refusals":{"type":"array","items":{"type":"object","properties":{"directory":{"type":"string"},"code":{"type":"string"},"diagnostic":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["directory","code","diagnostic"],"additionalProperties":true}},"canUpgrade":{"type":"boolean"},"lastInstall":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"schema":{"type":"number","const":1},"target":{"type":"string"},"sha256":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"SHA256 of the archive the attempt was bound to, when the caller knew it."},"phase":{"type":"string","enum":["failed","installing","written","interrupted"],"description":"`installing` is written BEFORE the official transaction starts, so a process that dies mid-install still leaves the intent behind; the other three are written at every exit."},"startedAt":{"type":"string"},"finishedAt":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The Host's own verdict code for that attempt (`SUITE_UPGRADE_RESTART_REQUIRED` / a failure code), or the code the reconciler inferred when it found an `installing` record after a restart."},"onDisk":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile held when the phase was last written, read from disk."},"pid":{"oneOf":[{"type":"null","const":null},{"type":"number"}],"description":"Who wrote the attempt. A status read must never settle the attempt of the process that is still running it: the reviewer's race turned a live `installing` into `interrupted` (ADR-079 D6)."}},"required":["schema","target","phase","startedAt"],"additionalProperties":true}],"description":"ADR-079: the durable record of the last install attempt this profile saw. The install's own reply can be lost when the plugin tree reloads (the Suite is replacing the plugin that hosts the RPC), so the record — not the reply — is how a later reader learns what happened. `null` when no attempt was recorded (a fixture without a profile, or a profile that never installed anything)."}},"required":["mode","currentVersion","releaseDirectory","latest","refusals","canUpgrade"],"additionalProperties":true},
+        jsonSchema: {"type":"object","properties":{"upToDate":{"type":"boolean","enum":[false,true]},"devUpdateUnlocked":{"type":"boolean","enum":[false,true]},"mode":{"type":"string","enum":["release","source"]},"currentVersion":{"type":"string","description":"The running Suite manifest. May be unreadable during an official replacement; distinct from the disk."},"onDiskVersion":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile actually holds on disk, or null when it cannot be read. The Client uses this to keep an earlier durable install record from becoming a permanent restart banner after an external (official CLI) update."},"releaseDirectory":{"type":"string"},"latest":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"staged":{"type":"boolean","enum":[false,true]},"version":{"type":"string"},"filename":{"type":"string"},"directory":{"type":"string"},"suiteSha256":{"type":"string"},"suiteBytes":{"type":"number"},"components":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"module":{"type":"string"},"rowId":{"type":"string"}},"required":["id","module","rowId"],"additionalProperties":true}}},"required":["version","filename","directory","suiteSha256","suiteBytes","components"],"additionalProperties":true}]},"refusals":{"type":"array","items":{"type":"object","properties":{"directory":{"type":"string"},"code":{"type":"string"},"diagnostic":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["directory","code","diagnostic"],"additionalProperties":true}},"canUpgrade":{"type":"boolean"},"lastInstall":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"schema":{"type":"number","const":1},"target":{"type":"string"},"sha256":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"SHA256 of the archive the attempt was bound to, when the caller knew it."},"phase":{"type":"string","enum":["failed","installing","written","interrupted"],"description":"`installing` is written BEFORE the official transaction starts, so a process that dies mid-install still leaves the intent behind; the other three are written at every exit."},"startedAt":{"type":"string"},"finishedAt":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The Host's own verdict code for that attempt (`SUITE_UPGRADE_RESTART_REQUIRED` / a failure code), or the code the reconciler inferred when it found an `installing` record after a restart."},"onDisk":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile held when the phase was last written, read from disk."},"pid":{"oneOf":[{"type":"null","const":null},{"type":"number"}],"description":"Who wrote the attempt. A status read must never settle the attempt of the process that is still running it: the reviewer's race turned a live `installing` into `interrupted` (ADR-079 D6)."}},"required":["schema","target","phase","startedAt"],"additionalProperties":true}],"description":"ADR-079: the durable record of the last install attempt this profile saw. The install's own reply can be lost when the plugin tree reloads (the Suite is replacing the plugin that hosts the RPC), so the record — not the reply — is how a later reader learns what happened. `null` when no attempt was recorded (a fixture without a profile, or a profile that never installed anything)."}},"required":["mode","currentVersion","releaseDirectory","latest","refusals","canUpgrade"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1401,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1425,"column":8},
     },
     'omnisurgeSuiteDev/componentsStatus': {
       service: 'omnisurgeSuiteDev',
@@ -2326,7 +2806,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_componentsStatus_result$schema,
         jsonSchema: {"type":"object","properties":{"components":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"display":{"type":"object","properties":{"en":{"type":"string"},"zh":{"type":"string"}},"required":["en","zh"],"additionalProperties":true},"module":{"type":"string"},"rowId":{"type":"string"},"carriedVersion":{"type":"string","description":"The version of the Suite that carries and serves this module."},"loadedVersion":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"What the running module advertises for itself; null when the module declares no runtime probe."},"rowEnabled":{"type":"boolean","description":"The Suite-owned row state; enabling it is the official switch's fact."},"state":{"type":"string","enum":["ready","restart-required","disabled","config-only","unconfirmed","owner-missing","covered","waiting","partial","rejected","policy-disabled","retired"]},"effect":{"type":"object","properties":{"protocol":{"type":"number","const":1},"scope":{"type":"string","const":"live-agent-bindings"},"state":{"type":"string","enum":["unconfirmed","covered","waiting","partial","rejected","policy-disabled","retired"]},"complete":{"type":"boolean"},"total":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"covered":{"type":"number"},"waiting":{"type":"number"},"rejected":{"type":"number"},"unknown":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"reasons":{"type":"array","items":{"type":"string"}},"policy":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"checkpointTokens":{"type":"number"},"safetyTokens":{"type":"number"},"timeoutMs":{"type":"number"}},"required":["checkpointTokens","safetyTokens","timeoutMs"],"additionalProperties":true}]}},"required":["protocol","scope","state","complete","total","covered","waiting","rejected","unknown","reasons"],"additionalProperties":true},"nextAction":{"type":"string","enum":["none","restart","enable-row","check-runtime","check-owner"],"description":"The one remaining user action, or 'none'. 'enable-row' is performed on the official plugin page."},"diagnostic":{"type":"string","description":"Raw diagnostic for the developer view; never the primary user-facing message."}},"required":["id","display","module","rowId","carriedVersion","loadedVersion","rowEnabled","state","nextAction","diagnostic"],"additionalProperties":true}},"recovery":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"at":{"type":"string"},"previousPid":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"reason":{"type":"string"},"rows":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"rowId":{"type":"string"},"application":{"type":"string"},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["id","rowId","application","code"],"additionalProperties":true}},"action":{"type":"string","enum":["none","rows-disabled"],"description":"'rows-disabled' means the official row toggle applied and the next boot will not load them."}},"required":["at","previousPid","reason","rows","action"],"additionalProperties":true}]},"heal":{"type":"array","items":{"type":"object","properties":{"entryId":{"type":"string","description":"Stable identity of the target: the official entry id, branded and never reconstructed."},"moduleName":{"type":"string","description":"The exact module specifier the Loader entry imports, so the user sees a name, not an id."},"owner":{"type":"string","enum":["suite","third-party"],"description":"'suite' for our own rows, 'third-party' for anything else that is not an official package."},"outcome":{"type":"string","enum":["disabled","recovered","refused-readonly","not-disabled","toggle-failed","absent","protected"],"description":"'disabled' only after the official toggle answered `applied`; every other value is a diagnosis. 'recovered' means the retry brought the entry back up, so nothing was disabled."},"reason":{"type":"object","properties":{"code":{"type":"string"},"text":{"type":"string"}},"required":["code","text"],"additionalProperties":true,"description":"Why the entry failed, taken from the official operation diagnostic (never from a stack trace). The inventory carries enablement and phase but not the error, so this is the only public source."},"bootId":{"type":"string","description":"Which boot spent the last judgement on this row. A re-open happens once per boot, not once per pass."},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The control-plane code behind a non-applied outcome, or the official application value."},"at":{"type":"string"},"attempts":{"type":"number","description":"How many times this Suite attempted the containment. Retries are bounded, never a loop."},"acknowledged":{"type":"boolean","description":"The user has seen this notice and dismissed it; a dismissed notice is never shown again."}},"required":["entryId","moduleName","owner","outcome","code","at","attempts","acknowledged"],"additionalProperties":true}}},"required":["components","recovery","heal"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":435,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":462,"column":8},
     },
     'omnisurgeSuiteDev/createSkill': {
       service: 'omnisurgeSuiteDev',
@@ -2355,7 +2835,65 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_createSkill_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["updated","removed","created"]},"name":{"type":"string"},"scope":{"type":"string","enum":["user","project"]},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","name","scope","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":595,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":622,"column":8},
+    },
+    'omnisurgeSuiteDev/decideAcpPermission': {
+      service: 'omnisurgeSuiteDev',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpDecidePermissionRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_decideAcpPermission_parameter_0$schema,
+            jsonSchema: {"type":"object","properties":{"runId":{"type":"string"},"requestId":{"type":"string"},"allow":{"type":"boolean"},"reason":{"type":"string"}},"required":["runId","requestId","allow"],"additionalProperties":true},
+          },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpDecidePermissionRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_decideAcpPermission_parameter_0_strict$schema,
+            jsonSchema: {"type":"object","properties":{"runId":{"type":"string"},"requestId":{"type":"string"},"allow":{"type":"boolean"},"reason":{"type":"string"}},"required":["runId","requestId","allow"],"additionalProperties":false},
+          },
+        },
+      ],
+      result: {
+        mode: 'strict',
+        typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpDecidePermissionResult',
+        create: _omnisurge_dsh_suite_omnisurgeSuiteDev_decideAcpPermission_result$schema,
+        jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"code":{"type":"string"},"message":{"type":"string"}},"required":["ok"],"additionalProperties":true},
+      },
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1624,"column":8},
+    },
+    'omnisurgeSuiteDev/deleteAcpAgent': {
+      service: 'omnisurgeSuiteDev',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpAgentDeleteRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteAcpAgent_parameter_0$schema,
+            jsonSchema: {"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":true},
+          },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpAgentDeleteRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteAcpAgent_parameter_0_strict$schema,
+            jsonSchema: {"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false},
+          },
+        },
+      ],
+      result: {
+        mode: 'strict',
+        typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpAgentDeleteResult',
+        create: _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteAcpAgent_result$schema,
+        jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"code":{"type":"string"},"message":{"type":"string"}},"required":["ok"],"additionalProperties":true},
+      },
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1604,"column":8},
     },
     'omnisurgeSuiteDev/deleteEnvironmentNoteEntry': {
       service: 'omnisurgeSuiteDev',
@@ -2385,7 +2923,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteEnvironmentNoteEntry_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":900,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":927,"column":8},
     },
     'omnisurgeSuiteDev/deleteSshConnection': {
       service: 'omnisurgeSuiteDev',
@@ -2414,7 +2952,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_deleteSshConnection_result$schema,
         jsonSchema: {"type":"object","properties":{"deleted":{"type":"boolean"},"connectionId":{"type":"string"}},"required":["deleted","connectionId"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":508,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":535,"column":8},
     },
     'omnisurgeSuiteDev/documentParse': {
       service: 'omnisurgeSuiteDev',
@@ -2444,7 +2982,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_documentParse_result$schema,
         jsonSchema: {"type":"object","properties":{"provider":{"type":"string","enum":["mineru","paddleocr"]},"mode":{"type":"string","enum":["mineru-agent","mineru-api","paddleocr-vl-1.6-async","paddleocr-pp-ocrv6-async","paddleocr-pp-structurev3-async"]},"state":{"type":"string","const":"done"},"warnings":{"type":"array","items":{"type":"string"}},"pages":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"extracted":{"type":"number"},"total":{"type":"number"}},"required":["extracted","total"],"additionalProperties":true}]},"markdown":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"artifacts":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"url":{"type":"string"},"mediaType":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["name","url","mediaType"],"additionalProperties":true}},"requestId":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"ms":{"type":"number"}},"required":["provider","mode","state","warnings","pages","markdown","artifacts","requestId","ms"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":464,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":491,"column":8},
     },
     'omnisurgeSuiteDev/documentParseCapabilities': {
       service: 'omnisurgeSuiteDev',
@@ -2457,7 +2995,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_documentParseCapabilities_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":462,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":489,"column":8},
     },
     'omnisurgeSuiteDev/documentParseSetEnabled': {
       service: 'omnisurgeSuiteDev',
@@ -2486,7 +3024,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_documentParseSetEnabled_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":469,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":496,"column":8},
     },
     'omnisurgeSuiteDev/environmentNotes': {
       service: 'omnisurgeSuiteDev',
@@ -2500,7 +3038,22 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_environmentNotes_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":861,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":888,"column":8},
+    },
+    'omnisurgeSuiteDev/followAcpRuns': {
+      service: 'omnisurgeSuiteDev',
+      mode: 'stream',
+      invocation: { kind: 'direct' },
+      parameters: [
+      ],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpRunsStreamFrame',
+        create: _omnisurge_dsh_suite_omnisurgeSuiteDev_followAcpRuns_result$schema,
+        jsonSchema: {"type":"object","properties":{"type":{"type":"string","const":"snapshot"},"revision":{"type":"number"},"runs":{"type":"array","items":{"type":"object","properties":{"runId":{"type":"string"},"acpSessionId":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"childSessionId":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"parentSessionId":{"type":"string"},"anchorSeq":{"type":"number"},"agentId":{"type":"string"},"agentName":{"type":"string"},"emblem":{"type":"string"},"title":{"type":"string"},"cwd":{"type":"string"},"status":{"type":"string","enum":["waiting","done","running","error","stopped"]},"waitingKind":{"type":"string","enum":["manual","assistant","hardguard"]},"activityPhase":{"type":"string","enum":["idle","thinking","tool","responding","waiting_approval"]},"summary":{"type":"string"},"steps":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"status":{"type":"string","enum":["running","ok","warn","err"]},"kind":{"type":"string"},"detail":{"type":"string"},"meta":{"type":"string"},"startedAt":{"type":"number"},"elapsedMs":{"type":"number"}},"required":["id","status","kind","detail"],"additionalProperties":true}},"outputTail":{"type":"string"},"errorCode":{"type":"string"},"errorMessage":{"type":"string"},"pendingPermission":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"requestId":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},"detail":{"type":"string"},"targetPath":{"type":"string"},"commandLine":{"type":"string"},"hardguard":{"type":"boolean"},"hardguardReason":{"type":"string"},"leadAgentEligible":{"type":"boolean"},"waitingKind":{"type":"string","enum":["manual","assistant","hardguard"]},"createdAt":{"type":"number"}},"required":["requestId","kind","title","detail","hardguard","leadAgentEligible","waitingKind","createdAt"],"additionalProperties":true}]},"startedAt":{"type":"number"},"updatedAt":{"type":"number"},"lastEventAt":{"type":"number"},"lastEventKind":{"type":"string"},"eventCount":{"type":"number"},"idleMs":{"type":"number"},"turnCount":{"type":"number"},"stopReason":{"type":"string"},"revision":{"type":"number"},"usage":{"type":"object","properties":{"inputTokens":{"type":"number"},"outputTokens":{"type":"number"},"totalTokens":{"type":"number"},"thoughtTokens":{"type":"number"},"cachedReadTokens":{"type":"number"},"costUsd":{"type":"number"}},"required":[],"additionalProperties":true},"thoughtTail":{"type":"string"},"plan":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"status":{"type":"string"},"priority":{"type":"string"}},"required":["content","status"],"additionalProperties":true}}},"required":["runId","acpSessionId","childSessionId","parentSessionId","anchorSeq","agentId","agentName","emblem","title","cwd","status","activityPhase","summary","steps","outputTail","pendingPermission","startedAt","updatedAt","lastEventAt","eventCount","turnCount","revision"],"additionalProperties":true}}},"required":["type","revision","runs"],"additionalProperties":true},
+      },
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1620,"column":2},
     },
     'omnisurgeSuiteDev/followSecretRequests': {
       service: 'omnisurgeSuiteDev',
@@ -2515,7 +3068,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_followSecretRequests_result$schema,
         jsonSchema: {"type":"object","properties":{"type":{"type":"string","const":"snapshot"},"revision":{"type":"number"},"requests":{"type":"array","items":{"type":"object","properties":{"requestId":{"type":"string"},"sessionId":{"type":"string"},"title":{"type":"string"},"purpose":{"type":"string"},"consumer":{"type":"string","enum":["both","credential","ephemeral"]},"suggestedPresetId":{"type":"string"},"createdAt":{"type":"number"},"expiresAt":{"type":"number"},"fields":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"},"description":{"type":"string"},"secret":{"type":"boolean"},"required":{"type":"boolean"},"placeholder":{"type":"string"},"credentialRefHint":{"type":"string"}},"required":["id","label","secret","required"],"additionalProperties":true}},"managedPresets":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"},"category":{"type":"string"},"refs":{"type":"array","items":{"type":"string"}}},"required":["id","label","category","refs"],"additionalProperties":true}},"credentialTargets":{"type":"array","items":{"type":"object","properties":{"ref":{"type":"string"},"configured":{"type":"boolean"},"writable":{"type":"boolean"}},"required":["ref","configured","writable"],"additionalProperties":true}},"credentialStoreWritable":{"type":"boolean"}},"required":["requestId","sessionId","title","purpose","consumer","createdAt","expiresAt","fields","managedPresets","credentialTargets","credentialStoreWritable"],"additionalProperties":true}}},"required":["type","revision","requests"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1556,"column":2},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1580,"column":2},
     },
     'omnisurgeSuiteDev/healAcknowledge': {
       service: 'omnisurgeSuiteDev',
@@ -2544,7 +3097,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_healAcknowledge_result$schema,
         jsonSchema: {"type":"object","properties":{"acknowledged":{"type":"boolean"}},"required":["acknowledged"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":510,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":537,"column":8},
     },
     'omnisurgeSuiteDev/healScan': {
       service: 'omnisurgeSuiteDev',
@@ -2557,7 +3110,36 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_healScan_result$schema,
         jsonSchema: {"type":"array","items":{"type":"object","properties":{"entryId":{"type":"string","description":"Stable identity of the target: the official entry id, branded and never reconstructed."},"moduleName":{"type":"string","description":"The exact module specifier the Loader entry imports, so the user sees a name, not an id."},"owner":{"type":"string","enum":["suite","third-party"],"description":"'suite' for our own rows, 'third-party' for anything else that is not an official package."},"outcome":{"type":"string","enum":["disabled","recovered","refused-readonly","not-disabled","toggle-failed","absent","protected"],"description":"'disabled' only after the official toggle answered `applied`; every other value is a diagnosis. 'recovered' means the retry brought the entry back up, so nothing was disabled."},"reason":{"type":"object","properties":{"code":{"type":"string"},"text":{"type":"string"}},"required":["code","text"],"additionalProperties":true,"description":"Why the entry failed, taken from the official operation diagnostic (never from a stack trace). The inventory carries enablement and phase but not the error, so this is the only public source."},"bootId":{"type":"string","description":"Which boot spent the last judgement on this row. A re-open happens once per boot, not once per pass."},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The control-plane code behind a non-applied outcome, or the official application value."},"at":{"type":"string"},"attempts":{"type":"number","description":"How many times this Suite attempted the containment. Retries are bounded, never a loop."},"acknowledged":{"type":"boolean","description":"The user has seen this notice and dismissed it; a dismissed notice is never shown again."}},"required":["entryId","moduleName","owner","outcome","code","at","attempts","acknowledged"],"additionalProperties":true}},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":512,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":539,"column":8},
+    },
+    'omnisurgeSuiteDev/inspectAcpCredentialRef': {
+      service: 'omnisurgeSuiteDev',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpInspectCredentialRefRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectAcpCredentialRef_parameter_0$schema,
+            jsonSchema: {"type":"object","properties":{"ref":{"type":"string"}},"required":["ref"],"additionalProperties":true},
+          },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpInspectCredentialRefRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectAcpCredentialRef_parameter_0_strict$schema,
+            jsonSchema: {"type":"object","properties":{"ref":{"type":"string"}},"required":["ref"],"additionalProperties":false},
+          },
+        },
+      ],
+      result: {
+        mode: 'strict',
+        typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpInspectCredentialRefResult',
+        create: _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectAcpCredentialRef_result$schema,
+        jsonSchema: {"type":"object","properties":{"ref":{"type":"string"},"valid":{"type":"boolean"},"configured":{"type":"boolean"},"writable":{"type":"boolean"}},"required":["ref","valid","configured","writable"],"additionalProperties":true},
+      },
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1616,"column":8},
     },
     'omnisurgeSuiteDev/inspectSecretCredentialRef': {
       service: 'omnisurgeSuiteDev',
@@ -2586,7 +3168,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_inspectSecretCredentialRef_result$schema,
         jsonSchema: {"type":"object","properties":{"ref":{"type":"string"},"valid":{"type":"boolean"},"configured":{"type":"boolean"},"writable":{"type":"boolean"},"managedPresetId":{"type":"string"}},"required":["ref","valid","configured","writable"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1568,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1592,"column":8},
     },
     'omnisurgeSuiteDev/limitModeStatus': {
       service: 'omnisurgeSuiteDev',
@@ -2599,7 +3181,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_limitModeStatus_result$schema,
         jsonSchema: {"type":"object","properties":{"available":{"type":"boolean"},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"enabled":{"type":"boolean"},"models":{"type":"array","items":{"type":"string"}},"textLength":{"type":"number"},"selection":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"provider":{"type":"string"},"model":{"type":"string"}},"required":["provider","model"],"additionalProperties":true}]},"matched":{"type":"boolean"},"text":{"type":"string","description":"用户自己的这段提示文本：页内编辑要回填现值，读与写用同一份事实（ADR-060 D4）。"}},"required":["available","code","enabled","models","textLength","selection","matched","text"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1203,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1230,"column":8},
     },
     'omnisurgeSuiteDev/listMcpServers': {
       service: 'omnisurgeSuiteDev',
@@ -2613,7 +3195,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_listMcpServers_result$schema,
         jsonSchema: {"type":"object","properties":{"servers":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","description":"服务器名（`serverName`）：模型可见工具名的命名空间，页面按它排序与定位。"},"transport":{"type":"string","enum":["stdio","streamable-http"]},"state":{"type":"string","enum":["disabled","running","failed","pending"]},"toolCount":{"type":"number","description":"该服务器当前注册到工具表的工具数；'mcp__<name>__' 前缀计数，不反解工具名。"},"rowId":{"type":"string","description":"行的稳定 id（profile patch 里 `insert` 行的 id），编辑/删除的定位键。"},"origin":{"type":"string","enum":["profile","loaded"],"description":"'profile' = 用户可编辑的配置（本 profile 的 patch 行，或 rc.2+ 官方 config.servers 条目）；'loaded' = 行来自某个 bundle，只读。"},"managed":{"type":"boolean","description":"该行由官方 MCP manager 托管（ADR-094）：写走 config.servers；表单据此隐藏官方没有的字段。"},"enabled":{"type":"boolean","enum":[false,true],"description":"官方条目的 durable enabled（仅 managed 与可编辑 local/profile 行带；其余行省略，不是一个默认值）。"},"editable":{"type":"boolean","description":"是否可编辑：只有 profile 行的 config 归本页面所有。"},"headerCount":{"type":"number","description":"headers/env 的条目数，仅计数；值永不出 Host。"},"envCount":{"type":"number"},"command":{"type":"string","description":"stdio 行的启动方式（ADR-055）：编辑表单要能让用户核对与微调。它不是秘值——秘值是 headers/env 的值与 凭据引用；启动命令写在 profile patch 里，本来就是用户自己可读的。**只有本 profile 拥有、可编辑且非官方 manager 托管的 stdio 行**才带这三个键（bundle/loader 行的启动方式归它的作者，官方 manager 行归官方 config.servers，均不由本页回显）；非 stdio 行三个键都不出现，不是一个空串。"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"clientPackage":{"type":"string","description":"该行由哪个客户端包加载：`static` / `oauth` 由它判定（ADR-030 D1）。"},"clientSource":{"type":"string","enum":["suite","official","external-legacy","unknown"],"description":"该行的客户端由谁提供（ADR-033 D4）：`official` = 官方内置；`external-legacy` = 历史外部包（迁移源）； `suite` = 套件携带的子路径模块；`unknown` = 不认识的包。页面按这个事实说话，不在 Client 侧维护包名表。"},"kind":{"type":"string","enum":["static","oauth"]},"staticClientId":{"type":"string","description":"OAuth 行的两个非密事实（0.2.0-5）：预注册 client id（空串 = 未设置）与授权等待上限（未设置时键不出现）。 仅 OAuth 行带这两个键；凭据（credentialId、secret）永不进入目录。"},"authorizationTimeoutMs":{"type":"number"},"runtime":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"state":{"type":"string","enum":["failed","unknown","connected","not-connected","needs-login"]},"toolCount":{"type":"number","description":"该客户端报告的工具数；缺省表示它没报这个事实，不由页面推断。"},"protocolEra":{"type":"string","enum":["modern","legacy"],"description":"`modern` = 2026-07-28 协议（v2），`legacy` = 旧协议（v1）。"},"error":{"type":"string","description":"原始诊断文本：只进「原始技术诊断」，不当消息显示。"}},"required":["state"],"additionalProperties":true}],"description":"客户端插件报告的连接态；null = 该客户端没有状态控制面（官方/stdio/未知包），页面显示“无连接态可查”。"},"probeAvailable":{"type":"boolean","description":"该行可以发起用户触发的实时探测（客户端有控制面，且本进程有 loopback 可问）。"},"protocolSupport":{"type":"string","enum":["unknown","v1-only","negotiable"],"description":"该行可能谈成的协议：`negotiable` = 客户端支持 v2 协商；`v1-only` = 官方客户端/stdio/OAuth（只能 v1）； `unknown` = 不认识的客户端包——不猜它能谈什么，页面因此不显示协议徽标（ADR-030 D4）。"}},"required":["name","transport","state","toolCount","rowId","origin","managed","editable","headerCount","envCount","clientPackage","clientSource","kind","runtime","probeAvailable","protocolSupport"],"additionalProperties":true}},"reload":{"type":"string","enum":["live","manual"]},"authority":{"type":"string","enum":["official","unsupported"]},"issue":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"code":{"type":"string","enum":["read-failed","namespace-missing"]},"raw":{"type":"string"}},"required":["code","raw"],"additionalProperties":true}]}},"required":["servers","reload","authority"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":526,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":553,"column":8},
     },
     'omnisurgeSuiteDev/listSkills': {
       service: 'omnisurgeSuiteDev',
@@ -2642,7 +3224,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_listSkills_result$schema,
         jsonSchema: {"type":"object","properties":{"skills":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"whenToUse":{"type":"string"},"path":{"type":"string"},"provider":{"type":"string"},"source":{"type":"string"},"modelInvocable":{"type":"boolean"},"userInvocable":{"type":"boolean"}},"required":["name","description","provider","modelInvocable","userInvocable"],"additionalProperties":true}},"complete":{"type":"boolean"},"roots":{"type":"object","properties":{"user":{"type":"string"},"project":{"type":"string"}},"required":[],"additionalProperties":true}},"required":["skills","complete","roots"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":514,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":541,"column":8},
     },
     'omnisurgeSuiteDev/listSshConnections': {
       service: 'omnisurgeSuiteDev',
@@ -2655,7 +3237,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_listSshConnections_result$schema,
         jsonSchema: {"type":"object","properties":{"available":{"type":"boolean"},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"connections":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"},"host":{"type":"string"},"port":{"type":"number"},"user":{"type":"string"},"purpose":{"type":"string"},"authMode":{"type":"string","const":"key"},"credentialKey":{"type":"string"},"credentialConfigured":{"type":"boolean"},"hostKey":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"algorithm":{"type":"string"},"fingerprint":{"type":"string"},"trustedAt":{"type":"string"}},"required":["algorithm","fingerprint","trustedAt"],"additionalProperties":true}]},"agentAccess":{"type":"string","enum":["off","on"]},"verifiedAt":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"lastServerBanner":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"lastLatencyMs":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"lastErrorCode":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"referencedByNotes":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"kind":{"type":"string"},"scope":{"type":"string"},"summary":{"type":"string"}},"required":["id","name","kind","scope","summary"],"additionalProperties":true}}},"required":["id","label","host","port","user","purpose","authMode","credentialKey","credentialConfigured","hostKey","agentAccess","verifiedAt"],"additionalProperties":true}}},"required":["available","code","connections"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":471,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":498,"column":8},
     },
     'omnisurgeSuiteDev/ocrCapabilities': {
       service: 'omnisurgeSuiteDev',
@@ -2668,7 +3250,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_ocrCapabilities_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":437,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":464,"column":8},
     },
     'omnisurgeSuiteDev/ocrRecentImages': {
       service: 'omnisurgeSuiteDev',
@@ -2681,7 +3263,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_ocrRecentImages_result$schema,
         jsonSchema: {"type":"array","items":{"type":"object","properties":{"attachment":{"type":"object","properties":{"attachmentId":{"type":"string"},"mediaType":{"type":"string","enum":["image/png","image/jpeg","image/webp","image/gif"]},"bytes":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"},"name":{"type":"string"}},"required":["attachmentId","mediaType","bytes","width","height"],"additionalProperties":true},"label":{"type":"string"}},"required":["attachment","label"],"additionalProperties":true}},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":450,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":477,"column":8},
     },
     'omnisurgeSuiteDev/ocrRecognize': {
       service: 'omnisurgeSuiteDev',
@@ -2711,7 +3293,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_ocrRecognize_result$schema,
         jsonSchema: {"type":"object","properties":{"provider":{"type":"string"},"pages":{"type":"array","items":{"type":"number"}},"dpi":{"type":"number","description":"The raster resolution the polygons are measured in, so a crop can convert pixels to points."},"channels":{"type":"array","items":{"type":"object","properties":{"channel":{"type":"string","enum":["accurate","handwriting"]},"lines":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"confidence":{"type":"number"},"polygon":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":true}}},"required":["text","confidence","polygon"],"additionalProperties":true}},"ms":{"type":"number"}},"required":["channel","lines","ms"],"additionalProperties":true}},"lines":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"confidence":{"type":"number"},"polygon":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":true}}},"required":["text","confidence","polygon"],"additionalProperties":true}},"reconciled":{"type":"array","items":{"type":"object","properties":{"page":{"type":"number"},"channels":{"type":"array","items":{"type":"object","properties":{"channel":{"type":"string","enum":["accurate","handwriting"]},"text":{"type":"string"},"confidence":{"type":"number"},"polygon":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":true}}},"required":["channel","text","confidence","polygon"],"additionalProperties":true}},"agreement":{"type":"boolean"},"similarity":{"type":"number"},"disagreements":{"type":"array","items":{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},"required":["a","b"],"additionalProperties":true}},"confirmed":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["page","channels","agreement","similarity","disagreements","confirmed"],"additionalProperties":true}},"usageRecorded":{"type":"boolean"}},"required":["provider","pages","dpi","channels","lines","reconciled","usageRecorded"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":452,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":479,"column":8},
     },
     'omnisurgeSuiteDev/ocrRender': {
       service: 'omnisurgeSuiteDev',
@@ -2741,7 +3323,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_ocrRender_result$schema,
         jsonSchema: {"type":"object","properties":{"path":{"type":"string"},"width":{"type":"number"},"height":{"type":"number"},"dpi":{"type":"number"},"box":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"}},"required":["x0","y0","x1","y1"],"additionalProperties":true}]},"temporary":{"type":"boolean"}},"required":["path","width","height","dpi","box","temporary"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":457,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":484,"column":8},
     },
     'omnisurgeSuiteDev/ocrSetEnabled': {
       service: 'omnisurgeSuiteDev',
@@ -2770,7 +3352,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_ocrSetEnabled_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":439,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":466,"column":8},
     },
     'omnisurgeSuiteDev/ocrSetProvider': {
       service: 'omnisurgeSuiteDev',
@@ -2799,7 +3381,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_ocrSetProvider_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":444,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":471,"column":8},
     },
     'omnisurgeSuiteDev/previewEnvironmentNotesMigration': {
       service: 'omnisurgeSuiteDev',
@@ -2813,7 +3395,36 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_previewEnvironmentNotesMigration_result$schema,
         jsonSchema: {"type":"object","properties":{"available":{"type":"boolean"},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"totalLegacy":{"type":"number"},"retiredServerCount":{"type":"number"},"migrationNeededCount":{"type":"number"},"items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"kind":{"type":"string","enum":["project","cli","path","convention","server"]},"name":{"type":"string"},"scope":{"type":"string"},"format":{"type":"string","enum":["legacy","v2"]},"recommendedAction":{"type":"string","enum":["keep","move-to-project-docs","archive","convert-to-convention","convert-to-path","migrate-to-ssh","delete"]},"reason":{"type":"string"},"reasonCode":{"type":"string","enum":["SERVER_RETIRED_SSH_CANDIDATE","SERVER_RETIRED_SSH_MATCH","SERVER_RETIRED_HISTORICAL","SERVER_RETIRED_NO_SSH_FIELDS","LEGACY_HISTORICAL","LEGACY_PROJECT_OR_LONG","LEGACY_OVER_BLOCK_BYTES","LEGACY_REUSABLE_V2"]},"preview":{"type":"string"},"sshCandidate":{"type":"object","properties":{"canCreate":{"type":"boolean"},"matchedExisting":{"type":"boolean"},"existingConnectionId":{"type":"string"},"hasInlineSecretHint":{"type":"boolean"},"suggestedDraft":{"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"},"host":{"type":"string"},"port":{"type":"number"},"user":{"type":"string"},"purpose":{"type":"string"}},"required":["label","host","port","user","purpose"],"additionalProperties":true},"missingFields":{"type":"array","items":{"type":"string"}}},"required":["canCreate","matchedExisting","hasInlineSecretHint","missingFields"],"additionalProperties":true}},"required":["id","kind","name","scope","format","recommendedAction","reason","preview"],"additionalProperties":true}}},"required":["available","code","totalLegacy","items"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":938,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":965,"column":8},
+    },
+    'omnisurgeSuiteDev/probeAcpAgent': {
+      service: 'omnisurgeSuiteDev',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpProbeAgentRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_probeAcpAgent_parameter_0$schema,
+            jsonSchema: {"type":"object","properties":{"id":{"type":"string"},"previewModel":{"type":"string"}},"required":["id"],"additionalProperties":true},
+          },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpProbeAgentRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_probeAcpAgent_parameter_0_strict$schema,
+            jsonSchema: {"type":"object","properties":{"id":{"type":"string"},"previewModel":{"type":"string"}},"required":["id"],"additionalProperties":false},
+          },
+        },
+      ],
+      result: {
+        mode: 'strict',
+        typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpProbeAgentResult',
+        create: _omnisurge_dsh_suite_omnisurgeSuiteDev_probeAcpAgent_result$schema,
+        jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"id":{"type":"string"},"code":{"type":"string"},"message":{"type":"string"},"probe":{"type":"string","enum":["ready","failed","detected","missing"]},"detected":{"type":"boolean"},"resolvedCommand":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"detectedSource":{"oneOf":[{"type":"null","const":null},{"type":"string","enum":["path","explicit","common-dir","app-bundle","managed"]}]},"readiness":{"type":"string","enum":["ready","failed","missing","auth_required","unreachable","unverified"]},"probeCode":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"probeDetail":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"authMethods":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"}},"required":["id"],"additionalProperties":true}},"discoveredOptions":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"description":{"type":"string"},"category":{"type":"string"},"type":{"type":"string","enum":["boolean","select"]},"currentValue":{"oneOf":[{"type":"string"},{"type":"boolean","enum":[false,true]}]},"options":{"type":"array","items":{"type":"object","properties":{"value":{"type":"string"},"name":{"type":"string"},"description":{"type":"string"}},"required":["value","name"],"additionalProperties":true}},"groups":{"type":"array","items":{"type":"object","properties":{"group":{"type":"string"},"name":{"type":"string"},"options":{"type":"array","items":{"type":"object","properties":{"value":{"type":"string"},"name":{"type":"string"},"description":{"type":"string"}},"required":["value","name"],"additionalProperties":true}}},"required":["group","name","options"],"additionalProperties":true}},"fallbackKind":{"type":"string","enum":["mode","model"]}},"required":["id","name","type"],"additionalProperties":true}},"probedAt":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"protocolVersion":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"capabilities":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"loadSession":{"type":"boolean"},"resumeSession":{"type":"boolean"}},"required":["loadSession","resumeSession"],"additionalProperties":true}]},"lastError":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"},"at":{"type":"number"},"source":{"type":"string","enum":["probe","run"]}},"required":["code","message","at","source"],"additionalProperties":true}]},"recoveryHint":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["ok","id","message","probe","detected","resolvedCommand","detectedSource","readiness","probeCode","probeDetail","authMethods","discoveredOptions","probedAt","protocolVersion","capabilities"],"additionalProperties":true},
+      },
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1612,"column":8},
     },
     'omnisurgeSuiteDev/probeMcpServer': {
       service: 'omnisurgeSuiteDev',
@@ -2843,7 +3454,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_probeMcpServer_result$schema,
         jsonSchema: {"type":"object","properties":{"rowId":{"type":"string"},"name":{"type":"string"},"runtime":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"state":{"type":"string","enum":["failed","unknown","connected","not-connected","needs-login"]},"toolCount":{"type":"number","description":"该客户端报告的工具数；缺省表示它没报这个事实，不由页面推断。"},"protocolEra":{"type":"string","enum":["modern","legacy"],"description":"`modern` = 2026-07-28 协议（v2），`legacy` = 旧协议（v1）。"},"error":{"type":"string","description":"原始诊断文本：只进「原始技术诊断」，不当消息显示。"}},"required":["state"],"additionalProperties":true}]}},"required":["rowId","name","runtime"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":586,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":613,"column":8},
     },
     'omnisurgeSuiteDev/ptcSdkDedupStatus': {
       service: 'omnisurgeSuiteDev',
@@ -2857,7 +3468,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_ptcSdkDedupStatus_result$schema,
         jsonSchema: {"type":"object","properties":{"available":{"type":"boolean"},"enabled":{"type":"boolean"},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"lastRun":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"lastRunAt":{"type":"string"},"status":{"type":"string","enum":["deduped","unchanged","skipped","fallback"]},"originalChars":{"type":"number"},"finalChars":{"type":"number"},"savedChars":{"type":"number"},"hoistedTypes":{"type":"number"},"factoredUnions":{"type":"number"}},"required":["lastRunAt","status","originalChars","finalChars","savedChars","hoistedTypes","factoredUnions"],"additionalProperties":true}]}},"required":["available","enabled","code","lastRun"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1135,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1162,"column":8},
     },
     'omnisurgeSuiteDev/readCompactionBasicStatus': {
       service: 'omnisurgeSuiteDev',
@@ -2871,7 +3482,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_readCompactionBasicStatus_result$schema,
         jsonSchema: {"type":"object","properties":{"available":{"type":"boolean"},"reason":{"type":"string"},"contextWindow":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"isSmallWindow":{"type":"boolean"},"needsSmallWindowTuning":{"type":"boolean"},"isLegacyPreset":{"type":"boolean","enum":[false,true]},"current":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"thresholdRatio":{"type":"number"},"maxTokens":{"type":"number"},"headroomTokens":{"type":"number"}},"required":["thresholdRatio","maxTokens","headroomTokens"],"additionalProperties":true}]},"recommendedPreset":{"type":"object","properties":{"thresholdRatio":{"type":"number"},"maxTokens":{"type":"number"},"headroomTokens":{"type":"number"}},"required":["thresholdRatio","maxTokens","headroomTokens"],"additionalProperties":true},"presetId":{"type":"string"},"model":{"type":"object","properties":{"provider":{"type":"string"},"model":{"type":"string"}},"required":["provider","model"],"additionalProperties":true}},"required":["available","contextWindow","isSmallWindow","needsSmallWindowTuning","current","recommendedPreset"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1189,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1216,"column":8},
     },
     'omnisurgeSuiteDev/readCompactionModelCatalog': {
       service: 'omnisurgeSuiteDev',
@@ -2885,7 +3496,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_readCompactionModelCatalog_result$schema,
         jsonSchema: {"type":"object","properties":{"available":{"type":"boolean"},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"providers":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"models":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"contextWindow":{"oneOf":[{"type":"null","const":null},{"type":"number"}]}},"required":["id","name","contextWindow"],"additionalProperties":true}}},"required":["id","name","models"],"additionalProperties":true}},"failedProviders":{"type":"array","items":{"type":"string"}}},"required":["available","code","providers"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1194,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1221,"column":8},
     },
     'omnisurgeSuiteDev/readMcpDisclosure': {
       service: 'omnisurgeSuiteDev',
@@ -2899,7 +3510,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_readMcpDisclosure_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":570,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":597,"column":8},
     },
     'omnisurgeSuiteDev/readMcpPurposes': {
       service: 'omnisurgeSuiteDev',
@@ -2913,7 +3524,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_readMcpPurposes_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":552,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":579,"column":8},
     },
     'omnisurgeSuiteDev/readSkill': {
       service: 'omnisurgeSuiteDev',
@@ -2960,7 +3571,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_readSkill_result$schema,
         jsonSchema: {"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"whenToUse":{"type":"string"},"body":{"type":"string"},"modelInvocable":{"type":"boolean"},"userInvocable":{"type":"boolean"},"scope":{"type":"string","enum":["user","project"]},"path":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"指令文件的绝对路径；只给可写来源，随包来源为 null。"},"editable":{"type":"boolean","description":"可编辑性：随包/office/runtime 提供的技能为只读。"}},"required":["name","description","body","modelInvocable","userInvocable","scope","path","editable"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":591,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":618,"column":8},
     },
     'omnisurgeSuiteDev/rejectSecretRequest': {
       service: 'omnisurgeSuiteDev',
@@ -2989,7 +3600,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_rejectSecretRequest_result$schema,
         jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"requestId":{"type":"string"},"status":{"type":"string","const":"cancelled"},"code":{"type":"string"},"message":{"type":"string"}},"required":["ok","requestId"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1564,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1588,"column":8},
     },
     'omnisurgeSuiteDev/removeMcpServer': {
       service: 'omnisurgeSuiteDev',
@@ -3019,7 +3630,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_removeMcpServer_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["disabled","added","updated","removed","enabled"]},"rowId":{"type":"string"},"name":{"type":"string"},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","rowId","name","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":541,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":568,"column":8},
     },
     'omnisurgeSuiteDev/removeSkill': {
       service: 'omnisurgeSuiteDev',
@@ -3065,7 +3676,36 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_removeSkill_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["updated","removed","created"]},"name":{"type":"string"},"scope":{"type":"string","enum":["user","project"]},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","name","scope","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":603,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":630,"column":8},
+    },
+    'omnisurgeSuiteDev/saveAcpAgent': {
+      service: 'omnisurgeSuiteDev',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpAgentSaveRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_saveAcpAgent_parameter_0$schema,
+            jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
+          },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpAgentSaveRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_saveAcpAgent_parameter_0_strict$schema,
+            jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
+          },
+        },
+      ],
+      result: {
+        mode: 'strict',
+        typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpAgentSaveResult',
+        create: _omnisurge_dsh_suite_omnisurgeSuiteDev_saveAcpAgent_result$schema,
+        jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
+      },
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1600,"column":8},
     },
     'omnisurgeSuiteDev/saveEnvironmentNotes': {
       service: 'omnisurgeSuiteDev',
@@ -3095,7 +3735,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_saveEnvironmentNotes_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":866,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":893,"column":8},
     },
     'omnisurgeSuiteDev/saveSshConnection': {
       service: 'omnisurgeSuiteDev',
@@ -3141,7 +3781,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_saveSshConnection_result$schema,
         jsonSchema: {"type":"object","properties":{"connection":{"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"},"host":{"type":"string"},"port":{"type":"number"},"user":{"type":"string"},"purpose":{"type":"string"},"authMode":{"type":"string","const":"key"},"credentialKey":{"type":"string"},"credentialConfigured":{"type":"boolean"},"hostKey":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"algorithm":{"type":"string"},"fingerprint":{"type":"string"},"trustedAt":{"type":"string"}},"required":["algorithm","fingerprint","trustedAt"],"additionalProperties":true}]},"agentAccess":{"type":"string","enum":["off","on"]},"verifiedAt":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"lastServerBanner":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"lastLatencyMs":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"lastErrorCode":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"referencedByNotes":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"kind":{"type":"string"},"scope":{"type":"string"},"summary":{"type":"string"}},"required":["id","name","kind","scope","summary"],"additionalProperties":true}}},"required":["id","label","host","port","user","purpose","authMode","credentialKey","credentialConfigured","hostKey","agentAccess","verifiedAt"],"additionalProperties":true},"publicKeyFingerprint":{"type":"string"}},"required":["connection"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":500,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":527,"column":8},
     },
     'omnisurgeSuiteDev/saveTeamModeDefault': {
       service: 'omnisurgeSuiteDev',
@@ -3171,7 +3811,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_saveTeamModeDefault_result$schema,
         jsonSchema: {"type":"object","properties":{"available":{"type":"boolean"},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"defaultEnabled":{"type":"boolean"}},"required":["available","code","defaultEnabled"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1060,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1087,"column":8},
     },
     'omnisurgeSuiteDev/setMcpDisclosureConfig': {
       service: 'omnisurgeSuiteDev',
@@ -3201,7 +3841,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_setMcpDisclosureConfig_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":576,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":603,"column":8},
     },
     'omnisurgeSuiteDev/setMcpRouting': {
       service: 'omnisurgeSuiteDev',
@@ -3231,7 +3871,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_setMcpRouting_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":565,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":592,"column":8},
     },
     'omnisurgeSuiteDev/setMcpServerDisclosure': {
       service: 'omnisurgeSuiteDev',
@@ -3293,7 +3933,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_setMcpServerDisclosure_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":581,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":608,"column":8},
     },
     'omnisurgeSuiteDev/setMcpServerEnabled': {
       service: 'omnisurgeSuiteDev',
@@ -3339,7 +3979,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_setMcpServerEnabled_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["disabled","added","updated","removed","enabled"]},"rowId":{"type":"string"},"name":{"type":"string"},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","rowId","name","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":546,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":573,"column":8},
     },
     'omnisurgeSuiteDev/setPtcSdkDedup': {
       service: 'omnisurgeSuiteDev',
@@ -3369,7 +4009,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_setPtcSdkDedup_result$schema,
         jsonSchema: {"type":"object","properties":{"available":{"type":"boolean"},"enabled":{"type":"boolean"},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"lastRun":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"lastRunAt":{"type":"string"},"status":{"type":"string","enum":["deduped","unchanged","skipped","fallback"]},"originalChars":{"type":"number"},"finalChars":{"type":"number"},"savedChars":{"type":"number"},"hoistedTypes":{"type":"number"},"factoredUnions":{"type":"number"}},"required":["lastRunAt","status","originalChars","finalChars","savedChars","hoistedTypes","factoredUnions"],"additionalProperties":true}]}},"required":["available","enabled","code","lastRun"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1145,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1172,"column":8},
     },
     'omnisurgeSuiteDev/setSshAgentAccess': {
       service: 'omnisurgeSuiteDev',
@@ -3414,7 +4054,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_setSshAgentAccess_result$schema,
         jsonSchema: {"type":"object","properties":{"connection":{"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"},"host":{"type":"string"},"port":{"type":"number"},"user":{"type":"string"},"purpose":{"type":"string"},"authMode":{"type":"string","const":"key"},"credentialKey":{"type":"string"},"credentialConfigured":{"type":"boolean"},"hostKey":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"algorithm":{"type":"string"},"fingerprint":{"type":"string"},"trustedAt":{"type":"string"}},"required":["algorithm","fingerprint","trustedAt"],"additionalProperties":true}]},"agentAccess":{"type":"string","enum":["off","on"]},"verifiedAt":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"lastServerBanner":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"lastLatencyMs":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"lastErrorCode":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"referencedByNotes":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"kind":{"type":"string"},"scope":{"type":"string"},"summary":{"type":"string"}},"required":["id","name","kind","scope","summary"],"additionalProperties":true}}},"required":["id","label","host","port","user","purpose","authMode","credentialKey","credentialConfigured","hostKey","agentAccess","verifiedAt"],"additionalProperties":true},"publicKeyFingerprint":{"type":"string"}},"required":["connection"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":506,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":533,"column":8},
     },
     'omnisurgeSuiteDev/status': {
       service: 'omnisurgeSuiteDev',
@@ -3427,7 +4067,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_status_result$schema,
         jsonSchema: {"type":"object","properties":{"linked":{"type":"boolean"},"sourceRoot":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"hostPid":{"type":"number"},"hostHmr":{"type":"boolean"},"managerProtocol":{"type":"string"},"hostRevision":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"hostProtocol":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"hostCapabilities":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"hostStamped":{"type":"boolean"},"hostRemote":{"type":"boolean"}},"required":["hostStamped","hostRemote"],"additionalProperties":true}]},"operation":{"type":"object","properties":{"epoch":{"type":"number"},"phase":{"type":"string","enum":["failed","idle","building","published"]},"error":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"target":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"protocol":{"type":"string"},"builderVersion":{"type":"string"},"entryFingerprint":{"type":"string"},"sourceFingerprint":{"type":"string"},"hostRevision":{"type":"string"},"clientRevision":{"type":"string"},"capabilities":{"type":"object","properties":{"hostStamped":{"type":"boolean"},"hostRemote":{"type":"boolean"},"clientRemote":{"type":"boolean"},"clientFlow":{"type":"boolean"}},"required":["hostStamped","hostRemote","clientRemote","clientFlow"],"additionalProperties":true},"changed":{"type":"number"}},"required":["protocol","builderVersion","entryFingerprint","sourceFingerprint","hostRevision","clientRevision","capabilities","changed"],"additionalProperties":true}]}},"required":["epoch","phase","error","target"],"additionalProperties":true},"notice":{"type":"object","properties":{"code":{"type":"string","enum":["RELEASE_PACKAGE","HMR_ENABLED","HMR_UNCONFIRMED","HOST_PROTOCOL_OLD"]}},"required":["code"],"additionalProperties":true,"description":"Machine-readable fact only: wording and language belong to the Client that renders it."}},"required":["linked","sourceRoot","hostPid","hostHmr","managerProtocol","hostRevision","hostProtocol","hostCapabilities","operation","notice"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1475,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1499,"column":8},
     },
     'omnisurgeSuiteDev/submitSecretRequest': {
       service: 'omnisurgeSuiteDev',
@@ -3456,7 +4096,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_submitSecretRequest_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1560,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1584,"column":8},
     },
     'omnisurgeSuiteDev/teamModeStatus': {
       service: 'omnisurgeSuiteDev',
@@ -3470,7 +4110,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_teamModeStatus_result$schema,
         jsonSchema: {"type":"object","properties":{"available":{"type":"boolean"},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"defaultEnabled":{"type":"boolean"}},"required":["available","code","defaultEnabled"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1057,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1084,"column":8},
     },
     'omnisurgeSuiteDev/testSshConnection': {
       service: 'omnisurgeSuiteDev',
@@ -3500,7 +4140,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_testSshConnection_result$schema,
         jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"code":{"type":"string","enum":["OK","DNS_FAILED","TCP_TIMEOUT","HOST_KEY_UNKNOWN","HOST_KEY_MISMATCH","AUTH_FAILED","AUTH_METHOD_UNSUPPORTED","REMOTE_COMMAND_FAILED","CREDENTIAL_MISSING","UNCONFIGURED","CONNECTION_UNKNOWN","AGENT_ACCESS_DISABLED","TIMEOUT"]},"connectionId":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"host":{"type":"string"},"port":{"type":"number"},"user":{"type":"string"},"authMode":{"type":"string","const":"key"},"hostKey":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"algorithm":{"type":"string"},"fingerprint":{"type":"string"},"publicKey":{"type":"string"}},"required":["algorithm","fingerprint","publicKey"],"additionalProperties":true}]},"expectedFingerprint":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"latencyMs":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"whoami":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"serverBanner":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"diagnostic":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["ok","code","connectionId","host","port","user","authMode","hostKey","latencyMs","whoami","serverBanner"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":502,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":529,"column":8},
     },
     'omnisurgeSuiteDev/trustSshHostKey': {
       service: 'omnisurgeSuiteDev',
@@ -3529,7 +4169,36 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_trustSshHostKey_result$schema,
         jsonSchema: {"type":"object","properties":{"connection":{"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"},"host":{"type":"string"},"port":{"type":"number"},"user":{"type":"string"},"purpose":{"type":"string"},"authMode":{"type":"string","const":"key"},"credentialKey":{"type":"string"},"credentialConfigured":{"type":"boolean"},"hostKey":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"algorithm":{"type":"string"},"fingerprint":{"type":"string"},"trustedAt":{"type":"string"}},"required":["algorithm","fingerprint","trustedAt"],"additionalProperties":true}]},"agentAccess":{"type":"string","enum":["off","on"]},"verifiedAt":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"lastServerBanner":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"lastLatencyMs":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"lastErrorCode":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"referencedByNotes":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"kind":{"type":"string"},"scope":{"type":"string"},"summary":{"type":"string"}},"required":["id","name","kind","scope","summary"],"additionalProperties":true}}},"required":["id","label","host","port","user","purpose","authMode","credentialKey","credentialConfigured","hostKey","agentAccess","verifiedAt"],"additionalProperties":true},"publicKeyFingerprint":{"type":"string"}},"required":["connection"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":504,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":531,"column":8},
+    },
+    'omnisurgeSuiteDev/updateAcpSettings': {
+      service: 'omnisurgeSuiteDev',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpSettingsUpdateRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_updateAcpSettings_parameter_0$schema,
+            jsonSchema: {"type":"object","properties":{"leadAgentAutoApproveWorkspace":{"type":"boolean","enum":[false,true]},"cardAppearance":{"type":"string","enum":["satin","aurora"]}},"required":[],"additionalProperties":true},
+          },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpSettingsUpdateRequest',
+            create: _omnisurge_dsh_suite_omnisurgeSuiteDev_updateAcpSettings_parameter_0_strict$schema,
+            jsonSchema: {"type":"object","properties":{"leadAgentAutoApproveWorkspace":{"type":"boolean","enum":[false,true]},"cardAppearance":{"type":"string","enum":["satin","aurora"]}},"required":[],"additionalProperties":false},
+          },
+        },
+      ],
+      result: {
+        mode: 'strict',
+        typeSymbol: '@omnisurge/dsh-suite/acp-types#AcpSettingsUpdateResult',
+        create: _omnisurge_dsh_suite_omnisurgeSuiteDev_updateAcpSettings_result$schema,
+        jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"code":{"type":"string"},"message":{"type":"string"},"settings":{"type":"object","properties":{"leadAgentAutoApproveWorkspace":{"type":"boolean"},"cardAppearance":{"type":"string","enum":["satin","aurora"]}},"required":["leadAgentAutoApproveWorkspace","cardAppearance"],"additionalProperties":true}},"required":["ok"],"additionalProperties":true},
+      },
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1608,"column":8},
     },
     'omnisurgeSuiteDev/updateMcpServer': {
       service: 'omnisurgeSuiteDev',
@@ -3575,7 +4244,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_updateMcpServer_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["disabled","added","updated","removed","enabled"]},"rowId":{"type":"string"},"name":{"type":"string"},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","rowId","name","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":536,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":563,"column":8},
     },
     'omnisurgeSuiteDev/updateSkill': {
       service: 'omnisurgeSuiteDev',
@@ -3620,7 +4289,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_updateSkill_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["updated","removed","created"]},"name":{"type":"string"},"scope":{"type":"string","enum":["user","project"]},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","name","scope","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":599,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":626,"column":8},
     },
     'omnisurgeSuiteDev/upgradeStatus': {
       service: 'omnisurgeSuiteDev',
@@ -3648,9 +4317,9 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         mode: 'strict',
         typeSymbol: '@omnisurge/dsh-suite/types#UpgradeStatus',
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_upgradeStatus_result$schema,
-        jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["release","source"]},"currentVersion":{"type":"string","description":"The running Suite manifest. May be unreadable during an official replacement; distinct from the disk."},"onDiskVersion":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile actually holds on disk, or null when it cannot be read. The Client uses this to keep an earlier durable install record from becoming a permanent restart banner after an external (official CLI) update."},"releaseDirectory":{"type":"string"},"latest":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"version":{"type":"string"},"filename":{"type":"string"},"directory":{"type":"string"},"suiteSha256":{"type":"string"},"suiteBytes":{"type":"number"},"components":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"module":{"type":"string"},"rowId":{"type":"string"}},"required":["id","module","rowId"],"additionalProperties":true}}},"required":["version","filename","directory","suiteSha256","suiteBytes","components"],"additionalProperties":true}]},"refusals":{"type":"array","items":{"type":"object","properties":{"directory":{"type":"string"},"code":{"type":"string"},"diagnostic":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["directory","code","diagnostic"],"additionalProperties":true}},"canUpgrade":{"type":"boolean"},"lastInstall":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"schema":{"type":"number","const":1},"target":{"type":"string"},"sha256":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"SHA256 of the archive the attempt was bound to, when the caller knew it."},"phase":{"type":"string","enum":["failed","installing","written","interrupted"],"description":"`installing` is written BEFORE the official transaction starts, so a process that dies mid-install still leaves the intent behind; the other three are written at every exit."},"startedAt":{"type":"string"},"finishedAt":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The Host's own verdict code for that attempt (`SUITE_UPGRADE_RESTART_REQUIRED` / a failure code), or the code the reconciler inferred when it found an `installing` record after a restart."},"onDisk":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile held when the phase was last written, read from disk."},"pid":{"oneOf":[{"type":"null","const":null},{"type":"number"}],"description":"Who wrote the attempt. A status read must never settle the attempt of the process that is still running it: the reviewer's race turned a live `installing` into `interrupted` (ADR-079 D6)."}},"required":["schema","target","phase","startedAt"],"additionalProperties":true}],"description":"ADR-079: the durable record of the last install attempt this profile saw. The install's own reply can be lost when the plugin tree reloads (the Suite is replacing the plugin that hosts the RPC), so the record — not the reply — is how a later reader learns what happened. `null` when no attempt was recorded (a fixture without a profile, or a profile that never installed anything)."}},"required":["mode","currentVersion","releaseDirectory","latest","refusals","canUpgrade"],"additionalProperties":true},
+        jsonSchema: {"type":"object","properties":{"upToDate":{"type":"boolean","enum":[false,true]},"devUpdateUnlocked":{"type":"boolean","enum":[false,true]},"mode":{"type":"string","enum":["release","source"]},"currentVersion":{"type":"string","description":"The running Suite manifest. May be unreadable during an official replacement; distinct from the disk."},"onDiskVersion":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile actually holds on disk, or null when it cannot be read. The Client uses this to keep an earlier durable install record from becoming a permanent restart banner after an external (official CLI) update."},"releaseDirectory":{"type":"string"},"latest":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"staged":{"type":"boolean","enum":[false,true]},"version":{"type":"string"},"filename":{"type":"string"},"directory":{"type":"string"},"suiteSha256":{"type":"string"},"suiteBytes":{"type":"number"},"components":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"module":{"type":"string"},"rowId":{"type":"string"}},"required":["id","module","rowId"],"additionalProperties":true}}},"required":["version","filename","directory","suiteSha256","suiteBytes","components"],"additionalProperties":true}]},"refusals":{"type":"array","items":{"type":"object","properties":{"directory":{"type":"string"},"code":{"type":"string"},"diagnostic":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["directory","code","diagnostic"],"additionalProperties":true}},"canUpgrade":{"type":"boolean"},"lastInstall":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"schema":{"type":"number","const":1},"target":{"type":"string"},"sha256":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"SHA256 of the archive the attempt was bound to, when the caller knew it."},"phase":{"type":"string","enum":["failed","installing","written","interrupted"],"description":"`installing` is written BEFORE the official transaction starts, so a process that dies mid-install still leaves the intent behind; the other three are written at every exit."},"startedAt":{"type":"string"},"finishedAt":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The Host's own verdict code for that attempt (`SUITE_UPGRADE_RESTART_REQUIRED` / a failure code), or the code the reconciler inferred when it found an `installing` record after a restart."},"onDisk":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile held when the phase was last written, read from disk."},"pid":{"oneOf":[{"type":"null","const":null},{"type":"number"}],"description":"Who wrote the attempt. A status read must never settle the attempt of the process that is still running it: the reviewer's race turned a live `installing` into `interrupted` (ADR-079 D6)."}},"required":["schema","target","phase","startedAt"],"additionalProperties":true}],"description":"ADR-079: the durable record of the last install attempt this profile saw. The install's own reply can be lost when the plugin tree reloads (the Suite is replacing the plugin that hosts the RPC), so the record — not the reply — is how a later reader learns what happened. `null` when no attempt was recorded (a fixture without a profile, or a profile that never installed anything)."}},"required":["mode","currentVersion","releaseDirectory","latest","refusals","canUpgrade"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1395,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1422,"column":8},
     },
     'omnisurgeSuiteDev/upgradeSuite': {
       service: 'omnisurgeSuiteDev',
@@ -3695,9 +4364,9 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         mode: 'strict',
         typeSymbol: '@omnisurge/dsh-suite/types#UpgradeResult',
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_upgradeSuite_result$schema,
-        jsonSchema: {"type":"object","properties":{"code":{"type":"string"},"target":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"onDisk":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile actually holds after the transaction, read from disk (ADR-047 D3): the install call's own outcome is never the authority for \"did the bytes land\"."},"activationUnconfirmed":{"type":"boolean","enum":[false,true],"description":"True when the transaction did not confirm activation but the target version is already on disk: the receipt is a restart requirement, not a failure."},"operations":{"type":"array","items":{"type":"object","properties":{"stage":{"type":"string","enum":["component-install","component-deselect","suite-install"]},"target":{"type":"string"},"application":{"type":"string"},"changed":{"type":"boolean"},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"diagnostic":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["stage","target","application","changed","code","diagnostic"],"additionalProperties":true}},"diagnostic":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"status":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"mode":{"type":"string","enum":["release","source"]},"currentVersion":{"type":"string","description":"The running Suite manifest. May be unreadable during an official replacement; distinct from the disk."},"onDiskVersion":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile actually holds on disk, or null when it cannot be read. The Client uses this to keep an earlier durable install record from becoming a permanent restart banner after an external (official CLI) update."},"releaseDirectory":{"type":"string"},"latest":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"version":{"type":"string"},"filename":{"type":"string"},"directory":{"type":"string"},"suiteSha256":{"type":"string"},"suiteBytes":{"type":"number"},"components":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"module":{"type":"string"},"rowId":{"type":"string"}},"required":["id","module","rowId"],"additionalProperties":true}}},"required":["version","filename","directory","suiteSha256","suiteBytes","components"],"additionalProperties":true}]},"refusals":{"type":"array","items":{"type":"object","properties":{"directory":{"type":"string"},"code":{"type":"string"},"diagnostic":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["directory","code","diagnostic"],"additionalProperties":true}},"canUpgrade":{"type":"boolean"},"lastInstall":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"schema":{"type":"number","const":1},"target":{"type":"string"},"sha256":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"SHA256 of the archive the attempt was bound to, when the caller knew it."},"phase":{"type":"string","enum":["failed","installing","written","interrupted"],"description":"`installing` is written BEFORE the official transaction starts, so a process that dies mid-install still leaves the intent behind; the other three are written at every exit."},"startedAt":{"type":"string"},"finishedAt":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The Host's own verdict code for that attempt (`SUITE_UPGRADE_RESTART_REQUIRED` / a failure code), or the code the reconciler inferred when it found an `installing` record after a restart."},"onDisk":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile held when the phase was last written, read from disk."},"pid":{"oneOf":[{"type":"null","const":null},{"type":"number"}],"description":"Who wrote the attempt. A status read must never settle the attempt of the process that is still running it: the reviewer's race turned a live `installing` into `interrupted` (ADR-079 D6)."}},"required":["schema","target","phase","startedAt"],"additionalProperties":true}],"description":"ADR-079: the durable record of the last install attempt this profile saw. The install's own reply can be lost when the plugin tree reloads (the Suite is replacing the plugin that hosts the RPC), so the record — not the reply — is how a later reader learns what happened. `null` when no attempt was recorded (a fixture without a profile, or a profile that never installed anything)."}},"required":["mode","currentVersion","releaseDirectory","latest","refusals","canUpgrade"],"additionalProperties":true}]},"lastInstall":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"schema":{"type":"number","const":1},"target":{"type":"string"},"sha256":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"SHA256 of the archive the attempt was bound to, when the caller knew it."},"phase":{"type":"string","enum":["failed","installing","written","interrupted"],"description":"`installing` is written BEFORE the official transaction starts, so a process that dies mid-install still leaves the intent behind; the other three are written at every exit."},"startedAt":{"type":"string"},"finishedAt":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The Host's own verdict code for that attempt (`SUITE_UPGRADE_RESTART_REQUIRED` / a failure code), or the code the reconciler inferred when it found an `installing` record after a restart."},"onDisk":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile held when the phase was last written, read from disk."},"pid":{"oneOf":[{"type":"null","const":null},{"type":"number"}],"description":"Who wrote the attempt. A status read must never settle the attempt of the process that is still running it: the reviewer's race turned a live `installing` into `interrupted` (ADR-079 D6)."}},"required":["schema","target","phase","startedAt"],"additionalProperties":true}],"description":"The record this attempt wrote, so the receipt the caller may never receive is also readable here."}},"required":["code","target","operations","diagnostic","status"],"additionalProperties":true},
+        jsonSchema: {"type":"object","properties":{"code":{"type":"string"},"target":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"onDisk":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile actually holds after the transaction, read from disk (ADR-047 D3): the install call's own outcome is never the authority for \"did the bytes land\"."},"activationUnconfirmed":{"type":"boolean","enum":[false,true],"description":"True when the transaction did not confirm activation but the target version is already on disk: the receipt is a restart requirement, not a failure."},"operations":{"type":"array","items":{"type":"object","properties":{"stage":{"type":"string","enum":["component-install","component-deselect","suite-install"]},"target":{"type":"string"},"application":{"type":"string"},"changed":{"type":"boolean"},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"diagnostic":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["stage","target","application","changed","code","diagnostic"],"additionalProperties":true}},"diagnostic":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"status":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"upToDate":{"type":"boolean","enum":[false,true]},"devUpdateUnlocked":{"type":"boolean","enum":[false,true]},"mode":{"type":"string","enum":["release","source"]},"currentVersion":{"type":"string","description":"The running Suite manifest. May be unreadable during an official replacement; distinct from the disk."},"onDiskVersion":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile actually holds on disk, or null when it cannot be read. The Client uses this to keep an earlier durable install record from becoming a permanent restart banner after an external (official CLI) update."},"releaseDirectory":{"type":"string"},"latest":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"staged":{"type":"boolean","enum":[false,true]},"version":{"type":"string"},"filename":{"type":"string"},"directory":{"type":"string"},"suiteSha256":{"type":"string"},"suiteBytes":{"type":"number"},"components":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"module":{"type":"string"},"rowId":{"type":"string"}},"required":["id","module","rowId"],"additionalProperties":true}}},"required":["version","filename","directory","suiteSha256","suiteBytes","components"],"additionalProperties":true}]},"refusals":{"type":"array","items":{"type":"object","properties":{"directory":{"type":"string"},"code":{"type":"string"},"diagnostic":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["directory","code","diagnostic"],"additionalProperties":true}},"canUpgrade":{"type":"boolean"},"lastInstall":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"schema":{"type":"number","const":1},"target":{"type":"string"},"sha256":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"SHA256 of the archive the attempt was bound to, when the caller knew it."},"phase":{"type":"string","enum":["failed","installing","written","interrupted"],"description":"`installing` is written BEFORE the official transaction starts, so a process that dies mid-install still leaves the intent behind; the other three are written at every exit."},"startedAt":{"type":"string"},"finishedAt":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The Host's own verdict code for that attempt (`SUITE_UPGRADE_RESTART_REQUIRED` / a failure code), or the code the reconciler inferred when it found an `installing` record after a restart."},"onDisk":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile held when the phase was last written, read from disk."},"pid":{"oneOf":[{"type":"null","const":null},{"type":"number"}],"description":"Who wrote the attempt. A status read must never settle the attempt of the process that is still running it: the reviewer's race turned a live `installing` into `interrupted` (ADR-079 D6)."}},"required":["schema","target","phase","startedAt"],"additionalProperties":true}],"description":"ADR-079: the durable record of the last install attempt this profile saw. The install's own reply can be lost when the plugin tree reloads (the Suite is replacing the plugin that hosts the RPC), so the record — not the reply — is how a later reader learns what happened. `null` when no attempt was recorded (a fixture without a profile, or a profile that never installed anything)."}},"required":["mode","currentVersion","releaseDirectory","latest","refusals","canUpgrade"],"additionalProperties":true}]},"lastInstall":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"schema":{"type":"number","const":1},"target":{"type":"string"},"sha256":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"SHA256 of the archive the attempt was bound to, when the caller knew it."},"phase":{"type":"string","enum":["failed","installing","written","interrupted"],"description":"`installing` is written BEFORE the official transaction starts, so a process that dies mid-install still leaves the intent behind; the other three are written at every exit."},"startedAt":{"type":"string"},"finishedAt":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"code":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The Host's own verdict code for that attempt (`SUITE_UPGRADE_RESTART_REQUIRED` / a failure code), or the code the reconciler inferred when it found an `installing` record after a restart."},"onDisk":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"The version the profile held when the phase was last written, read from disk."},"pid":{"oneOf":[{"type":"null","const":null},{"type":"number"}],"description":"Who wrote the attempt. A status read must never settle the attempt of the process that is still running it: the reviewer's race turned a live `installing` into `interrupted` (ADR-079 D6)."}},"required":["schema","target","phase","startedAt"],"additionalProperties":true}],"description":"The record this attempt wrote, so the receipt the caller may never receive is also readable here."}},"required":["code","target","operations","diagnostic","status"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":1403,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":1427,"column":8},
     },
     'omnisurgeSuiteDev/upsertEnvironmentNoteEntry': {
       service: 'omnisurgeSuiteDev',
@@ -3727,7 +4396,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_upsertEnvironmentNoteEntry_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":881,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":908,"column":8},
     },
     'omnisurgeSuiteDev/writeMcpPurpose': {
       service: 'omnisurgeSuiteDev',
@@ -3757,7 +4426,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSuiteDev_writeMcpPurpose_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/host.ts","line":560,"column":8},
+      sourceLocation: {"file":"packages/suite/src/host.ts","line":587,"column":8},
     },
   },
 }, z)

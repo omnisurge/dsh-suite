@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {mkdir,readFile,readdir,realpath,rm} from 'node:fs/promises';
+import {mkdir,readFile,readdir,realpath,rm,stat} from 'node:fs/promises';
 import {basename,isAbsolute,join} from 'node:path';
 import {readTarGz} from './tar.js';
 import {validateReleaseComponentManifest} from './components.js';
@@ -49,6 +49,23 @@ export interface UpgradeDeps {
 interface VerifiedComponent {definition:ComponentDefinition;}
 interface VerifiedCandidate {
  version:string;filename:string;directory:string;suitePath:string;suiteSha256:string;suiteBytes:number;components:VerifiedComponent[];verifiedRuntimes:string[];
+}
+interface DiscoveryContext {sourceKey:string|null;currentPeers:Record<string,string>;runtime:string;}
+interface DiscoveryCache extends DiscoveryContext {
+ key:string;
+ entries:Map<string,{layout:string;archive:string;candidate:VerifiedCandidate}>;
+}
+const fileStamp=async(path:string):Promise<string>=>{
+ const {mtimeMs,ctimeMs,size,mode,dev,ino}=await stat(path);
+ return JSON.stringify([mtimeMs,ctimeMs,size,mode,dev,ino]);
+};
+async function layoutStamp(root:string):Promise<string|null>{
+ try{
+  return JSON.stringify(await Promise.all([
+   fileStamp(root),fileStamp(join(root,'SHA256SUMS')),
+   fileStamp(join(root,'manifest.json')).catch((error:NodeJS.ErrnoException)=>{if(error.code==='ENOENT')return null;throw error;}),
+  ]));
+ }catch{return null;} // A failed metadata lookup disables reuse; verify() still owns the refusal and its precedence.
 }
 const sha256=(bytes:Uint8Array):string=>createHash('sha256').update(bytes).digest('hex');
 
@@ -116,6 +133,7 @@ export function parseSums(text:string):Map<string,string>{
 export class SuiteUpgrade {
  constructor(private readonly deps:UpgradeDeps,private readonly mode:()=>Promise<'release'|'source'>,private readonly logger:(message:string,detail:Record<string,unknown>)=>void){}
  private remoteProbe:ReleaseProbeOutcome|null=null;
+ private discoveryCache:DiscoveryCache|null=null;
  private channel(){
   const source=this.deps.source?.();
   const key=source?updateSourceKey(source):null;
@@ -177,13 +195,14 @@ export class SuiteUpgrade {
   // without awaiting a promise is how a release install was misreported as a source checkout.
   let mode:'release'|'source'='release';
   try{mode=await this.mode();}catch(error){this.logger('SUITE_UPGRADE_MODE_UNREADABLE',{message:String(error)});}
-  const {directory,github,source,probe}=this.channel();
+  const {directory,github,source,key,probe}=this.channel();
   // The loaded package may have been replaced on disk while this Host is still the old generation. Its
   // packageRoot can briefly point at bytes the installer has already moved; that must not hide the durable
   // install record. Fall back to the profile's installed version, which is exactly the fact the record
   // reconciles against.
-  let currentVersion:string|null=null;
-  try{currentVersion=(await this.deps.currentManifest()).version;}catch(error){this.logger('SUITE_UPGRADE_CURRENT_UNREADABLE',{message:String(error)});}
+  let currentManifest:Awaited<ReturnType<UpgradeDeps['currentManifest']>>|null=null;
+  try{currentManifest=await this.deps.currentManifest();}catch(error){this.logger('SUITE_UPGRADE_CURRENT_UNREADABLE',{message:String(error)});}
+  const currentVersion=currentManifest?.version??null;
   const onDisk=await this.readOnDisk();
   // ADR-079: reading status is also the reconciliation point. An `installing` record left behind by a
   // process that died mid-transaction is settled against the disk here, so no reader ever sees a forever-
@@ -202,7 +221,8 @@ export class SuiteUpgrade {
   if(mode!=='release')return {...base,latest:null,refusals:[{directory,code:'UPGRADE_SOURCE_MODE',diagnostic:'this Host reports a linked source tree, so release candidates are not installable from here'}],canUpgrade:false};
   if(!directory&&github)return {...base,latest:null,refusals:[],canUpgrade:false};
   if(!isAbsolute(directory))return {...base,latest:null,refusals:[{directory,code:'UPGRADE_DIRECTORY_INVALID',diagnostic:'the release directory must be an absolute path'}],canUpgrade:false};
-  const {candidates,refusals}=await this.discover(directory,effectiveVersion,github,source);
+  const context=currentManifest?{sourceKey:key,currentPeers:currentManifest.peers,runtime:this.deps.runtimeVersion?.()??''}:undefined;
+  const {candidates,refusals}=await this.discover(directory,effectiveVersion,github,source,context);
   if(probe?.state==='refused')refusals.push({directory,code:probe.code,diagnostic:probe.diagnostic});
   if(fetchRefusal!==null)refusals.push(fetchRefusal);
   const disk=candidates[0];
@@ -224,22 +244,31 @@ export class SuiteUpgrade {
  private wire(candidate:VerifiedCandidate):UpgradeCandidate{
   return {version:candidate.version,filename:candidate.filename,directory:candidate.directory,suiteSha256:candidate.suiteSha256,suiteBytes:candidate.suiteBytes,components:candidate.components.map(component=>({id:component.definition.id,module:component.definition.module,rowId:component.definition.rowId}))};
  }
- /** The one discovery core both status and the authorized batch use: every candidate directory is
-  * verified, every refusal keeps its own diagnostic code, and an unreadable directory is reported
-  * rather than collapsed into a generic failure. */
- private async discover(directory:string,currentVersion:string,github:boolean,source?:UpdateSource){
+ /** Status can reuse successful validations for the active discovery context. The authorized batch
+  * omits that context and always runs the full verifier, including after a download (ADR-140). */
+ private async discover(directory:string,currentVersion:string,github:boolean,source?:UpdateSource,context?:DiscoveryContext){
+  let cache:DiscoveryCache|undefined;
+  if(context){
+   const key=JSON.stringify([directory,github,context.sourceKey,currentVersion,context.runtime,Object.entries(context.currentPeers).sort()]);
+   cache=this.discoveryCache?.key===key?this.discoveryCache:{...context,key,entries:new Map()};
+   this.discoveryCache=cache;
+  }
   const candidates:VerifiedCandidate[]=[],refusals:UpgradeStatus['refusals']=[];
   let entries;
   try{entries=await readdir(directory,{withFileTypes:true});}
   catch(error){
    if(!github||(error as NodeJS.ErrnoException).code!=='ENOENT')refusals.push({directory,code:'UPGRADE_DIRECTORY_UNREADABLE',diagnostic:String(error)});
+   cache?.entries.clear();
    return {candidates,refusals};
   }
-  for(const entry of entries){
-   if(!entry.isDirectory()||entry.name.startsWith('.'))continue;
-   const path=join(directory,entry.name);
+  const paths=entries.filter(entry=>entry.isDirectory()&&!entry.name.startsWith('.')).map(entry=>join(directory,entry.name));
+  if(cache){
+   const present=new Set(paths);
+   for(const path of cache.entries.keys())if(!present.has(path))cache.entries.delete(path);
+  }
+  for(const path of paths){
    try{
-    const candidate=await this.verify(path,currentVersion,source);
+    const candidate=await this.verify(path,currentVersion,source,cache);
     if(candidate)candidates.push(candidate);
    }catch(error){
     const failure=error as {code?:string;message?:string};
@@ -255,10 +284,14 @@ export class SuiteUpgrade {
  }
  /** Verify one candidate directory against its own records and the fixed manifest it carries. */
  private verify(directory:string,currentVersion:string):Promise<VerifiedCandidate>;
- private verify(directory:string,currentVersion:string,source:UpdateSource|undefined):Promise<VerifiedCandidate|null>;
- private async verify(directory:string,currentVersion:string,source?:UpdateSource):Promise<VerifiedCandidate|null>{
+ private verify(directory:string,currentVersion:string,source:UpdateSource|undefined,cache?:DiscoveryCache):Promise<VerifiedCandidate|null>;
+ private async verify(directory:string,currentVersion:string,source?:UpdateSource,cache?:DiscoveryCache):Promise<VerifiedCandidate|null>{
   const root=await realpath(directory);
   if(await realpath(directory)!==root)throw Error('UPGRADE_CANDIDATE_ALIAS');
+  const layout=cache?await layoutStamp(root):null;
+  const prior=cache?.entries.get(directory);
+  if(prior?.candidate.directory===root&&prior.layout===layout&&await fileStamp(prior.candidate.suitePath).catch(()=>null)===prior.archive)return prior.candidate;
+  cache?.entries.delete(directory);
   // Screen provenance and a readable version hint before opening checksums or an archive.
   const names=await readdir(root);
   const archiveName=names.find(name=>/^omnisurge-dsh-suite-.+\.tgz$/.test(name));
@@ -287,7 +320,9 @@ export class SuiteUpgrade {
   if(typeof filename!=='string'||filename.includes('/'))throw Error('UPGRADE_SUITE_ARCHIVE_MISSING');
   const expected=sums.get(filename);
   if(!expected)throw Error('UPGRADE_SUITE_NOT_IN_SUMS');
-  const bytes=await readFile(join(root,filename));
+  const suitePath=join(root,filename);
+  const archive=layout===null?null:await fileStamp(suitePath).catch(()=>null);
+  const bytes=await readFile(suitePath);
   const digest=sha256(bytes);
   if(digest!==expected)throw Error('UPGRADE_SUITE_BYTE_DRIFT');
   if(declared!==undefined&&(declared.sha256!==digest||declared.bytes!==bytes.length))throw Error('UPGRADE_SUITE_RECORD_DRIFT');
@@ -299,8 +334,14 @@ export class SuiteUpgrade {
   if(typeof manifest.version!=='string')throw Error('UPGRADE_SUITE_VERSION_MISSING');
   if(stable&&manifest.version.includes('-'))return null;
   if(compareVersions(manifest.version,currentVersion)<=0)throw Error('UPGRADE_NOT_NEWER');
-  const currentPeers=(await this.deps.currentManifest()).peers;
-  for(const [name,pin] of Object.entries(manifest.peerDependencies??{}))if(name.startsWith('@deepseek-ai/dsh')&&currentPeers[name]!==pin)throw Error('UPGRADE_RUNTIME_MISMATCH: '+name+' '+String(pin)+' != '+String(currentPeers[name]));
+  const currentPeers=cache?.currentPeers??(await this.deps.currentManifest()).peers;
+  const currentDshPins=[...new Set(Object.entries(currentPeers).filter(([name])=>name.startsWith('@deepseek-ai/dsh')).map(([,pin])=>pin))];
+  const defaultDshPin=currentDshPins.length===1?currentDshPins[0]:undefined;
+  for(const [name,pin] of Object.entries(manifest.peerDependencies??{})){
+   if(!name.startsWith('@deepseek-ai/dsh'))continue;
+   const expectedPin=Object.prototype.hasOwnProperty.call(currentPeers,name)?currentPeers[name]:defaultDshPin;
+   if(expectedPin!==pin)throw Error('UPGRADE_RUNTIME_MISMATCH: '+name+' '+String(pin)+' != '+String(expectedPin));
+  }
   // ADR-040: a candidate states the runtimes it was actually exercised on, and installing it on any other
   // release is refused here, per candidate. `engines.dsh` deliberately stays the loader's wide admission:
   // narrowing it would stop the row from loading after a DSH update and take this very page's upgrade path
@@ -308,7 +349,7 @@ export class SuiteUpgrade {
   // A candidate that carries the field but no readable entry is *not* silently downgraded to the legacy
   // `targetDsh`: "the format is not understood" must never read as "there is a declaration" (ADR-040 D3).
   const acceptedRuntimes=verifiedRuntimes(manifest.omnisurge?.verifiedRuntimes,record?.targetDsh);
-  assertVerifiedRuntime(acceptedRuntimes,this.deps.runtimeVersion?.()??'');
+  assertVerifiedRuntime(acceptedRuntimes,cache?.runtime??this.deps.runtimeVersion?.()??'');
   const componentBytes=files.get('package/components/manifest.json');
   if(!componentBytes)throw Error('UPGRADE_COMPONENTS_MISSING');
   let declaredComponents;
@@ -319,7 +360,9 @@ export class SuiteUpgrade {
    throw Error('UPGRADE_COMPONENTS_INVALID');
   }
   const components:VerifiedComponent[]=declaredComponents.map(definition=>({definition}));
-  return {version:manifest.version,filename,directory:root,suitePath:join(root,filename),suiteSha256:digest,suiteBytes:bytes.length,components,verifiedRuntimes:acceptedRuntimes};
+  const candidate:VerifiedCandidate={version:manifest.version,filename,directory:root,suitePath,suiteSha256:digest,suiteBytes:bytes.length,components,verifiedRuntimes:acceptedRuntimes};
+  if(layout!==null&&archive!==null)cache?.entries.set(directory,{layout,archive,candidate});
+  return candidate;
  }
  /** ADR-068 D2: the candidate check exposed, never copied. The release fetcher must produce directories this
   * exact code admits, so a download cannot introduce a second, weaker verdict about what is installable.
