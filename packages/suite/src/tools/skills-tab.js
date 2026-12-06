@@ -3,9 +3,16 @@ import * as React from 'react';
 import {ActionGroup,Badge,Banner,Button,CapsuleSwitch,Card,Disclosure,Drawer,EmptyState,Field,KeyValueList,ListGroup,ListRow,SearchInput,Select,StatusLine,Switch,TextArea,TextInput,showConfirm,showToast,useListGroupCollapse} from '@omnisurge/dsh-ui';
 import {fillTemplate as fill} from '../shared/client-copy.js';
 import {DiagnosticDisclosure} from '../shared/DiagnosticDisclosure.js';
-import {SOURCE_WORDS,maskedSkillPath,mutationRaw,skillsFormDirty,skillsMutationSentence,skillsReadOnlyReasonKey,skillsSentence} from './client-format.js';
+import {SOURCE_WORDS,codeOf,maskedSkillPath,mutationRaw,skillsFormDirty,skillsMutationSentence,skillsReadOnlyReasonKey,skillsSentence} from './client-format.js';
 
 const h=React.createElement;
+const isBridgeUnsupportedError=failed=>{
+  if(!failed||typeof failed!=='object')return false;
+  if(failed.failure&&failed.failure.kind==='namespace')return true;
+  const code=String(codeOf(failed)??failed.failure?.code??'');
+  const message=String(failed.message??failed.failure?.raw??'');
+  return /SUITE_NAMESPACE_MISSING|Unexpected mutate|METHOD_NOT_FOUND|UNKNOWN_METHOD|NOT_IMPLEMENTED|not a function|not implemented/iu.test(code+' '+message);
+};
 /** The Host's write path can only reach these two roots (ADR-026): $DSH_HOME/skills and <project>/.dsh/skills.
  * A skill from ~/.agents/skills, <project>/.agents/skills or a custom root is someone else's file, so this page
  * must not offer an action the Host would refuse; those rows are read-only with their own reason. */
@@ -53,6 +60,15 @@ export function SkillsTab(props){
   const [actionIssue,setActionIssue]=React.useState(null);
   const [opening,setOpening]=React.useState(null);
   const [removing,setRemoving]=React.useState(null);
+  const [bridgeStatus,setBridgeStatus]=React.useState(null);
+  const [bridgeBusy,setBridgeBusy]=React.useState(false);
+  const [bridgeIssue,setBridgeIssue]=React.useState(null);
+  const mountedRef=React.useRef(false);
+  const bridgeBusyRef=React.useRef(false);
+  const bridgeEpochRef=React.useRef(0);
+  const bridgeReadTicketRef=React.useRef(0);
+  const bridgeSyncRef=React.useRef(null);
+  const bridgeToastRef=React.useRef(null);
   const confirmRef=React.useRef(null);
   const openerRef=React.useRef(null);
   const topErrorRef=React.useRef(null);
@@ -75,12 +91,76 @@ export function SkillsTab(props){
       opener.focus({preventScroll:true});
     }
   },[formOpen]);
-  React.useEffect(()=>()=>{
-    onDirtyChangeRef.current?.(false);
-    if(confirmRef.current!==null){confirmRef.current.close();confirmRef.current=null;}
+  React.useEffect(()=>{
+    mountedRef.current=true;
+    return ()=>{
+      mountedRef.current=false;
+      bridgeEpochRef.current+=1;
+      bridgeReadTicketRef.current+=1;
+      onDirtyChangeRef.current?.(false);
+      if(confirmRef.current!==null){confirmRef.current.close();confirmRef.current=null;}
+      bridgeToastRef.current?.close?.();
+      bridgeToastRef.current=null;
+    };
   },[]);
   const busy=slot.phase==='loading';
   const catalog=slot.data;
+  const loadBridgeStatus=async()=>{
+    if(bridgeBusyRef.current)return;
+    const epoch=bridgeEpochRef.current;
+    const readTicket=++bridgeReadTicketRef.current;
+    try{
+      const raw=await mutate('skillCacheBridgeStatus');
+      if(!mountedRef.current||bridgeBusyRef.current||bridgeEpochRef.current!==epoch||bridgeReadTicketRef.current!==readTicket)return;
+      if(raw&&typeof raw==='object'&&raw.available!==false){
+        setBridgeStatus(raw);
+      }else{
+        setBridgeStatus(null);
+      }
+    }catch(failed){
+      if(!mountedRef.current||bridgeBusyRef.current||bridgeEpochRef.current!==epoch||bridgeReadTicketRef.current!==readTicket)return;
+      if(isBridgeUnsupportedError(failed)){
+        setBridgeStatus(null);
+      }
+    }
+  };
+  React.useEffect(()=>{
+    if(catalog===null)return;
+    if(bridgeSyncRef.current===catalog)return;
+    bridgeSyncRef.current=catalog;
+    if(bridgeBusyRef.current)return;
+    void loadBridgeStatus();
+  },[catalog]);
+  const toggleBridge=async nextEnabled=>{
+    if(bridgeBusyRef.current)return;
+    bridgeBusyRef.current=true;
+    const writeEpoch=++bridgeEpochRef.current;
+    setBridgeBusy(true);
+    setBridgeIssue(null);
+    try{
+      const result=await mutate('setSkillCacheBridge',nextEnabled===true);
+      if(!mountedRef.current||bridgeEpochRef.current!==writeEpoch)return;
+      if(result&&typeof result==='object'){
+        if(typeof result.code==='string'&&result.code.length>0){
+          const sentence=t('skillCacheBridgeSaveFailed');
+          setBridgeIssue({sentence,raw:result.code});
+          notifyActionFailure(sentence);
+        }else{
+          setBridgeStatus(result);
+          bridgeToastRef.current?.close?.();
+          bridgeToastRef.current=showToast({text:t('skillCacheBridgeSaved'),kind:'skills-cache-bridge',tone:'ok',closeLabel:t('closeToast')});
+        }
+      }
+    }catch(failed){
+      if(!mountedRef.current||bridgeEpochRef.current!==writeEpoch)return;
+      const sentence=t('skillCacheBridgeSaveFailed');
+      setBridgeIssue({sentence,raw:mutationRaw(failed)});
+      notifyActionFailure(sentence);
+    }finally{
+      bridgeBusyRef.current=false;
+      if(mountedRef.current)setBridgeBusy(false);
+    }
+  };
   const skills=catalog!==null&&Array.isArray(catalog.skills)?catalog.skills:[];
   const roots=catalog!==null&&catalog.roots!==null&&typeof catalog.roots==='object'?catalog.roots:{};
   const userRoot=typeof roots.user==='string'&&roots.user.length>0?roots.user:null;
@@ -381,6 +461,33 @@ export function SkillsTab(props){
       headerActions:h(ActionGroup,null,h(Button,{'data-testid':'skills-refresh',busy,onClick:()=>start()},busy?t('refreshing'):t('refresh'))),
     },
       h(StatusLine,{'data-testid':'skills-status-line',tone:catalog===null&&busy?'loading':'neutral'},catalog===null&&busy?t('skillsReading'):summary),
+      bridgeStatus!==null&&bridgeStatus.available!==false
+        ?(()=>{
+          const supported=bridgeStatus.supported!==false;
+          const enabled=bridgeStatus.enabled!==false;
+          const count=Number(bridgeStatus.forwardedCount??0);
+          const summaryLine=!supported
+            ?t('skillCacheBridgeUnsupportedSummary')
+            :enabled
+              ?(count>0?fill(t('skillCacheBridgeActiveSummary'),{count:String(count)}):t('skillCacheBridgeIdleSummary'))
+              :t('skillCacheBridgeDisabledSummary');
+          return h('div',{className:'omni-ui-stack','data-testid':'skills-cache-bridge-row'},
+            h(Switch,{
+              label:t('skillCacheBridgeTitle'),
+              description:t('skillCacheBridgeHint'),
+              align:'between',
+              busy:bridgeBusy,
+              checked:supported&&enabled,
+              disabled:!supported||bridgeBusy,
+              onChange:event=>{void toggleBridge(event.target.checked);},
+              'data-testid':'skills-cache-bridge-switch',
+            }),
+            h(StatusLine,{tone:!supported?'warn':enabled&&count>0?'ok':'neutral','data-testid':'skills-cache-bridge-summary'},summaryLine),
+            bridgeIssue===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'skills-cache-bridge-failure'},
+              h('span',{'data-testid':'skills-cache-bridge-error'},bridgeIssue.sentence),
+              h(DiagnosticDisclosure,{testId:'skills-cache-bridge-raw',title:t('rawDetails'),text:bridgeIssue.raw})));
+        })()
+        :null,
       catalog!==null&&slot.complete===false&&sentence===null?h(Banner,{tone:'warn',role:'status','data-testid':'skills-incomplete'},skillsT('incomplete')):null,
       sentence===null?null:h(Banner,{tone:'err',role:'alert','data-testid':'skills-failure-block'},
         h('span',{'data-testid':'skills-failure'},sentence),

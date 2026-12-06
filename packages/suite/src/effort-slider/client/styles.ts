@@ -255,9 +255,14 @@ export const CSS = `
     0 0 34px rgba(53,121,255,.34),
     0 3px 8px rgba(0,0,0,.3);
 }
-.omnieff-effort.is-error .omnieff-effort-slider {
-  outline: 1px solid var(--omni-danger);
-  outline-offset: 2px;
+.omnieff-effort.is-error .omnieff-effort-track,
+.omnieff-effort.is-error .omnieff-effort-slider[data-top] .omnieff-effort-track {
+  animation: none;
+  box-shadow:
+    0 0 0 1.5px var(--omni-danger),
+    0 0 10px color-mix(in srgb, var(--omni-danger) 28%, transparent),
+    inset 0 1px 0 rgba(189, 199, 255, .15),
+    inset 0 -1px 0 rgba(0, 0, 0, .55);
 }
 .omnieff-effort.is-busy { opacity: .72; }
 .omnieff-effort-sr {
@@ -377,6 +382,9 @@ body[data-omniwc="chat"] .omnieff-model-menu { display: none; }
   height: 1px;
   background: var(--omni-stroke);
 }
+.omnieff-extra-options:empty {
+  display: none;
+}
 .omnieff-model-row,
 .omnieff-model-option,
 .omnieff-model-back {
@@ -394,6 +402,7 @@ body[data-omniwc="chat"] .omnieff-model-menu { display: none; }
   gap: 8px;
   min-height: 45px;
   padding: 0 14px;
+  border-radius: var(--omni-radius, 12px);
   text-align: left;
 }
 .omnieff-model-row.has-slider { grid-template-columns: minmax(0, 1fr) auto; }
@@ -554,6 +563,20 @@ body:not([data-ds-dark-theme]) .omnieff-effort-track::before {
 body:not([data-ds-dark-theme]) .omnieff-effort-slider[data-top] .omnieff-effort-track::before {
   background: linear-gradient(90deg, #fff 0%, #d7eaff 18%, #75afea 54%, #0751ad 100%);
 }
+body:not([data-ds-dark-theme]) .omnieff-effort.is-chibi .omnieff-effort-track::before {
+  width: min(100%, calc(var(--omnieff-progress) + 4px));
+  border-radius: 999px 0 0 999px;
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 10px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 10px), transparent 100%);
+}
+body:not([data-ds-dark-theme]) .omnieff-effort.is-chibi .omnieff-effort-slider[data-top] .omnieff-effort-track::before {
+  width: 100%;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+body:not([data-ds-dark-theme]) .omnieff-effort.is-chibi .omnieff-effort-slider[data-zero] .omnieff-effort-track::before {
+  width: 0;
+}
 body:not([data-ds-dark-theme]) .omnieff-effort.is-dragging .omnieff-effort-track::before {
   transition: none;
 }
@@ -594,6 +617,15 @@ body:not([data-ds-dark-theme]) .omnieff-effort-knob {
 }
 body:not([data-ds-dark-theme]) .omnieff-effort-slider[data-top] .omnieff-effort-track {
   animation-name: re-effort-light-breathe;
+}
+body:not([data-ds-dark-theme]) .omnieff-effort.is-error .omnieff-effort-track,
+body:not([data-ds-dark-theme]) .omnieff-effort.is-error .omnieff-effort-slider[data-top] .omnieff-effort-track {
+  animation: none;
+  box-shadow:
+    0 0 0 1.5px var(--omni-danger),
+    0 0 10px color-mix(in srgb, var(--omni-danger) 22%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, .9),
+    0 3px 10px rgba(48, 101, 165, .13);
 }
 body:not([data-ds-dark-theme]) .omnieff-effort-slider[data-top] .omnieff-effort-knob,
 body:not([data-ds-dark-theme]) .omnieff-effort.is-dragging .omnieff-effort-knob {

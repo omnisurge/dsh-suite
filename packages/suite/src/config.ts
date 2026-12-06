@@ -35,12 +35,15 @@ export const UpdateSourceSchema=z.object({
  channel:z.union(['stable','prerelease'] as const).default('stable').description('stable asks for the latest published release; prerelease also accepts pre-releases.'),
  credentialRef:z.string().pattern(CREDENTIAL_REF_NAME).role('credential-ref').default('').description('Credential reference holding a read-only token for a private repository. Blank for public repositories; the secret is never stored here.'),
 });
-export interface Config {releaseDirectory:Volatile<string>;updateSource:Volatile<UpdateSource>;multimodal:Volatile<OcrConfig>;ptcSdkDedup:Volatile<boolean>;}
+export interface Config {releaseDirectory:Volatile<string>;updateSource:Volatile<UpdateSource>;multimodal:Volatile<OcrConfig>;ptcSdkDedup:Volatile<boolean>;skillCacheRefreshBridge:Volatile<boolean>;}
 export function normalizePtcSdkDedup(value:unknown):boolean{
  const wrapper=value!==null&&typeof value==='object'?value as Record<PropertyKey,unknown>:null;
  const read=wrapper!==null&&VOLATILE_WRITE in wrapper?wrapper.get:undefined;
  const candidate=typeof read==='function'?read.call(wrapper):value;
  return candidate!==false;
+}
+export function normalizeSkillCacheRefreshBridge(value:unknown):boolean{
+ return normalizePtcSdkDedup(value);
 }
 
 /** ADR-036 D4: credentials are references, never values. Both references are POSIX identifiers, so a user
@@ -129,4 +132,5 @@ export const Config=z.object({
  updateSource:UpdateSourceSchema.description('Where new Suite releases are discovered: the public GitHub Release repository (default, ADR-080) or a local release directory; a verified download lands in the separate fetched root (ADR-068).').volatile(),
  multimodal:OcrConfigSchema.description('Handwriting and document recognition (ADR-036): which supplier to call, the two credential references it needs, and the per-call page budget. Secrets never live here.').volatile(),
  ptcSdkDedup:z.boolean().default(true).description('Deduplicate repeated TypeScript types and factor common union fields inside PTC tools:sdk prompts losslessly (ADR-130).').volatile(),
+ skillCacheRefreshBridge:z.boolean().default(true).description('Refresh open-session / skill suggestions automatically when skills change on Host (ADR-147).').volatile(),
 });

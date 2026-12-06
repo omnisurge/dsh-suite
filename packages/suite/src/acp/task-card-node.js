@@ -9,12 +9,12 @@ import { mergeDurableAndLiveRun } from './event-projection.js';
 
 const h = React.createElement;
 
-function formatDisplayOutputTail(raw) {
+function formatDisplayOutputTail(raw, truncated) {
   if (typeof raw !== 'string' || !raw) return '';
-  if (raw.length < ACP_MAX_OUTPUT_CHARS - 64) return raw;
+  if (!truncated) return raw;
   const nl = raw.indexOf('\n');
   if (nl >= 0 && nl < 160 && nl + 1 < raw.length) {
-    return '…\n' + raw.slice(nl + 1);
+    return raw.slice(nl + 1);
   }
   return raw;
 }
@@ -59,14 +59,59 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
 
   const durable = node?.data ?? null;
   const runId = durable?.runId ?? node?.id ?? '';
+  const isLeadRun = typeof runId === 'string' && runId.startsWith('acp-lead-');
   const snapshot = liveStore
     ? liveStore.getSnapshot()
-    : { loaded: false, appearance: 'satin', runsById: new Map(), agentVisualsById: new Map() };
-  const liveRun = runId && snapshot.runsById ? snapshot.runsById.get(runId) : undefined;
+    : { loaded: false, leadLoaded: false, appearance: 'satin', runsById: new Map(), agentVisualsById: new Map(), leadBySessionId: new Map() };
+  const leadSessionId = typeof durable?.parentSessionId === 'string' ? durable.parentSessionId : '';
+  const leadView = isLeadRun && leadSessionId && snapshot.leadBySessionId
+    ? snapshot.leadBySessionId.get(leadSessionId)
+    : undefined;
+  const durableIsTerminal = durable?.status === 'done' || durable?.status === 'error' || durable?.status === 'stopped';
+  const leadViewActive = Boolean(leadView && (leadView.status === 'running' || leadView.status === 'waiting_permission'));
+  const syntheticLeadRun = leadView && leadView.currentRunId && leadView.currentRunId === runId && (!durableIsTerminal || leadViewActive)
+    ? {
+        ...durable,
+        runId,
+        agentId: leadView.agentId ?? durable?.agentId ?? '',
+        agentName: leadView.agentName ?? durable?.agentName ?? 'ACP',
+        emblem: leadView.emblem ?? durable?.emblem ?? 'AC',
+        status: leadView.status === 'waiting_permission'
+          ? 'waiting'
+          : leadView.status === 'running'
+            ? 'running'
+            : leadView.status === 'error'
+              ? 'error'
+              : leadView.status === 'disconnected'
+                ? 'stopped'
+                : 'done',
+        waitingKind: leadView.waitingKind,
+        pendingPermission: leadView.pendingPermission
+          ? {
+              requestId: leadView.pendingPermission.requestId,
+              title: leadView.pendingPermission.title,
+              detail: leadView.pendingPermission.detail,
+              kind: leadView.pendingPermission.kind,
+              hardguard: leadView.pendingPermission.hardguard,
+              leadAgentEligible: false,
+              waitingKind: leadView.waitingKind ?? 'manual',
+              createdAt: leadView.updatedAt ?? 0,
+            }
+          : null,
+        summary: leadView.summary || durable?.summary || '',
+        steps: Array.isArray(leadView.steps) && leadView.steps.length > 0 ? leadView.steps : (durable?.steps ?? []),
+        plan: Array.isArray(leadView.plan) && leadView.plan.length > 0 ? leadView.plan : durable?.plan,
+        errorCode: leadView.errorCode ?? durable?.errorCode,
+        errorMessage: leadView.errorMessage ?? durable?.errorMessage,
+        updatedAt: leadView.updatedAt || durable?.updatedAt || 0,
+      }
+    : undefined;
+  const liveRun = (runId && snapshot.runsById ? snapshot.runsById.get(runId) : undefined) ?? syntheticLeadRun;
+  const liveLoaded = isLeadRun ? Boolean(snapshot.leadLoaded) : Boolean(snapshot.loaded);
   const merged = mergeDurableAndLiveRun(
     durable,
     liveRun,
-    snapshot.loaded,
+    liveLoaded,
     t('statusInterrupted'),
   );
   const status = merged && (
@@ -136,7 +181,8 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
   const handleDecision = async (allow) => {
     if (!pending || actionBusy) return;
     const remote = readRemote();
-    if (!remote || typeof remote.decideAcpPermission !== 'function') {
+    const useLeadRpc = isLeadRun && leadSessionId && typeof remote?.decideAcpLeadPermission === 'function';
+    if (!remote || (!useLeadRpc && typeof remote.decideAcpPermission !== 'function')) {
       setActionError(fillTemplate(t('actionFailed'), { code: 'REMOTE_UNAVAILABLE' }));
       return;
     }
@@ -144,13 +190,18 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
     setActionBusy(true);
     setActionError('');
     try {
-      const res = unwrapRemoteResult(
-        await remote.decideAcpPermission({
-          runId: merged.runId,
-          requestId: pending.requestId,
-          allow,
-        }),
-      );
+      const raw = useLeadRpc
+        ? await remote.decideAcpLeadPermission({
+            sessionId: leadSessionId,
+            requestId: pending.requestId,
+            allow,
+          })
+        : await remote.decideAcpPermission({
+            runId: merged.runId,
+            requestId: pending.requestId,
+            allow,
+          });
+      const res = unwrapRemoteResult(raw);
       if (!isCurrent()) return;
       if (!res?.ok) {
         setActionError(fillTemplate(t('actionFailed'), { code: res?.code ?? 'REJECTED' }));
@@ -244,7 +295,7 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
   const summary = typeof merged.summary === 'string' ? merged.summary : '';
 
   const stopControl =
-    status === 'running' || status === 'waiting'
+    !isLeadRun && (status === 'running' || status === 'waiting')
       ? {
           label: t('stopTask'),
           confirmLabel: t('stopConfirm'),
@@ -282,7 +333,9 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
     iconDataUrl: visual?.iconDataUrl || undefined,
   });
   const rawOutput = typeof merged.outputTail === 'string' ? merged.outputTail : '';
-  const displayOutput = formatDisplayOutputTail(rawOutput);
+  const isOutputTruncated = Boolean(rawOutput) &&
+    (typeof merged.outputTruncated === 'boolean' ? merged.outputTruncated : rawOutput.length >= ACP_MAX_OUTPUT_CHARS);
+  const displayOutput = formatDisplayOutputTail(rawOutput, isOutputTruncated);
   const outputCopy = rawOutput
     ? {
         text: rawOutput,
@@ -294,28 +347,34 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
 
   return h(ChatTaskCard, {
     appearance,
+    className: isLeadRun && status === 'done' ? 'omni-ui-chatTaskCard--leadCompact' : undefined,
     state: status,
     waitingKind: status === 'waiting' ? (merged.waitingKind ?? (pending?.hardguard ? 'hardguard' : 'manual')) : undefined,
     defaultExpanded: status === 'error',
     emblem: resolvedEmblem.content,
     emblemTone: resolvedEmblem.tone,
-    title: merged.agentName || 'ACP',
-    subtitle: merged.title || '',
+    title: isLeadRun && status === 'done'
+      ? fillTemplate(t('leadProcessTitle'), { name: merged.agentName || 'ACP' })
+      : (merged.agentName || 'ACP'),
+    subtitle: isLeadRun ? '' : (merged.title || ''),
     statusLabel: statusLabelOf(t, status),
-    meta: fillTemplate(t('turnMeta'), { count: String(merged.turnCount || 1) }),
+    meta: isLeadRun && status === 'done'
+      ? fillTemplate(t('leadCompactMeta'), { count: String(merged.turnCount || 1), steps: String(steps.length) })
+      : fillTemplate(t('turnMeta'), { count: String(merged.turnCount || 1) }),
     expandLabel: t('expandDetails'),
     collapseLabel: t('collapseDetails'),
     stopControl,
     progressLabel: t('expandDetails'),
-    summary,
-    summaryMuted,
+    summary: isLeadRun && status === 'done' ? '' : summary,
+    summaryMuted: isLeadRun && status === 'done' ? undefined : summaryMuted,
     stepCount: fillTemplate(t('stepCount'), { count: String(steps.length) }),
     approval: approvalProp,
     stepsTitle: t('stepsTitle'),
     steps,
-    outputTitle: t('outputTitle'),
-    output: displayOutput,
-    outputCopy,
+    outputTitle: isLeadRun ? undefined : t('outputTitle'),
+    outputMeta: isLeadRun ? undefined : (isOutputTruncated ? t('outputTailNotice') : undefined),
+    output: isLeadRun ? '' : displayOutput,
+    outputCopy: isLeadRun ? undefined : outputCopy,
     diagnostic: diagnosticNode,
     directory,
     error: actionError || undefined,

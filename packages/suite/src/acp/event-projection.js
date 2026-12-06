@@ -1,5 +1,7 @@
 import {
   ACP_CHAT_NODE_KIND,
+  ACP_HANDOFF_NODE_KIND,
+  ACP_LEAD_RECORD_HANDOFF,
   ACP_MAX_OUTPUT_CHARS,
   ACP_MAX_PLAN_ENTRIES,
   ACP_MAX_STEPS,
@@ -73,6 +75,7 @@ export function normalizeDurableRun(raw) {
     summary: typeof rec.summary === 'string' ? rec.summary : '',
     steps: normalizeSteps(rec.steps),
     outputTail: tailOutput(rec.outputTail),
+    ...(typeof rec.outputTruncated === 'boolean' ? { outputTruncated: rec.outputTruncated } : {}),
     ...(typeof rec.errorCode === 'string' && rec.errorCode ? { errorCode: rec.errorCode } : {}),
     ...(typeof rec.errorMessage === 'string' && rec.errorMessage ? { errorMessage: rec.errorMessage } : {}),
     pendingPermission: null,
@@ -180,6 +183,74 @@ export function createAcpConversationDefinition() {
       return {
         key: context.key,
         kind: ACP_CHAT_NODE_KIND,
+        id: context.id,
+        target: 'chat',
+        anchorSeq: context.start.event.seq,
+        location: context.start.location,
+        visibility: 'visible',
+        groupTree: 'turn',
+        data: context.state,
+      };
+    },
+  };
+}
+
+export function normalizeHandoffRecord(raw) {
+  const rec = asObject(raw);
+  if (!rec) return null;
+  const direction = rec.direction === 'exit' ? 'exit' : 'enter';
+  const target = asObject(rec.targetModel);
+  const targetModel = target && typeof target.provider === 'string' && typeof target.model === 'string'
+    ? {
+        provider: target.provider,
+        model: target.model,
+        ...(typeof target.reasoningEffort === 'string' ? { reasoningEffort: target.reasoningEffort } : {}),
+      }
+    : null;
+  const agentPresetId = typeof rec.agentPresetId === 'string' && rec.agentPresetId.trim()
+    ? rec.agentPresetId.trim()
+    : '';
+  const agentPresetName = typeof rec.agentPresetName === 'string' && rec.agentPresetName.trim()
+    ? rec.agentPresetName.trim()
+    : '';
+  return {
+    sessionId: typeof rec.sessionId === 'string' ? rec.sessionId : '',
+    direction,
+    agentId: typeof rec.agentId === 'string' ? rec.agentId : '',
+    agentName: typeof rec.agentName === 'string' && rec.agentName ? rec.agentName : (typeof rec.agentId === 'string' ? rec.agentId : 'ACP'),
+    emblem: typeof rec.emblem === 'string' && rec.emblem ? rec.emblem : 'AC',
+    targetModel,
+    ...(agentPresetId ? { agentPresetId } : {}),
+    ...(agentPresetName ? { agentPresetName } : {}),
+    at: typeof rec.at === 'number' ? rec.at : 0,
+  };
+}
+
+export function createAcpHandoffConversationDefinition() {
+  return {
+    kind: ACP_HANDOFF_NODE_KIND,
+    target: 'chat',
+    match(event) {
+      if (!event || typeof event !== 'object') return null;
+      if (Object.prototype.hasOwnProperty.call(event, 'ignorable') && event.ignorable !== true) {
+        return null;
+      }
+      if (event.type !== ACP_LEAD_RECORD_HANDOFF) return null;
+      const seq = typeof event.seq === 'number' ? event.seq : 0;
+      return {
+        id: `handoff-${seq}`,
+        role: 'start',
+        exclusive: true,
+      };
+    },
+    start(_context, match) {
+      return normalizeHandoffRecord(match?.event?.data);
+    },
+    buildViewNode(context) {
+      if (!context?.start || !context.state) return null;
+      return {
+        key: context.key,
+        kind: ACP_HANDOFF_NODE_KIND,
         id: context.id,
         target: 'chat',
         anchorSeq: context.start.event.seq,

@@ -67,7 +67,7 @@ const rules = [
   { pattern: /^packages\/suite\/src\/team-mode\.ts$|^packages\/suite\/src\/teams\//, checks: ['test:team-mode'] },
   { pattern: /^packages\/suite\/src\//, checks: ['test:unit', 'check:layering'] },
   { pattern: /^packages\/ui\//, checks: ['test:ui', 'check:client-ui'] },
-  { pattern: /^packages\/ui-storybook\//, checks: ['check:storybook-coverage'] },
+  { pattern: /^(?:packages\/ui-storybook\/|\.omnidesign\.json$)/, checks: ['check:storybook-coverage'] },
   { pattern: /^scripts\/gates\/official-|^scripts\/gates\/verify-candidate-gui/, checks: ['check:official-model-selection'] },
   { pattern: /^scripts\/build\//, checks: ['build', 'test:development'] },
   { pattern: /^scripts\/tools\/extract-copy\.mjs$/, checks: ['check:copy', 'build', 'test:development'] },

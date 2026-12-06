@@ -29,6 +29,7 @@ export const GROUP={
   'acp/locale.js':'client',
   'acp/task-card-node.js':'client',
   'acp/settings-card.js':'client',
+  'acp/lead-ui.js':'client',
   'acp/client.js':'client',
   'teams/client.js':'client',
   'teams/notes-editor.js':'client',
@@ -83,6 +84,8 @@ export const GROUP={
   'mcp-disclosure-tool.ts':'host',
   // ADR-026: the skill write path is Host-only (node:fs, no Client use).
   'skills-manage.ts':'host',
+  // ADR-147: controlled Host-only skills/change -> plugin-manager/changed cache-refresh bridge.
+  'skills-cache-bridge.ts':'host',
   // ADR-027: the local-root scan is Host-only for the same reason.
   'skills-local.ts':'host',
   // ADR-036：OCR 的 Host 侧实现（node:fs、子进程、官方凭据服务），Client 不引用。
@@ -136,12 +139,14 @@ export const GROUP={
   // ADR-136: Host-owned pending secret prompt service, ephemeral store, and request_secret/run_with_secret tools.
   'secret-input-service.ts':'host',
   'secret-input-tool.ts':'host',
-  // ADR-138: Host-owned external ACP delegation pool, protocol, permission guardrails, and agent tools.
+  // ADR-138 / ADR-145: Host-owned external ACP delegation pool, protocol, MCP bridge, permission guardrails, and agent tools.
   'acp-presets.ts':'host',
   'acp-store.ts':'host',
   'acp-protocol.ts':'host',
+  'acp-mcp-bridge.ts':'host',
   'acp-permission.ts':'host',
   'acp-service.ts':'host',
+  'acp-lead-service.ts':'host',
   'acp-tools.ts':'host',
   // ADR-138: Shared ACP delegation contracts (no node:*, no React, no SDK runtime imports).
   'acp-types.ts':'shared',

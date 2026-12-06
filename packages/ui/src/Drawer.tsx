@@ -1,5 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import {
+  OVERLAY_DRAWER_EXIT_MS,
+  animateCloseNativeDialog,
   attachOverlayGuards,
   closeNativeDialog,
   focusElementSafe,
@@ -52,6 +54,7 @@ export function Drawer(props: DrawerProps) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const mouseDownOnBackdropRef = useRef<boolean | null>(null);
+  const closeCancelRef = useRef<((finishNow?: boolean) => void) | null>(null);
   const latestRef = useRef({ onClose, dismissible, busy, open });
   latestRef.current = { onClose, dismissible, busy, open };
 
@@ -66,6 +69,8 @@ export function Drawer(props: DrawerProps) {
     if (dialog === null) return;
 
     injectStyles();
+    closeCancelRef.current?.(false);
+    closeCancelRef.current = null;
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
@@ -103,10 +108,24 @@ export function Drawer(props: DrawerProps) {
       closingInternally = true;
       stopGuards();
       unregisterOverlayDialog(dialog);
-      closeNativeDialog(dialog);
       restoreFocusSafe(previousFocus, dialog);
+      if (!dialog.isConnected) {
+        closeNativeDialog(dialog);
+        return;
+      }
+      closeCancelRef.current = animateCloseNativeDialog(dialog, OVERLAY_DRAWER_EXIT_MS, {
+        onClosed: () => {
+          closeCancelRef.current = null;
+        },
+      });
     };
   }, [open]);
+
+  // Placed after [open] effect so unmount teardown forces any pending exit timer to finish synchronously.
+  useEffect(() => () => {
+    closeCancelRef.current?.(true);
+    closeCancelRef.current = null;
+  }, []);
 
   useLayoutEffect(() => {
     if (!open) return;

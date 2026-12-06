@@ -68,10 +68,14 @@ export {
   type SectionTabOption,
   type SectionTabsProps,
 } from "./SectionTabs.js";
-export type {
-  OverlayBaseProps,
-  OverlayCloseReason,
-  OverlaySize,
+export {
+  OVERLAY_DIALOG_EXIT_MS,
+  OVERLAY_DRAWER_EXIT_MS,
+  animateCloseNativeDialog,
+  prefersReducedMotion,
+  type OverlayBaseProps,
+  type OverlayCloseReason,
+  type OverlaySize,
 } from "./overlay-shared.js";
 export {
   registerOverlayDialog,

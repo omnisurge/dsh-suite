@@ -63,11 +63,14 @@ export function unwrapCatalog(result: unknown, unavailable = "模型清单不可
   return { groups: groupsFromCatalog(envelope.ok === true ? envelope.value : result) };
 }
 
-function envelopeError(row: { error?: { message?: unknown; code?: unknown } }): string | undefined {
-  const message = row.error?.message;
-  if (typeof message === "string" && message !== "") return message;
-  const code = row.error?.code;
-  return typeof code === "string" && code !== "" ? code : undefined;
+function envelopeError(row: { error?: unknown }): string | undefined {
+  if (typeof row.error === "string" && row.error !== "") return row.error;
+  if (row.error !== null && typeof row.error === "object") {
+    const err = row.error as { message?: unknown; code?: unknown };
+    if (typeof err.message === "string" && err.message !== "") return err.message;
+    if (typeof err.code === "string" && err.code !== "") return err.code;
+  }
+  return undefined;
 }
 
 /**
@@ -83,7 +86,7 @@ export function remoteSelectAccepted(result: unknown): { ok: true } | { ok: fals
     ok?: unknown;
     selected?: unknown;
     value?: unknown;
-    error?: { message?: unknown; code?: unknown };
+    error?: unknown;
   };
   if (row.ok === false) return { ok: false, error: envelopeError(row) };
   if (row.ok === true) return { ok: true };

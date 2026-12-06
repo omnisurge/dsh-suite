@@ -15,7 +15,8 @@ import {
   resolvePathRealSafe,
 } from './acp-permission.js';
 import { getBuiltInAcpPreset, resolveAcpBinary } from './acp-presets.js';
-import { AcpClientConnection, AcpProtocolError, acpConfigKind, redactAcpSecrets, type AcpInitializeResult, type AcpLaunchEnvironment, type AcpPromptResult } from './acp-protocol.js';
+import { AcpClientConnection, AcpProtocolError, acpConfigKind, redactAcpSecrets, type AcpInitializeResult, type AcpLaunchEnvironment, type AcpMcpServerEntry, type AcpPromptResult } from './acp-protocol.js';
+import { computeBridgePolicyFingerprint, createAcpMcpBridge, inspectAvailableBridgeCapabilities, type AcpMcpBridgeHandle } from './acp-mcp-bridge.js';
 import { AcpAgentStore, AcpProbeCacheStore, AcpStoreError, computeAcpAgentFingerprint, validateAcpConfigOptions, type AcpPersistedProbeEntry } from './acp-store.js';
 import {
   ACP_AGENT_ID_RE,
@@ -89,6 +90,7 @@ export interface AcpDurableRecordPayload {
   readonly summary: string;
   readonly steps: AcpStepEntry[];
   readonly outputTail: string;
+  readonly outputTruncated?: boolean;
   readonly errorCode?: string;
   readonly errorMessage?: string;
   readonly startedAt: number;
@@ -118,6 +120,7 @@ export interface AcpServiceDeps {
   readonly ctx: Context;
   readonly profileDir: () => string | null;
   readonly credentials: () => AcpCredentialProviderLike | undefined;
+  readonly knownMcpServers?: () => readonly string[];
   readonly appendRecord?: (
     session: unknown,
     type: typeof ACP_PLUGIN_RECORD_START | typeof ACP_PLUGIN_RECORD_UPDATE | typeof ACP_PLUGIN_RECORD_END,
@@ -128,6 +131,7 @@ export interface AcpServiceDeps {
   readonly warmTtlMs?: number;
   readonly flushIntervalMs?: number;
   readonly probeTimeoutMs?: number;
+  readonly steerSettleTimeoutMs?: number;
   readonly graceEofMs?: number;
   readonly graceTermMs?: number;
 }
@@ -148,7 +152,7 @@ interface CredentialTicket {
 }
 
 interface WorkerTicket extends CredentialTicket {
-  readonly agentId: string;
+  agentId: string;
 }
 
 interface ProbeTicket extends CredentialTicket {
@@ -179,7 +183,7 @@ function legacyProbeStatus(readiness: AcpReadiness): AcpProbeStatus {
   }
 }
 
-function apiKeyMethod(init: AcpInitializeResult, secrets: Readonly<Record<string, string>>): string | undefined {
+export function apiKeyMethod(init: AcpInitializeResult, secrets: Readonly<Record<string, string>>): string | undefined {
   const apiKeyPattern = /api[-_]?key/i;
   const apiKeyBindings = Object.keys(secrets).filter(name => apiKeyPattern.test(name)).map(name => name.toUpperCase());
   if (apiKeyBindings.length === 0) return undefined;
@@ -215,6 +219,7 @@ interface WarmWorkerEntry {
   readonly conn: AcpClientConnection;
   readonly credentialRefs: readonly string[];
   readonly capabilities: AcpAgentCapabilitiesView;
+  readonly bridgePolicyFingerprint?: string;
   readonly timer: ReturnType<typeof setTimeout>;
   lastUsedAt: number;
 }
@@ -225,6 +230,7 @@ interface InternalRunState {
   childSessionId: string | null;
   readonly parentSessionId: string;
   readonly parentSession: unknown;
+  parentAgent?: unknown;
   anchorSeq: number;
   readonly agentId: string;
   readonly agentName: string;
@@ -237,6 +243,7 @@ interface InternalRunState {
   summary: string;
   steps: AcpStepEntry[];
   outputTail: string;
+  outputTruncated: boolean;
   errorCode?: string;
   errorMessage?: string;
   pendingLatch: AcpPermissionLatch | null;
@@ -283,6 +290,31 @@ export function extractSessionId(session: unknown): string {
       ? rec.id
       : '';
   return raw.trim();
+}
+
+function resolveAgentByIdOrAlias(agents: readonly AcpAgentConfig[], rawQuery: string): AcpAgentConfig {
+  const query = typeof rawQuery === 'string' ? rawQuery.trim() : '';
+  if (!query) {
+    throw new AcpServiceError('ACP_AGENT_NOT_FOUND', 'ACP agent was not found.');
+  }
+  const exact = agents.find((a) => a.id === query);
+  if (exact) return exact;
+  const lower = query.toLowerCase();
+  const ciId = agents.find((a) => a.id.toLowerCase() === lower);
+  if (ciId) return ciId;
+  const matches = agents.filter(
+    (a) =>
+      a.displayName.trim().toLowerCase() === lower ||
+      (a.aliases ?? []).some((alias) => alias.trim().toLowerCase() === lower),
+  );
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) {
+    throw new AcpServiceError(
+      'ACP_AGENT_ALIAS_AMBIGUOUS',
+      `ACP agent query "${query}" matched multiple assistants: ${matches.map((m) => m.id).join(', ')}. Specify an exact agent id.`,
+    );
+  }
+  throw new AcpServiceError('ACP_AGENT_NOT_FOUND', `ACP agent "${rawQuery}" was not found.`);
 }
 
 function truncateTail(text: string, maxChars = ACP_MAX_OUTPUT_CHARS): string {
@@ -338,11 +370,14 @@ function snapshotSteps(run: InternalRunState): AcpStepEntry[] {
 const STEER_CONTINUE_UNSUPPORTED_MESSAGE =
   'The external assistant supports neither session/resume nor session/load, so the steered instruction cannot continue the existing session. Use acp_cancel and start a new acp_delegate instead.';
 
-async function settleSteerTurn(turn: Promise<AcpRunSnapshot> | null): Promise<boolean> {
+async function settleSteerTurn(
+  turn: Promise<AcpRunSnapshot> | null,
+  timeoutMs = ACP_STEER_SETTLE_TIMEOUT_MS,
+): Promise<boolean> {
   if (!turn) return true;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const timedOut = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(false), ACP_STEER_SETTLE_TIMEOUT_MS);
+    timer = setTimeout(() => resolve(false), timeoutMs);
   });
   const settled = await Promise.race([turn.then(() => true, () => true), timedOut]);
   if (timer) clearTimeout(timer);
@@ -361,7 +396,7 @@ function tryPackageDir(dir: unknown): string | null {
 }
 
 /** Resolve `@deepseek-ai/dsh-session` from the host installation so linked-dev runs share the host Session class even without a peer edge. */
-function resolveHostSessionModuleUrl(ctx: Context): string | null {
+export function resolveHostSessionModuleUrl(ctx: Context): string | null {
   const get = typeof ctx?.get === 'function' ? (key: string) => ctx.get(key as never) : undefined;
   const profile = get?.('profileContext') as { installAnchor?: unknown } | undefined;
   const installAnchor =
@@ -410,45 +445,92 @@ function resolveHostSessionModuleUrl(ctx: Context): string | null {
   return null;
 }
 
-export function createAcpService(deps: AcpServiceDeps) {
-  const store = new AcpAgentStore(deps.profileDir);
-  let resolvedAppendRecord: AppendPluginRecordFn | null = deps.appendRecord ?? null;
-  let appendRecordLoading: Promise<AppendPluginRecordFn | null> | null = null;
-
-  async function ensureAppendRecord(): Promise<AppendPluginRecordFn | null> {
-    if (resolvedAppendRecord) return resolvedAppendRecord;
-    if (appendRecordLoading) return appendRecordLoading;
-    appendRecordLoading = (async () => {
+export function createAppendPluginRecordLoader(
+  ctx: Context,
+  initial?: AppendPluginRecordFn,
+): () => Promise<AppendPluginRecordFn | null> {
+  let resolved: AppendPluginRecordFn | null = initial ?? null;
+  let loading: Promise<AppendPluginRecordFn | null> | null = null;
+  return async () => {
+    if (resolved) return resolved;
+    if (loading) return loading;
+    loading = (async () => {
       try {
-        const hostUrl = resolveHostSessionModuleUrl(deps.ctx);
+        const hostUrl = resolveHostSessionModuleUrl(ctx);
         const mod = hostUrl
           ? await import(hostUrl)
           : await import('@deepseek-ai/dsh-session');
         const fn = (mod as { appendPluginRecord?: unknown })?.appendPluginRecord;
         if (typeof fn === 'function') {
-          resolvedAppendRecord = fn as AppendPluginRecordFn;
-          return resolvedAppendRecord;
+          resolved = fn as AppendPluginRecordFn;
+          return resolved;
         }
-        deps.ctx.logger?.warn?.('acp: resolved @deepseek-ai/dsh-session does not export appendPluginRecord', {
+        ctx.logger?.warn?.('acp: resolved @deepseek-ai/dsh-session does not export appendPluginRecord', {
           hostUrl: hostUrl ?? 'bare',
         });
         return null;
       } catch (err) {
-        deps.ctx.logger?.warn?.('acp: failed to load host @deepseek-ai/dsh-session', {
+        ctx.logger?.warn?.('acp: failed to load host @deepseek-ai/dsh-session', {
           error: err instanceof Error ? err.message : String(err),
         });
         return null;
       } finally {
-        appendRecordLoading = null;
+        loading = null;
       }
     })();
-    return appendRecordLoading;
+    return loading;
+  };
+}
+
+export async function resolveAcpAgentSecrets(
+  creds: AcpCredentialProviderLike | undefined,
+  agent: AcpAgentConfig,
+): Promise<Record<string, string>> {
+  if (agent.credentialBindings.length === 0) return {};
+  const resolved: Record<string, string> = {};
+  const missingRefs: string[] = [];
+  for (const binding of agent.credentialBindings) {
+    if (!creds || typeof creds.resolve !== 'function') {
+      missingRefs.push(binding.credentialRef);
+      continue;
+    }
+    try {
+      const entry = await creds.resolve(binding.credentialRef);
+      if (!entry || typeof entry.value !== 'string' || entry.value.length === 0) {
+        missingRefs.push(binding.credentialRef);
+      } else {
+        resolved[binding.envVar] = entry.value;
+      }
+    } catch {
+      missingRefs.push(binding.credentialRef);
+    }
+  }
+  if (missingRefs.length > 0) {
+    throw new AcpServiceError(
+      'ACP_CREDENTIAL_DANGLING',
+      `Referenced credential(s) are missing or unreadable (${missingRefs.join(', ')}). Re-select or reconfigure them in ACP settings.`,
+    );
+  }
+  return resolved;
+}
+
+export function createAcpService(deps: AcpServiceDeps) {
+  const store = new AcpAgentStore(deps.profileDir);
+  let resolvedAppendRecord: AppendPluginRecordFn | null = deps.appendRecord ?? null;
+  const loadAppendRecord = createAppendPluginRecordLoader(deps.ctx, deps.appendRecord);
+
+  async function ensureAppendRecord(): Promise<AppendPluginRecordFn | null> {
+    if (!resolvedAppendRecord) {
+      resolvedAppendRecord = await loadAppendRecord();
+    }
+    return resolvedAppendRecord;
   }
   const maxConcurrent = deps.maxConcurrent ?? ACP_DEFAULT_MAX_CONCURRENT;
   const warmPoolLimit = deps.warmPoolLimit ?? ACP_DEFAULT_WARM_POOL_LIMIT;
   const warmTtlMs = deps.warmTtlMs ?? ACP_DEFAULT_WARM_TTL_MS;
   const flushIntervalMs = deps.flushIntervalMs ?? ACP_FLUSH_INTERVAL_MS;
   const probeTimeoutMs = deps.probeTimeoutMs ?? 30_000;
+  const steerSettleTimeoutMs = deps.steerSettleTimeoutMs ?? ACP_STEER_SETTLE_TIMEOUT_MS;
 
   const probeCache = new Map<string, ProbeTicket>();
   const probeCacheStore = new AcpProbeCacheStore(deps.profileDir);
@@ -479,6 +561,8 @@ export function createAcpService(deps: AcpServiceDeps) {
 
   const runs = new Map<string, InternalRunState>();
   const warmPool = new Map<string, WarmWorkerEntry>();
+  const connBridges = new WeakMap<AcpClientConnection, AcpMcpBridgeHandle>();
+  const activeBridges = new Set<AcpMcpBridgeHandle>();
   const activeProbes = new Set<ProbeTicket>();
   const activeWorkerTickets = new Set<WorkerTicket>();
   const stopCredentialUpdates = deps.ctx.on('credentials/reference-updated', ref => {
@@ -505,9 +589,19 @@ export function createAcpService(deps: AcpServiceDeps) {
   const streamSubscribers = new Set<() => void>();
 
   let globalRevision = 1;
+  let configGeneration = 0;
   let streamBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
   let reservedSlots = 0;
   let disposed = false;
+
+  async function closeBridgeForConn(conn: AcpClientConnection | null | undefined): Promise<void> {
+    if (!conn) return;
+    const bridge = connBridges.get(conn);
+    if (!bridge) return;
+    connBridges.delete(conn);
+    activeBridges.delete(bridge);
+    await bridge.close().catch(() => undefined);
+  }
 
   function toSnapshot(
     run: InternalRunState,
@@ -532,6 +626,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       summary: run.summary,
       steps: snapshotSteps(run),
       outputTail: run.outputTail,
+      outputTruncated: run.outputTruncated,
       ...(run.errorCode ? { errorCode: run.errorCode } : {}),
       ...(run.errorMessage ? { errorMessage: run.errorMessage } : {}),
       pendingPermission: run.pendingLatch ? { ...run.pendingLatch.view } : null,
@@ -569,6 +664,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       summary: run.summary,
       steps: run.steps.slice(-ACP_MAX_STEPS).map((s) => ({ ...s })),
       outputTail: truncateTail(run.outputTail),
+      outputTruncated: run.outputTruncated,
       ...(run.errorCode ? { errorCode: run.errorCode } : {}),
       ...(run.errorMessage ? { errorMessage: run.errorMessage } : {}),
       startedAt: run.startedAt,
@@ -698,7 +794,9 @@ export function createAcpService(deps: AcpServiceDeps) {
     if (!entry) return;
     warmPool.delete(key);
     clearTimeout(entry.timer);
-    await entry.conn.close().catch(() => undefined);
+    const closeBridge = closeBridgeForConn(entry.conn);
+    const closeConn = entry.conn.close().catch(() => undefined);
+    await Promise.all([closeBridge, closeConn]);
   }
 
   function parkWarmWorker(
@@ -706,7 +804,10 @@ export function createAcpService(deps: AcpServiceDeps) {
     conn: AcpClientConnection,
     ticket: CredentialTicket,
   ): void {
+    const bridge = connBridges.get(conn);
+    bridge?.setTurnActive(false);
     if (disposed || ticket.invalidated || !run.acpSessionId || !conn.isAlive) {
+      void closeBridgeForConn(conn);
       void conn.close().catch(() => undefined);
       return;
     }
@@ -715,6 +816,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     if (prev) {
       warmPool.delete(key);
       clearTimeout(prev.timer);
+      void closeBridgeForConn(prev.conn);
       void prev.conn.close();
     }
     while (warmPool.size >= warmPoolLimit) {
@@ -747,6 +849,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       conn,
       credentialRefs: ticket.credentialRefs,
       capabilities: conn.capabilities,
+      ...(bridge ? { bridgePolicyFingerprint: bridge.policyFingerprint } : {}),
       timer,
       lastUsedAt: Date.now(),
     });
@@ -778,6 +881,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     warmPool.delete(key);
     clearTimeout(entry.timer);
     if (!entry.conn.isAlive) {
+      void closeBridgeForConn(entry.conn);
       void entry.conn.close();
       return null;
     }
@@ -807,33 +911,7 @@ export function createAcpService(deps: AcpServiceDeps) {
   }
 
   async function resolveAgentSecretsOrThrow(agent: AcpAgentConfig): Promise<Record<string, string>> {
-    if (agent.credentialBindings.length === 0) return {};
-    const creds = deps.credentials();
-    const resolved: Record<string, string> = {};
-    const missingRefs: string[] = [];
-    for (const binding of agent.credentialBindings) {
-      if (!creds || typeof creds.resolve !== 'function') {
-        missingRefs.push(binding.credentialRef);
-        continue;
-      }
-      try {
-        const entry = await creds.resolve(binding.credentialRef);
-        if (!entry || typeof entry.value !== 'string' || entry.value.length === 0) {
-          missingRefs.push(binding.credentialRef);
-        } else {
-          resolved[binding.envVar] = entry.value;
-        }
-      } catch {
-        missingRefs.push(binding.credentialRef);
-      }
-    }
-    if (missingRefs.length > 0) {
-      throw new AcpServiceError(
-        'ACP_CREDENTIAL_DANGLING',
-        `Referenced credential(s) are missing or unreadable (${missingRefs.join(', ')}). Re-select or reconfigure them in ACP settings.`,
-      );
-    }
-    return resolved;
+    return resolveAcpAgentSecrets(deps.credentials(), agent);
   }
 
   function connectAgent(agent: AcpAgentConfig, command: string, cwd: string, secrets: Record<string, string>) {
@@ -914,6 +992,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     };
     return {
       ...agent,
+      aliases: [...(agent.aliases ?? [])],
       credentialBindings,
       recommendedCredentials: preset ? [...preset.recommendedCredentials] : [],
       installHints: preset ? [...preset.installHints] : [],
@@ -948,6 +1027,7 @@ export function createAcpService(deps: AcpServiceDeps) {
         writable: info.writable,
       });
     }
+    const bridgeCaps = inspectAvailableBridgeCapabilities(deps.ctx, deps.knownMcpServers?.());
     return {
       available: loaded.ok,
       code: loaded.code,
@@ -955,12 +1035,15 @@ export function createAcpService(deps: AcpServiceDeps) {
       settings: loaded.state.settings,
       agents,
       knownCredentialRefs,
+      availableBridgeTools: bridgeCaps.availableBridgeTools,
+      availableBridgeMcpServers: bridgeCaps.availableBridgeMcpServers,
     };
   }
 
   async function saveAgent(rawAgent: AcpAgentConfig): Promise<AcpAgentSaveResult> {
     try {
       const saved = await store.saveAgent(rawAgent);
+      configGeneration += 1;
       preLoadInvalidatedIds.add(saved.id);
       probeCache.delete(saved.id);
       persistedProbeCache.delete(saved.id);
@@ -985,6 +1068,7 @@ export function createAcpService(deps: AcpServiceDeps) {
   async function deleteAgent(rawId: string): Promise<AcpAgentDeleteResult> {
     try {
       await store.deleteAgent(rawId);
+      configGeneration += 1;
       const id = rawId.trim();
       preLoadInvalidatedIds.add(id);
       probeCache.delete(id);
@@ -1007,6 +1091,22 @@ export function createAcpService(deps: AcpServiceDeps) {
   async function updateSettings(patch: AcpSettingsUpdateRequest): Promise<AcpSettingsUpdateResult> {
     try {
       const next = await store.updateSettings(patch);
+      configGeneration += 1;
+      if (patch.mcpBridge !== undefined) {
+        const nextFingerprint = computeBridgePolicyFingerprint(next.mcpBridge);
+        for (const ticket of activeWorkerTickets) {
+          ticket.invalidated = true;
+        }
+        const evictions: Promise<void>[] = [];
+        for (const [k, entry] of warmPool) {
+          if (entry.bridgePolicyFingerprint !== undefined && entry.bridgePolicyFingerprint !== nextFingerprint) {
+            evictions.push(evictWarmEntry(k));
+          } else if (entry.bridgePolicyFingerprint === undefined && next.mcpBridge.enabled) {
+            evictions.push(evictWarmEntry(k));
+          }
+        }
+        await Promise.allSettled(evictions);
+      }
       return { ok: true, settings: next };
     } catch (err) {
       if (err instanceof AcpStoreError) {
@@ -1196,6 +1296,9 @@ export function createAcpService(deps: AcpServiceDeps) {
       const chunkText = redact(rawChunk);
       if (chunkText) {
         const combined = redact(run.outputTail + chunkText);
+        if (combined.length > ACP_MAX_OUTPUT_CHARS) {
+          run.outputTruncated = true;
+        }
         run.outputTail = truncateTail(combined);
         if (!run.summary || run.summary.startsWith('正在准备') || run.summary.startsWith('正在启动') || run.summary.startsWith('正在继续')) {
           run.summary = sanitizeAcpDisplayText(run.outputTail, 120) || run.summary;
@@ -1654,13 +1757,54 @@ export function createAcpService(deps: AcpServiceDeps) {
             await conn.authenticate(methodId);
             if (isRunStopped()) return null;
           }
+          let mcpServers: AcpMcpServerEntry[] = [];
+          const settings = await loadSettings();
+          if (isRunStopped()) return null;
+          const bridgePolicy = settings.mcpBridge;
+          if (
+            bridgePolicy.enabled &&
+            conn.capabilities.mcpHttp === true
+          ) {
+            const bridge = await createAcpMcpBridge({
+              ctx: deps.ctx,
+              mode: 'worker',
+              agent: run.parentAgent,
+              policy: bridgePolicy,
+              ...(deps.knownMcpServers ? { knownMcpServers: deps.knownMcpServers } : {}),
+              isTeamModeEnabled: () => {
+                const teamsSvc = deps.ctx.get('agentTeams' as never) as { isEnabled?: (caller: unknown) => boolean } | undefined;
+                if (!teamsSvc || typeof teamsSvc.isEnabled !== 'function' || !run.parentAgent) return true;
+                try {
+                  return teamsSvc.isEnabled(run.parentAgent) === true;
+                } catch {
+                  return false;
+                }
+              },
+              redact: connRedact,
+              isTurnActive: () =>
+                !disposed &&
+                !run.cancelling &&
+                !run.steerInterrupting &&
+                (run.status === 'running' || run.status === 'waiting'),
+            });
+            if (isRunStopped()) {
+              await bridge.close().catch(() => undefined);
+              return null;
+            }
+            conn.addRedactedSecrets([bridge.token]);
+            connBridges.set(conn, bridge);
+            activeBridges.add(bridge);
+            mcpServers = [bridge.mcpServerEntry];
+          }
           if (options.isResume && run.acpSessionId) {
-            await conn.resumeOrLoadSession(run.acpSessionId, run.cwd);
+            await conn.resumeOrLoadSession(run.acpSessionId, run.cwd, undefined, mcpServers);
           } else {
-            const created = await conn.newSession(run.cwd);
+            const created = await conn.newSession(run.cwd, undefined, mcpServers);
             run.acpSessionId = created.sessionId;
           }
           if (isRunStopped()) return null;
+        } else {
+          connBridges.get(conn)?.setTurnActive(true);
         }
         return conn;
       };
@@ -1681,6 +1825,7 @@ export function createAcpService(deps: AcpServiceDeps) {
         // prompt. Retry once on a cold connection, but only when this attempt produced neither a
         // session update nor a permission request, and was not itself interrupted by acp_steer.
         if (!warm || turnHadActivity || isRunStopped() || run.steerInterrupting) throw err;
+        await closeBridgeForConn(conn);
         await conn.close().catch(() => undefined);
         if (run.activeConn === conn) run.activeConn = null;
         connection = undefined;
@@ -1752,6 +1897,7 @@ export function createAcpService(deps: AcpServiceDeps) {
         run.pendingLatch.cancel('Turn aborted');
         run.pendingLatch = null;
       }
+      await closeBridgeForConn(connection);
       await connection.close().catch(() => undefined);
       if (run.activeConn === connection) run.activeConn = null;
       if (isRunStopped()) {
@@ -1807,6 +1953,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       // leaving the old process open leaks it.
       if (connection && !promptFinishedCleanly) {
         connection.setHandlers({});
+        await closeBridgeForConn(connection);
         await connection.close().catch(() => undefined);
         if (run.activeConn === connection) run.activeConn = null;
       }
@@ -1820,6 +1967,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     readonly cwd: string;
     readonly workspaceDir: string;
     readonly session: unknown;
+    readonly agent?: unknown;
     readonly mode?: string;
     readonly model?: string;
     readonly configOptions?: unknown;
@@ -1841,6 +1989,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       );
     }
     // Claim the ticket before any store read can capture the pre-mutation configuration.
+    const startConfigGen = configGeneration;
     const ticket = trackWorkerTicket(input.agentId.trim());
     reservedSlots += 1;
     let run: InternalRunState;
@@ -1853,10 +2002,9 @@ export function createAcpService(deps: AcpServiceDeps) {
       if (!loaded.ok) {
         throw new AcpServiceError(loaded.code ?? 'ACP_STORE_CORRUPT', loaded.message ?? 'ACP store is unreadable.');
       }
-      const foundAgent = loaded.state.agents.find((a) => a.id === ticket.agentId);
-      if (!foundAgent) {
-        throw new AcpServiceError('ACP_AGENT_NOT_FOUND', `ACP agent "${input.agentId}" was not found.`);
-      }
+      const foundAgent = resolveAgentByIdOrAlias(loaded.state.agents, input.agentId);
+      ticket.agentId = foundAgent.id;
+      if (configGeneration !== startConfigGen) ticket.invalidated = true;
       if (!foundAgent.enabled) {
         throw new AcpServiceError('ACP_AGENT_DISABLED', `ACP agent "${foundAgent.id}" is disabled in settings.`);
       }
@@ -1896,6 +2044,7 @@ export function createAcpService(deps: AcpServiceDeps) {
         childSessionId: null,
         parentSessionId,
         parentSession: input.session,
+        ...(input.agent !== undefined ? { parentAgent: input.agent } : {}),
         anchorSeq: 0,
         agentId: agent.id,
         agentName: agent.displayName,
@@ -1907,6 +2056,7 @@ export function createAcpService(deps: AcpServiceDeps) {
         summary: '正在启动外部编程助手…',
         steps: [],
         outputTail: '',
+        outputTruncated: false,
         pendingLatch: null,
         startedAt: now,
         updatedAt: now,
@@ -1979,6 +2129,7 @@ export function createAcpService(deps: AcpServiceDeps) {
   async function advanceRunTurn(input: {
     readonly run: InternalRunState;
     readonly prompt: string;
+    readonly agent?: unknown;
     readonly mode?: string;
     readonly model?: string;
     readonly waitMs?: number;
@@ -1989,6 +2140,9 @@ export function createAcpService(deps: AcpServiceDeps) {
     readonly isSteer?: boolean;
   }): Promise<AcpRunSnapshot> {
     const run = input.run;
+    if (input.agent !== undefined) {
+      run.parentAgent = input.agent;
+    }
     // A steered run is already counted by countActiveRuns(); reserving again would reject a delegate
     // that legitimately fits under the cap while this store read is in flight.
     const reserveSlot = run.status !== 'running' && run.status !== 'waiting';
@@ -2079,6 +2233,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     readonly runId: string;
     readonly prompt: string;
     readonly session: unknown;
+    readonly agent?: unknown;
     readonly mode?: string;
     readonly model?: string;
     readonly waitMs?: number;
@@ -2114,6 +2269,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     return advanceRunTurn({
       run,
       prompt: input.prompt,
+      agent: input.agent,
       mode: input.mode,
       model: input.model,
       waitMs: input.waitMs,
@@ -2128,6 +2284,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     readonly runId: string;
     readonly prompt: string;
     readonly session: unknown;
+    readonly agent?: unknown;
     readonly mode?: string;
     readonly model?: string;
     readonly waitMs?: number;
@@ -2178,6 +2335,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     const interruptedTurn = run.turnPromise;
     run.steering = true;
     run.steerInterrupting = true;
+    connBridges.get(conn)?.setTurnActive(false);
     try {
       if (run.pendingLatch && !run.pendingLatch.isSettled) {
         run.pendingLatch.cancel('Soft interrupt: steering the current turn');
@@ -2189,12 +2347,21 @@ export function createAcpService(deps: AcpServiceDeps) {
         run.activityPhase = 'thinking';
       }
       conn.cancel(acpSessionId);
-      const settled = await settleSteerTurn(interruptedTurn);
+      const settled = await settleSteerTurn(interruptedTurn, steerSettleTimeoutMs);
       run.steerInterrupting = false;
       if (!settled) {
+        if (
+          !disposed &&
+          !run.cancelling &&
+          run.cancelEpoch === steerEpoch &&
+          run.activeConn === conn &&
+          (run.status === 'running' || run.status === 'waiting')
+        ) {
+          connBridges.get(conn)?.setTurnActive(true);
+        }
         throw new AcpServiceError(
           'ACP_STEER_TIMEOUT',
-          `ACP run "${input.runId}" did not settle within ${ACP_STEER_SETTLE_TIMEOUT_MS}ms after session/cancel; the run and its connection stay active, so retry acp_steer or use acp_cancel.`,
+          `ACP run "${input.runId}" did not settle within ${steerSettleTimeoutMs}ms after session/cancel; the run and its connection stay active, so retry acp_steer or use acp_cancel.`,
         );
       }
       // The hard stop mutates this state asynchronously; the narrowed literal would hide it from the checker.
@@ -2213,6 +2380,7 @@ export function createAcpService(deps: AcpServiceDeps) {
         snapshot = await advanceRunTurn({
           run,
           prompt: input.prompt,
+          agent: input.agent,
           mode: input.mode,
           model: input.model,
           waitMs: input.waitMs,
@@ -2440,6 +2608,7 @@ export function createAcpService(deps: AcpServiceDeps) {
         if (run.acpSessionId) {
           conn.cancel(run.acpSessionId);
         }
+        await closeBridgeForConn(conn);
         await conn.close().catch(() => undefined);
       }
     })();
@@ -2509,6 +2678,10 @@ export function createAcpService(deps: AcpServiceDeps) {
     for (const key of [...warmPool.keys()]) {
       ops.push(evictWarmEntry(key));
     }
+    for (const bridge of [...activeBridges]) {
+      activeBridges.delete(bridge);
+      ops.push(bridge.close().catch(() => undefined));
+    }
     await Promise.allSettled(ops);
     notifyStreamNow();
     streamSubscribers.clear();
@@ -2541,6 +2714,7 @@ export function createAcpService(deps: AcpServiceDeps) {
   }
 
   return {
+    store,
     catalog,
     saveAgent,
     deleteAgent,
@@ -2559,6 +2733,56 @@ export function createAcpService(deps: AcpServiceDeps) {
     getRunSnapshot: (runId: string) => {
       const run = runs.get(runId);
       return run ? toSnapshot(run) : undefined;
+    },
+    getCachedDiscoveredOptions: async (agentId: string): Promise<readonly AcpDiscoveredOption[]> => {
+      await ensurePersistedCacheLoaded();
+      const loaded = await store.load();
+      const agent = loaded.ok ? loaded.state.agents.find((item) => item.id === agentId) : undefined;
+      if (agent) {
+        const detected = await resolveAcpBinary(agent.command, { agentId: agent.id });
+        const fingerprint = computeAcpAgentFingerprint(agent, detected.resolvedPath, []);
+        const mem = probeCache.get(agentId)?.observation;
+        if (mem && mem.fingerprint === fingerprint && mem.state.discoveredOptions.length > 0) {
+          return mem.state.discoveredOptions;
+        }
+        const persisted = persistedProbeCache.get(agentId);
+        if (persisted && persisted.fingerprint === fingerprint && persisted.state.discoveredOptions.length > 0) {
+          return persisted.state.discoveredOptions;
+        }
+      }
+      return probeCache.get(agentId)?.observation?.state?.discoveredOptions
+        ?? persistedProbeCache.get(agentId)?.state?.discoveredOptions
+        ?? [];
+    },
+    recordDiscoveredOptions: async (
+      agent: AcpAgentConfig,
+      resolvedPath: string | null,
+      options: readonly AcpDiscoveredOption[],
+      capabilities?: AcpAgentCapabilitiesView | null,
+      protocolVersion?: number | null,
+    ): Promise<void> => {
+      if (disposed || !resolvedPath || options.length === 0) return;
+      await ensurePersistedCacheLoaded();
+      if (disposed) return;
+      const fingerprint = computeAcpAgentFingerprint(agent, resolvedPath, []);
+      const prior = probeCache.get(agent.id)?.observation?.fingerprint === fingerprint
+        ? probeCache.get(agent.id)?.observation?.state
+        : persistedProbeCache.get(agent.id)?.fingerprint === fingerprint
+          ? persistedProbeCache.get(agent.id)?.state
+          : undefined;
+      const credentialRefs = agent.credentialBindings.map((b) => b.credentialRef);
+      await persistAgentObservation(agent, resolvedPath, credentialRefs, {
+        readiness: 'ready',
+        probeCode: null,
+        probeDetail: prior?.readiness === 'ready' ? prior.probeDetail : null,
+        authMethods: prior?.authMethods ?? [],
+        discoveredOptions: [...options],
+        probedAt: Date.now(),
+        protocolVersion: protocolVersion ?? prior?.protocolVersion ?? null,
+        capabilities: capabilities ?? prior?.capabilities ?? null,
+        lastError: null,
+        recoveryHint: null,
+      });
     },
     warmCount: () => warmPool.size,
   };

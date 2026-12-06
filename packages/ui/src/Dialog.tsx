@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef } from "react";
 import {
+  OVERLAY_DIALOG_EXIT_MS,
+  animateCloseNativeDialog,
   attachOverlayGuards,
   closeNativeDialog,
   focusElementSafe,
@@ -50,6 +52,7 @@ export function Dialog(props: DialogProps) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLElement>(null);
   const mouseDownOnBackdropRef = useRef<boolean | null>(null);
+  const closeCancelRef = useRef<((finishNow?: boolean) => void) | null>(null);
   const latestRef = useRef({ onClose, dismissible, busy, open });
   latestRef.current = { onClose, dismissible, busy, open };
 
@@ -64,6 +67,8 @@ export function Dialog(props: DialogProps) {
     if (dialog === null) return;
 
     injectStyles();
+    closeCancelRef.current?.(false);
+    closeCancelRef.current = null;
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
@@ -107,10 +112,24 @@ export function Dialog(props: DialogProps) {
       closingInternally = true;
       stopGuards();
       unregisterOverlayDialog(dialog);
-      closeNativeDialog(dialog);
       restoreFocusSafe(previousFocus, dialog);
+      if (!dialog.isConnected) {
+        closeNativeDialog(dialog);
+        return;
+      }
+      closeCancelRef.current = animateCloseNativeDialog(dialog, OVERLAY_DIALOG_EXIT_MS, {
+        onClosed: () => {
+          closeCancelRef.current = null;
+        },
+      });
     };
   }, [open, role]);
+
+  // Placed after [open, role] effect so unmount teardown finishes any pending exit animation immediately.
+  useEffect(() => () => {
+    closeCancelRef.current?.(true);
+    closeCancelRef.current = null;
+  }, []);
 
   const classes = ["omni-ui-tokens", "omni-ui-dialog", `omni-ui-dialog--${size}`];
   if (className !== "") classes.push(className);

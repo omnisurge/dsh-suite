@@ -55,6 +55,18 @@ export function openNativeDialog(dialog: HTMLDialogElement): void {
   dialog.setAttribute("open", "");
 }
 
+export const OVERLAY_DRAWER_EXIT_MS = 200;
+export const OVERLAY_DIALOG_EXIT_MS = 160;
+
+/** Return true when the user agent requests reduced motion. */
+export function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 /** Close a `<dialog>` via native `close()` when available, falling back to removing `[open]`. */
 export function closeNativeDialog(dialog: HTMLDialogElement): void {
   if (typeof dialog.close === "function") {
@@ -62,6 +74,55 @@ export function closeNativeDialog(dialog: HTMLDialogElement): void {
     return;
   }
   dialog.removeAttribute("open");
+}
+
+/**
+ * Close a modal `<dialog>` with a symmetric CSS exit animation (`data-closing="true"`).
+ * Falls back to immediate close in jsdom, disconnected nodes, or reduced-motion mode.
+ * Returns an idempotent cancel function: `cancel(false)` aborts closing (on reopen);
+ * `cancel(true)` finishes closing immediately (on teardown or replacement).
+ */
+export function animateCloseNativeDialog(
+  dialog: HTMLDialogElement,
+  durationMs: number,
+  options: { readonly immediate?: boolean; readonly onClosed?: () => void } = {},
+): (finishNow?: boolean) => void {
+  const finish = (): void => {
+    delete dialog.dataset.closing;
+    closeNativeDialog(dialog);
+    options.onClosed?.();
+  };
+
+  if (
+    options.immediate === true ||
+    !dialog.open ||
+    !dialog.isConnected ||
+    durationMs <= 0 ||
+    typeof dialog.showModal !== "function" ||
+    prefersReducedMotion()
+  ) {
+    finish();
+    return () => undefined;
+  }
+
+  let settled = false;
+  dialog.dataset.closing = "true";
+  const timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    finish();
+  }, durationMs);
+
+  return (finishNow = false): void => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    if (finishNow) {
+      finish();
+    } else {
+      delete dialog.dataset.closing;
+    }
+  };
 }
 
 /** Safely focus an element if it is still connected and enabled. */

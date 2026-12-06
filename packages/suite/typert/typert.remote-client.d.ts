@@ -5,14 +5,14 @@ import type {
   TypertRemoteInfo,
   TypertRemoteMethod,
 } from '@deepseek-ai/dsh-typert-protocol'
-import type { AcpAgentDeleteRequest, AcpAgentDeleteResult, AcpAgentSaveRequest, AcpAgentSaveResult, AcpAgentsCatalog, AcpCancelRunRequest, AcpCancelRunResult, AcpDecidePermissionRequest, AcpDecidePermissionResult, AcpInspectCredentialRefRequest, AcpInspectCredentialRefResult, AcpProbeAgentRequest, AcpProbeAgentResult, AcpRunsStreamFrame, AcpSettingsUpdateRequest, AcpSettingsUpdateResult } from '@omnisurge/dsh-suite/acp-types'
+import type { AcpAgentDeleteRequest, AcpAgentDeleteResult, AcpAgentSaveRequest, AcpAgentSaveResult, AcpAgentsCatalog, AcpCancelRunRequest, AcpCancelRunResult, AcpDecidePermissionRequest, AcpDecidePermissionResult, AcpInspectCredentialRefRequest, AcpInspectCredentialRefResult, AcpLeadActivateRequest, AcpLeadConfigUpdateRequest, AcpLeadPermissionDecisionRequest, AcpLeadPermissionDecisionResult, AcpLeadRestoreRequest, AcpLeadSessionView, AcpLeadStreamFrame, AcpProbeAgentRequest, AcpProbeAgentResult, AcpRunsStreamFrame, AcpSettingsUpdateRequest, AcpSettingsUpdateResult } from '@omnisurge/dsh-suite/acp-types'
 import type { DocumentParseCapabilities, DocumentParseRequest, DocumentParseResult } from '@omnisurge/dsh-suite/document-parse-types'
 import type { EnvironmentNoteDraft, EnvironmentNoteMigrationDecision, EnvironmentNoteMigrationPreview, EnvironmentNoteMigrationResult, EnvironmentNotesStatePayload } from '@omnisurge/dsh-suite/environment-notes-types'
 import type { McpDisclosureConfigInput, McpDisclosureSnapshot, McpDisclosureWriteResult, McpServerDisclosurePolicy } from '@omnisurge/dsh-suite/mcp-disclosure-types'
 import type { OcrCapabilities, OcrImageAttachment, OcrRecognizeResult, OcrRenderResult } from '@omnisurge/dsh-suite/ocr-types'
 import type { SetupCheck, SetupInspection } from '@omnisurge/dsh-suite/searxng'
 import type { SshConnectionDraft, SshConnectionsCatalog, SshDeleteResult, SshSaveMode, SshSaveResult, SshTestInput, SshTestResult, SshTrustHostKeyInput } from '@omnisurge/dsh-suite/ssh-types'
-import type { CompactionBasicApplyResult, CompactionBasicStatus, CompactionModelCatalog, ComponentSetStatus, DevelopmentStatus, HealRecord, LimitModeStatus, McpProbeResult, McpPurposeSnapshot, McpPurposeWriteResult, McpServerCatalog, McpServerDraft, McpServerMutation, PtcSdkDedupStatus, SecretInspectRefResponse, SecretRejectRequest, SecretRejectResponse, SecretRequestsStreamFrame, SecretSubmitRequest, SecretSubmitResponse, SetupExpectedConfiguration, SetupSettingsOwner, SkillDocument, SkillDraft, SkillMutation, SkillsCatalog, SkillScope, TeamModeStatus, UpgradeResult, UpgradeStatus } from '@omnisurge/dsh-suite/types'
+import type { CompactionBasicApplyResult, CompactionBasicStatus, CompactionModelCatalog, ComponentSetStatus, DevelopmentStatus, HealRecord, LimitModeStatus, McpProbeResult, McpPurposeSnapshot, McpPurposeWriteResult, McpServerCatalog, McpServerDraft, McpServerMutation, PtcSdkDedupStatus, SecretInspectRefResponse, SecretRejectRequest, SecretRejectResponse, SecretRequestsStreamFrame, SecretSubmitRequest, SecretSubmitResponse, SetupExpectedConfiguration, SetupSettingsOwner, SkillCacheRefreshBridgeStatus, SkillDocument, SkillDraft, SkillMutation, SkillsCatalog, SkillScope, TeamModeStatus, UpgradeResult, UpgradeStatus } from '@omnisurge/dsh-suite/types'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertRemoteNamespace$6f6d6e69737572676553656172786e675365747570 {
@@ -23,6 +23,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
   interface TypertRemoteNamespace$6f6d6e6973757267655375697465446576 {
     acpAgentsCatalog: () => Promise<RemoteResult<AcpAgentsCatalog>>
+    activateAcpLead: (request: AcpLeadActivateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     addMcpServer: (draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
     applyCompactionSmallWindowPreset: () => Promise<RemoteResult<CompactionBasicApplyResult>>
     applyEnvironmentNotesMigration: (decisions: EnvironmentNoteMigrationDecision[]) => Promise<RemoteResult<EnvironmentNoteMigrationResult>>
@@ -31,6 +32,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     checkRelease: (runtimeVersion?: string) => Promise<RemoteResult<UpgradeStatus>>
     componentsStatus: () => Promise<RemoteResult<ComponentSetStatus>>
     createSkill: (draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
+    decideAcpLeadPermission: (request: AcpLeadPermissionDecisionRequest) => Promise<RemoteResult<AcpLeadPermissionDecisionResult>>
     decideAcpPermission: (request: AcpDecidePermissionRequest) => Promise<RemoteResult<AcpDecidePermissionResult>>
     deleteAcpAgent: (request: AcpAgentDeleteRequest) => Promise<RemoteResult<AcpAgentDeleteResult>>
     deleteEnvironmentNoteEntry: (id: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
@@ -39,6 +41,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     documentParseCapabilities: () => Promise<RemoteResult<DocumentParseCapabilities>>
     documentParseSetEnabled: (enabled: boolean) => Promise<RemoteResult<DocumentParseCapabilities>>
     environmentNotes: () => Promise<RemoteResult<EnvironmentNotesStatePayload>>
+    followAcpLeadStates: (signal?: AbortSignal) => RemoteStreamHandle<AcpLeadStreamFrame, never>
     followAcpRuns: (signal?: AbortSignal) => RemoteStreamHandle<AcpRunsStreamFrame, never>
     followSecretRequests: (signal?: AbortSignal) => RemoteStreamHandle<SecretRequestsStreamFrame, never>
     healAcknowledge: (entryId: string) => Promise<RemoteResult<{ acknowledged: boolean; }>>
@@ -46,6 +49,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     inspectAcpCredentialRef: (request: AcpInspectCredentialRefRequest) => Promise<RemoteResult<AcpInspectCredentialRefResult>>
     inspectSecretCredentialRef: (ref: string) => Promise<RemoteResult<SecretInspectRefResponse>>
     limitModeStatus: () => Promise<RemoteResult<LimitModeStatus>>
+    listAcpLeadStates: () => Promise<RemoteResult<AcpLeadSessionView[]>>
     listMcpServers: () => Promise<RemoteResult<McpServerCatalog>>
     listSkills: (options: { cwd?: string; }) => Promise<RemoteResult<SkillsCatalog>>
     listSshConnections: () => Promise<RemoteResult<SshConnectionsCatalog>>
@@ -67,6 +71,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     rejectSecretRequest: (request: SecretRejectRequest) => Promise<RemoteResult<SecretRejectResponse>>
     removeMcpServer: (rowId: string) => Promise<RemoteResult<McpServerMutation>>
     removeSkill: (name: string, scope?: SkillScope) => Promise<RemoteResult<SkillMutation>>
+    restoreAcpLeadNative: (request: AcpLeadRestoreRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     saveAcpAgent: (request: AcpAgentSaveRequest) => Promise<RemoteResult<AcpAgentSaveResult>>
     saveEnvironmentNotes: (text: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     saveSshConnection: (draft: SshConnectionDraft, mode?: SshSaveMode) => Promise<RemoteResult<SshSaveResult>>
@@ -76,12 +81,15 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     setMcpServerDisclosure: (serverName: string, policy: McpServerDisclosurePolicy, revision: number) => Promise<RemoteResult<McpDisclosureWriteResult>>
     setMcpServerEnabled: (rowId: string, enabled: boolean) => Promise<RemoteResult<McpServerMutation>>
     setPtcSdkDedup: (enabled: boolean) => Promise<RemoteResult<PtcSdkDedupStatus>>
+    setSkillCacheBridge: (enabled: boolean) => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
     setSshAgentAccess: (connectionId: string, enabled: boolean) => Promise<RemoteResult<SshSaveResult>>
+    skillCacheBridgeStatus: () => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
     status: () => Promise<RemoteResult<DevelopmentStatus>>
     submitSecretRequest: (request: SecretSubmitRequest) => Promise<RemoteResult<SecretSubmitResponse>>
     teamModeStatus: () => Promise<RemoteResult<TeamModeStatus>>
     testSshConnection: (input: SshTestInput, signal?: AbortSignal) => Promise<RemoteResult<SshTestResult>>
     trustSshHostKey: (input: SshTrustHostKeyInput) => Promise<RemoteResult<SshSaveResult>>
+    updateAcpLeadConfig: (request: AcpLeadConfigUpdateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     updateAcpSettings: (request: AcpSettingsUpdateRequest) => Promise<RemoteResult<AcpSettingsUpdateResult>>
     updateMcpServer: (rowId: string, draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
     updateSkill: (name: string, draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
@@ -96,6 +104,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeSearxngSetup/inspect': (signal?: AbortSignal) => Promise<RemoteResult<SetupInspection>>
     'omnisurgeSearxngSetup/settingsOwner': () => Promise<RemoteResult<SetupSettingsOwner>>
     'omnisurgeSuiteDev/acpAgentsCatalog': () => Promise<RemoteResult<AcpAgentsCatalog>>
+    'omnisurgeSuiteDev/activateAcpLead': (request: AcpLeadActivateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     'omnisurgeSuiteDev/addMcpServer': (draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
     'omnisurgeSuiteDev/applyCompactionSmallWindowPreset': () => Promise<RemoteResult<CompactionBasicApplyResult>>
     'omnisurgeSuiteDev/applyEnvironmentNotesMigration': (decisions: EnvironmentNoteMigrationDecision[]) => Promise<RemoteResult<EnvironmentNoteMigrationResult>>
@@ -104,6 +113,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeSuiteDev/checkRelease': (runtimeVersion?: string) => Promise<RemoteResult<UpgradeStatus>>
     'omnisurgeSuiteDev/componentsStatus': () => Promise<RemoteResult<ComponentSetStatus>>
     'omnisurgeSuiteDev/createSkill': (draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
+    'omnisurgeSuiteDev/decideAcpLeadPermission': (request: AcpLeadPermissionDecisionRequest) => Promise<RemoteResult<AcpLeadPermissionDecisionResult>>
     'omnisurgeSuiteDev/decideAcpPermission': (request: AcpDecidePermissionRequest) => Promise<RemoteResult<AcpDecidePermissionResult>>
     'omnisurgeSuiteDev/deleteAcpAgent': (request: AcpAgentDeleteRequest) => Promise<RemoteResult<AcpAgentDeleteResult>>
     'omnisurgeSuiteDev/deleteEnvironmentNoteEntry': (id: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
@@ -112,6 +122,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeSuiteDev/documentParseCapabilities': () => Promise<RemoteResult<DocumentParseCapabilities>>
     'omnisurgeSuiteDev/documentParseSetEnabled': (enabled: boolean) => Promise<RemoteResult<DocumentParseCapabilities>>
     'omnisurgeSuiteDev/environmentNotes': () => Promise<RemoteResult<EnvironmentNotesStatePayload>>
+    'omnisurgeSuiteDev/followAcpLeadStates': (signal?: AbortSignal) => RemoteStreamHandle<AcpLeadStreamFrame, never>
     'omnisurgeSuiteDev/followAcpRuns': (signal?: AbortSignal) => RemoteStreamHandle<AcpRunsStreamFrame, never>
     'omnisurgeSuiteDev/followSecretRequests': (signal?: AbortSignal) => RemoteStreamHandle<SecretRequestsStreamFrame, never>
     'omnisurgeSuiteDev/healAcknowledge': (entryId: string) => Promise<RemoteResult<{ acknowledged: boolean; }>>
@@ -119,6 +130,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeSuiteDev/inspectAcpCredentialRef': (request: AcpInspectCredentialRefRequest) => Promise<RemoteResult<AcpInspectCredentialRefResult>>
     'omnisurgeSuiteDev/inspectSecretCredentialRef': (ref: string) => Promise<RemoteResult<SecretInspectRefResponse>>
     'omnisurgeSuiteDev/limitModeStatus': () => Promise<RemoteResult<LimitModeStatus>>
+    'omnisurgeSuiteDev/listAcpLeadStates': () => Promise<RemoteResult<AcpLeadSessionView[]>>
     'omnisurgeSuiteDev/listMcpServers': () => Promise<RemoteResult<McpServerCatalog>>
     'omnisurgeSuiteDev/listSkills': (options: { cwd?: string; }) => Promise<RemoteResult<SkillsCatalog>>
     'omnisurgeSuiteDev/listSshConnections': () => Promise<RemoteResult<SshConnectionsCatalog>>
@@ -140,6 +152,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeSuiteDev/rejectSecretRequest': (request: SecretRejectRequest) => Promise<RemoteResult<SecretRejectResponse>>
     'omnisurgeSuiteDev/removeMcpServer': (rowId: string) => Promise<RemoteResult<McpServerMutation>>
     'omnisurgeSuiteDev/removeSkill': (name: string, scope?: SkillScope) => Promise<RemoteResult<SkillMutation>>
+    'omnisurgeSuiteDev/restoreAcpLeadNative': (request: AcpLeadRestoreRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     'omnisurgeSuiteDev/saveAcpAgent': (request: AcpAgentSaveRequest) => Promise<RemoteResult<AcpAgentSaveResult>>
     'omnisurgeSuiteDev/saveEnvironmentNotes': (text: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     'omnisurgeSuiteDev/saveSshConnection': (draft: SshConnectionDraft, mode?: SshSaveMode) => Promise<RemoteResult<SshSaveResult>>
@@ -149,12 +162,15 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeSuiteDev/setMcpServerDisclosure': (serverName: string, policy: McpServerDisclosurePolicy, revision: number) => Promise<RemoteResult<McpDisclosureWriteResult>>
     'omnisurgeSuiteDev/setMcpServerEnabled': (rowId: string, enabled: boolean) => Promise<RemoteResult<McpServerMutation>>
     'omnisurgeSuiteDev/setPtcSdkDedup': (enabled: boolean) => Promise<RemoteResult<PtcSdkDedupStatus>>
+    'omnisurgeSuiteDev/setSkillCacheBridge': (enabled: boolean) => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
     'omnisurgeSuiteDev/setSshAgentAccess': (connectionId: string, enabled: boolean) => Promise<RemoteResult<SshSaveResult>>
+    'omnisurgeSuiteDev/skillCacheBridgeStatus': () => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
     'omnisurgeSuiteDev/status': () => Promise<RemoteResult<DevelopmentStatus>>
     'omnisurgeSuiteDev/submitSecretRequest': (request: SecretSubmitRequest) => Promise<RemoteResult<SecretSubmitResponse>>
     'omnisurgeSuiteDev/teamModeStatus': () => Promise<RemoteResult<TeamModeStatus>>
     'omnisurgeSuiteDev/testSshConnection': (input: SshTestInput, signal?: AbortSignal) => Promise<RemoteResult<SshTestResult>>
     'omnisurgeSuiteDev/trustSshHostKey': (input: SshTrustHostKeyInput) => Promise<RemoteResult<SshSaveResult>>
+    'omnisurgeSuiteDev/updateAcpLeadConfig': (request: AcpLeadConfigUpdateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     'omnisurgeSuiteDev/updateAcpSettings': (request: AcpSettingsUpdateRequest) => Promise<RemoteResult<AcpSettingsUpdateResult>>
     'omnisurgeSuiteDev/updateMcpServer': (rowId: string, draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
     'omnisurgeSuiteDev/updateSkill': (name: string, draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
@@ -175,6 +191,7 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeSearxngSetup/inspect': TypertRemoteMethod<{  }, SetupInspection>
   readonly 'omnisurgeSearxngSetup/settingsOwner': TypertRemoteMethod<{  }, SetupSettingsOwner>
   readonly 'omnisurgeSuiteDev/acpAgentsCatalog': TypertRemoteMethod<{  }, AcpAgentsCatalog>
+  readonly 'omnisurgeSuiteDev/activateAcpLead': TypertRemoteMethod<{ readonly 'request': AcpLeadActivateRequest }, AcpLeadSessionView>
   readonly 'omnisurgeSuiteDev/addMcpServer': TypertRemoteMethod<{ readonly 'draft': McpServerDraft }, McpServerMutation>
   readonly 'omnisurgeSuiteDev/applyCompactionSmallWindowPreset': TypertRemoteMethod<{  }, CompactionBasicApplyResult>
   readonly 'omnisurgeSuiteDev/applyEnvironmentNotesMigration': TypertRemoteMethod<{ readonly 'decisions': EnvironmentNoteMigrationDecision[] }, EnvironmentNoteMigrationResult>
@@ -183,6 +200,7 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeSuiteDev/checkRelease': TypertRemoteMethod<{ readonly 'runtimeVersion'?: string }, UpgradeStatus>
   readonly 'omnisurgeSuiteDev/componentsStatus': TypertRemoteMethod<{  }, ComponentSetStatus>
   readonly 'omnisurgeSuiteDev/createSkill': TypertRemoteMethod<{ readonly 'draft': SkillDraft }, SkillMutation>
+  readonly 'omnisurgeSuiteDev/decideAcpLeadPermission': TypertRemoteMethod<{ readonly 'request': AcpLeadPermissionDecisionRequest }, AcpLeadPermissionDecisionResult>
   readonly 'omnisurgeSuiteDev/decideAcpPermission': TypertRemoteMethod<{ readonly 'request': AcpDecidePermissionRequest }, AcpDecidePermissionResult>
   readonly 'omnisurgeSuiteDev/deleteAcpAgent': TypertRemoteMethod<{ readonly 'request': AcpAgentDeleteRequest }, AcpAgentDeleteResult>
   readonly 'omnisurgeSuiteDev/deleteEnvironmentNoteEntry': TypertRemoteMethod<{ readonly 'id': string }, EnvironmentNotesStatePayload>
@@ -191,6 +209,7 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeSuiteDev/documentParseCapabilities': TypertRemoteMethod<{  }, DocumentParseCapabilities>
   readonly 'omnisurgeSuiteDev/documentParseSetEnabled': TypertRemoteMethod<{ readonly 'enabled': boolean }, DocumentParseCapabilities>
   readonly 'omnisurgeSuiteDev/environmentNotes': TypertRemoteMethod<{  }, EnvironmentNotesStatePayload>
+  readonly 'omnisurgeSuiteDev/followAcpLeadStates': TypertRemoteMethod<{  }, AcpLeadStreamFrame, 'stream'>
   readonly 'omnisurgeSuiteDev/followAcpRuns': TypertRemoteMethod<{  }, AcpRunsStreamFrame, 'stream'>
   readonly 'omnisurgeSuiteDev/followSecretRequests': TypertRemoteMethod<{  }, SecretRequestsStreamFrame, 'stream'>
   readonly 'omnisurgeSuiteDev/healAcknowledge': TypertRemoteMethod<{ readonly 'entryId': string }, { acknowledged: boolean; }>
@@ -198,6 +217,7 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeSuiteDev/inspectAcpCredentialRef': TypertRemoteMethod<{ readonly 'request': AcpInspectCredentialRefRequest }, AcpInspectCredentialRefResult>
   readonly 'omnisurgeSuiteDev/inspectSecretCredentialRef': TypertRemoteMethod<{ readonly 'ref': string }, SecretInspectRefResponse>
   readonly 'omnisurgeSuiteDev/limitModeStatus': TypertRemoteMethod<{  }, LimitModeStatus>
+  readonly 'omnisurgeSuiteDev/listAcpLeadStates': TypertRemoteMethod<{  }, AcpLeadSessionView[]>
   readonly 'omnisurgeSuiteDev/listMcpServers': TypertRemoteMethod<{  }, McpServerCatalog>
   readonly 'omnisurgeSuiteDev/listSkills': TypertRemoteMethod<{ readonly 'options': { cwd?: string; } }, SkillsCatalog>
   readonly 'omnisurgeSuiteDev/listSshConnections': TypertRemoteMethod<{  }, SshConnectionsCatalog>
@@ -219,6 +239,7 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeSuiteDev/rejectSecretRequest': TypertRemoteMethod<{ readonly 'request': SecretRejectRequest }, SecretRejectResponse>
   readonly 'omnisurgeSuiteDev/removeMcpServer': TypertRemoteMethod<{ readonly 'rowId': string }, McpServerMutation>
   readonly 'omnisurgeSuiteDev/removeSkill': TypertRemoteMethod<{ readonly 'name': string; readonly 'scope'?: SkillScope }, SkillMutation>
+  readonly 'omnisurgeSuiteDev/restoreAcpLeadNative': TypertRemoteMethod<{ readonly 'request': AcpLeadRestoreRequest }, AcpLeadSessionView>
   readonly 'omnisurgeSuiteDev/saveAcpAgent': TypertRemoteMethod<{ readonly 'request': AcpAgentSaveRequest }, AcpAgentSaveResult>
   readonly 'omnisurgeSuiteDev/saveEnvironmentNotes': TypertRemoteMethod<{ readonly 'text': string }, EnvironmentNotesStatePayload>
   readonly 'omnisurgeSuiteDev/saveSshConnection': TypertRemoteMethod<{ readonly 'draft': SshConnectionDraft; readonly 'mode'?: SshSaveMode }, SshSaveResult>
@@ -228,12 +249,15 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeSuiteDev/setMcpServerDisclosure': TypertRemoteMethod<{ readonly 'serverName': string; readonly 'policy': McpServerDisclosurePolicy; readonly 'revision': number }, McpDisclosureWriteResult>
   readonly 'omnisurgeSuiteDev/setMcpServerEnabled': TypertRemoteMethod<{ readonly 'rowId': string; readonly 'enabled': boolean }, McpServerMutation>
   readonly 'omnisurgeSuiteDev/setPtcSdkDedup': TypertRemoteMethod<{ readonly 'enabled': boolean }, PtcSdkDedupStatus>
+  readonly 'omnisurgeSuiteDev/setSkillCacheBridge': TypertRemoteMethod<{ readonly 'enabled': boolean }, SkillCacheRefreshBridgeStatus>
   readonly 'omnisurgeSuiteDev/setSshAgentAccess': TypertRemoteMethod<{ readonly 'connectionId': string; readonly 'enabled': boolean }, SshSaveResult>
+  readonly 'omnisurgeSuiteDev/skillCacheBridgeStatus': TypertRemoteMethod<{  }, SkillCacheRefreshBridgeStatus>
   readonly 'omnisurgeSuiteDev/status': TypertRemoteMethod<{  }, DevelopmentStatus>
   readonly 'omnisurgeSuiteDev/submitSecretRequest': TypertRemoteMethod<{ readonly 'request': SecretSubmitRequest }, SecretSubmitResponse>
   readonly 'omnisurgeSuiteDev/teamModeStatus': TypertRemoteMethod<{  }, TeamModeStatus>
   readonly 'omnisurgeSuiteDev/testSshConnection': TypertRemoteMethod<{ readonly 'input': SshTestInput }, SshTestResult>
   readonly 'omnisurgeSuiteDev/trustSshHostKey': TypertRemoteMethod<{ readonly 'input': SshTrustHostKeyInput }, SshSaveResult>
+  readonly 'omnisurgeSuiteDev/updateAcpLeadConfig': TypertRemoteMethod<{ readonly 'request': AcpLeadConfigUpdateRequest }, AcpLeadSessionView>
   readonly 'omnisurgeSuiteDev/updateAcpSettings': TypertRemoteMethod<{ readonly 'request': AcpSettingsUpdateRequest }, AcpSettingsUpdateResult>
   readonly 'omnisurgeSuiteDev/updateMcpServer': TypertRemoteMethod<{ readonly 'rowId': string; readonly 'draft': McpServerDraft }, McpServerMutation>
   readonly 'omnisurgeSuiteDev/updateSkill': TypertRemoteMethod<{ readonly 'name': string; readonly 'draft': SkillDraft }, SkillMutation>

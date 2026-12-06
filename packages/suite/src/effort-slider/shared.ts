@@ -244,3 +244,267 @@ export function rawFromClientX(
   if (bounds.width <= 0 || count < 2) return 0;
   return Math.max(0, Math.min(count - 1, ((clientX - bounds.left) / bounds.width) * (count - 1)));
 }
+
+/** Cordis service name provided by `effort-slider` for sibling plugins to extend the model seat. */
+export const EFFORT_SEAT_SERVICE = 'omnisurgeEffortSeat';
+
+export interface EffortSeatSelection {
+  readonly provider: string;
+  readonly model: string;
+  readonly reasoningEffort?: string;
+}
+
+export interface EffortSeatControlSnapshot {
+  readonly efforts: readonly EffortLevel[];
+  readonly currentEffort?: string;
+  readonly defaultEffort?: string;
+  readonly controlKey?: string;
+  readonly preferLocalizedLabels?: boolean;
+}
+
+export interface EffortControlProvider {
+  readonly id: string;
+  /** Lower values take precedence, matching Cordis slot priority; registration order breaks ties. */
+  readonly priority?: number;
+  readonly matches: (args: {
+    readonly sessionId: string;
+    readonly current: EffortSeatSelection | null;
+  }) => boolean;
+  readonly subscribe?: (listener: () => void) => () => void;
+  /**
+   * Tri-state control lookup:
+   * - `EffortSeatControlSnapshot`: authoritative live effort tiers (`efforts.length >= 2` shows slider; `< 2` hides).
+   * - `null`: authoritative "no effort tiers for this session/model" (hides slider without falling back to catalog).
+   * - `undefined`: provider has no live override yet; falls back to catalog tiers while keeping `commit` ownership.
+   */
+  readonly getControl: (args: {
+    readonly sessionId: string;
+    readonly current: EffortSeatSelection;
+  }) => EffortSeatControlSnapshot | null | undefined;
+  readonly commit: (args: {
+    readonly sessionId: string;
+    readonly current: EffortSeatSelection;
+    readonly reasoningEffort: string;
+  }) => Promise<{ readonly ok: boolean; readonly error?: string }>;
+}
+
+export interface ModelSelectInterceptArgs {
+  readonly sessionId: string;
+  readonly current: EffortSeatSelection | null | undefined;
+  readonly next: EffortSeatSelection;
+  readonly hasHistory: boolean;
+  readonly sessionRunning?: boolean;
+  readonly surface: 'official' | 'fallback' | 'remote';
+  readonly dismissMenu?: () => void;
+}
+
+export type ModelSelectInterceptOutcome =
+  | { readonly handled: false }
+  | {
+      readonly handled: true;
+      readonly ok: boolean;
+      readonly cancelled?: boolean;
+      readonly error?: string;
+      readonly reloadDirectory?: boolean;
+      readonly closeMenu?: boolean;
+      readonly notified?: boolean;
+    };
+
+export interface ModelSelectInterceptor {
+  readonly id: string;
+  /** Lower values run first, matching Cordis slot priority; registration order breaks ties. */
+  readonly priority?: number;
+  readonly intercept: (args: ModelSelectInterceptArgs) => Promise<ModelSelectInterceptOutcome>;
+}
+
+export interface EffortSeatService {
+  readonly registerEffortProvider: (provider: EffortControlProvider) => () => void;
+  readonly registerSelectInterceptor: (interceptor: ModelSelectInterceptor) => () => void;
+}
+
+export interface EffortSeatRegistry {
+  readonly service: EffortSeatService;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly getRevision: () => number;
+  readonly resolveEffortProvider: (
+    sessionId: string,
+    current: EffortSeatSelection | null,
+  ) => EffortControlProvider | null;
+  readonly runSelectInterceptors: (
+    args: ModelSelectInterceptArgs,
+  ) => Promise<ModelSelectInterceptOutcome>;
+  readonly clear: () => void;
+}
+
+/**
+ * Create a context-scoped `omnisurgeEffortSeat` registry owned by one `apply(ctx)` instance.
+ * Multiple Cordis Contexts and HMR reloads stay completely isolated with zero global state.
+ */
+export function createEffortSeatRegistry(): EffortSeatRegistry {
+  let revision = 0;
+  let disposed = false;
+  let nextOrder = 0;
+  const listeners = new Set<() => void>();
+  const effortProviders = new Map<
+    string,
+    { readonly provider: EffortControlProvider; readonly order: number; readonly unsub?: () => void }
+  >();
+  const selectInterceptors = new Map<
+    string,
+    { readonly interceptor: ModelSelectInterceptor; readonly order: number }
+  >();
+
+  const notify = (): void => {
+    revision += 1;
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+        // Isolate subscriber render errors.
+      }
+    }
+  };
+
+  const service: EffortSeatService = {
+    registerEffortProvider(provider) {
+      if (
+        disposed ||
+        !provider ||
+        typeof provider.id !== 'string' ||
+        !provider.id ||
+        typeof provider.matches !== 'function' ||
+        typeof provider.getControl !== 'function' ||
+        typeof provider.commit !== 'function'
+      ) {
+        return () => undefined;
+      }
+      const existing = effortProviders.get(provider.id);
+      if (existing?.unsub) {
+        try {
+          existing.unsub();
+        } catch {
+          // Ignore cleanup failure from superseded provider.
+        }
+      }
+      let unsub: (() => void) | undefined;
+      if (typeof provider.subscribe === 'function') {
+        try {
+          const rawUnsub = provider.subscribe(() => notify());
+          if (typeof rawUnsub === 'function') {
+            unsub = rawUnsub;
+          }
+        } catch {
+          unsub = undefined;
+        }
+      }
+      const entry = { provider, order: nextOrder++, unsub };
+      effortProviders.set(provider.id, entry);
+      notify();
+      let cleaned = false;
+      return () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (entry.unsub) {
+          try {
+            entry.unsub();
+          } catch {
+            // Ignore cleanup failure on provider dispose.
+          }
+        }
+        if (effortProviders.get(provider.id) === entry) {
+          effortProviders.delete(provider.id);
+          notify();
+        }
+      };
+    },
+
+    registerSelectInterceptor(interceptor) {
+      if (
+        disposed ||
+        !interceptor ||
+        typeof interceptor.id !== 'string' ||
+        !interceptor.id ||
+        typeof interceptor.intercept !== 'function'
+      ) {
+        return () => undefined;
+      }
+      const entry = { interceptor, order: nextOrder++ };
+      selectInterceptors.set(interceptor.id, entry);
+      notify();
+      let cleaned = false;
+      return () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (selectInterceptors.get(interceptor.id) === entry) {
+          selectInterceptors.delete(interceptor.id);
+          notify();
+        }
+      };
+    },
+  };
+
+  return {
+    service,
+    subscribe(listener) {
+      if (typeof listener !== 'function') return () => undefined;
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getRevision() {
+      return revision;
+    },
+    resolveEffortProvider(sessionId, current) {
+      if (disposed || effortProviders.size === 0) return null;
+      const ordered = [...effortProviders.values()].sort(
+        (a, b) => (a.provider.priority ?? 0) - (b.provider.priority ?? 0) || a.order - b.order,
+      );
+      for (const entry of ordered) {
+        try {
+          if (entry.provider.matches({ sessionId, current })) {
+            return entry.provider;
+          }
+        } catch {
+          // Isolate faulty provider matcher so other providers and native models continue working.
+        }
+      }
+      return null;
+    },
+    async runSelectInterceptors(args) {
+      if (disposed || selectInterceptors.size === 0) {
+        return { handled: false };
+      }
+      const ordered = [...selectInterceptors.values()].sort(
+        (a, b) => (a.interceptor.priority ?? 0) - (b.interceptor.priority ?? 0) || a.order - b.order,
+      );
+      for (const entry of ordered) {
+        try {
+          const outcome = await entry.interceptor.intercept(args);
+          if (outcome && outcome.handled === true) {
+            return outcome;
+          }
+        } catch (err) {
+          console.warn('[effort-slider] select interceptor failed; continuing', err);
+        }
+      }
+      return { handled: false };
+    },
+    clear() {
+      disposed = true;
+      for (const entry of effortProviders.values()) {
+        if (entry.unsub) {
+          try {
+            entry.unsub();
+          } catch {
+            // Ignore cleanup failure during registry disposal.
+          }
+        }
+      }
+      effortProviders.clear();
+      selectInterceptors.clear();
+      notify();
+      listeners.clear();
+    },
+  };
+}

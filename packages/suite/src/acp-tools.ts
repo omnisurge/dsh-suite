@@ -118,6 +118,7 @@ const RUN_SNAPSHOT_PROPERTIES = {
   summary: { type: 'string', required: true },
   steps: { type: 'array', required: true, items: STEP_SCHEMA },
   outputTail: { type: 'string', required: true },
+  outputTruncated: { type: 'boolean' },
   errorCode: { type: 'string' },
   errorMessage: { type: 'string' },
   pendingPermission: PENDING_PERMISSION_SCHEMA,
@@ -139,6 +140,7 @@ const RUN_SNAPSHOT_PROPERTIES = {
       totalTokens: { type: 'number' },
       thoughtTokens: { type: 'number' },
       cachedReadTokens: { type: 'number' },
+      cachedWriteTokens: { type: 'number' },
       costUsd: { type: 'number' },
     },
   },
@@ -204,7 +206,7 @@ export function registerAcpTools(ctx: Context, service: AcpService): () => void 
     defineTool({
       name: 'acp_agents',
       description:
-        'List available external ACP coding assistants (built-in presets and custom agents), their binary detection, persisted probe readiness/lastError, credential health (never secret values), installHints, capability boundaries (external independent sandbox, plain text output, no parent context inheritance), and current session permission mode.',
+        'List available external ACP coding assistants (built-in presets such as Antigravity（反重力 / agy）, Claude Code（claude / cc）, Codex, OpenCode, Cursor Agent, Devin, plus custom agents), their aliases, binary detection, persisted probe readiness/lastError, credential health (never secret values), installHints, capability boundaries (external independent sandbox, optional controlled read-only MCP bridge status, plain text output, no parent context inheritance), and current session permission mode.',
       parameters: {},
       output: {
         schema: {
@@ -216,6 +218,8 @@ export function registerAcpTools(ctx: Context, service: AcpService): () => void 
             summary: { type: 'string', required: true },
             permissionMode: { type: 'string', required: true },
             leadAgentAutoApproveWorkspace: { type: 'boolean', required: true },
+            mcpBridgeEnabled: { type: 'boolean', required: true },
+            mcpBridgeTools: { type: 'array', required: true, items: { type: 'string' } },
             agents: {
               type: 'array',
               required: true,
@@ -227,6 +231,7 @@ export function registerAcpTools(ctx: Context, service: AcpService): () => void 
                   builtIn: { type: 'boolean', required: true },
                   enabled: { type: 'boolean', required: true },
                   displayName: { type: 'string', required: true },
+                  aliases: { type: 'array', required: true, items: { type: 'string' } },
                   command: { type: 'string', required: true },
                   detected: { type: 'boolean', required: true },
                   resolvedCommand: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
@@ -259,6 +264,8 @@ export function registerAcpTools(ctx: Context, service: AcpService): () => void 
                     properties: {
                       loadSession: { type: 'boolean', required: true },
                       resumeSession: { type: 'boolean', required: true },
+                      mcpHttp: { type: 'boolean' },
+                      mcpSse: { type: 'boolean' },
                       outputSchema: { type: 'boolean', required: true },
                       inheritsParentContext: { type: 'boolean', required: true },
                       independentSandbox: { type: 'boolean', required: true },
@@ -288,17 +295,28 @@ export function registerAcpTools(ctx: Context, service: AcpService): () => void 
         const session = resolveToolSession(exec as never);
         const cat = await service.catalog();
         const permissionMode = resolveMainSessionPermissionMode(ctx, session);
+        const bridge = cat.settings.mcpBridge;
+        const mcpBridgeEnabled = Boolean(bridge?.enabled);
+        const mcpBridgeTools = mcpBridgeEnabled
+          ? [
+              ...(cat.availableBridgeTools ?? []),
+              ...(cat.availableBridgeMcpServers ?? []).map((server) => `mcp__${server.name}__*`),
+            ]
+          : [];
         return {
           available: cat.available,
           code: cat.code,
           summary: summarizeAcpAgents(cat.agents),
           permissionMode,
           leadAgentAutoApproveWorkspace: cat.settings.leadAgentAutoApproveWorkspace,
+          mcpBridgeEnabled,
+          mcpBridgeTools,
           agents: cat.agents.map((a) => ({
             id: a.id,
             builtIn: a.builtIn,
             enabled: a.enabled,
             displayName: a.displayName,
+            aliases: [...(a.aliases ?? [])],
             command: a.command,
             detected: a.detected,
             resolvedCommand: a.resolvedCommand,
@@ -316,6 +334,8 @@ export function registerAcpTools(ctx: Context, service: AcpService): () => void 
             capabilities: {
               loadSession: Boolean(a.capabilities?.loadSession),
               resumeSession: Boolean(a.capabilities?.resumeSession),
+              ...(typeof a.capabilities?.mcpHttp === 'boolean' ? { mcpHttp: a.capabilities.mcpHttp } : {}),
+              ...(typeof a.capabilities?.mcpSse === 'boolean' ? { mcpSse: a.capabilities.mcpSse } : {}),
               outputSchema: false,
               inheritsParentContext: false,
               independentSandbox: true,
@@ -343,7 +363,7 @@ export function registerAcpTools(ctx: Context, service: AcpService): () => void 
       description:
         'Start an external ACP coding assistant task in the current conversation. Streams progress to an inline task card in the chat and supports multi-turn follow-up via acp_continue.',
       parameters: {
-        agentId: { type: 'string', required: true, description: 'ID of the enabled ACP assistant (from acp_agents).' },
+        agentId: { type: 'string', required: true, description: 'Canonical ID or unique alias/name of the enabled ACP assistant (from acp_agents, e.g. "antigravity", "反重力", "agy", "codex", "claude").' },
         prompt: { type: 'string', required: true, description: 'Initial task instruction sent to the external assistant.' },
         title: { type: 'string', description: 'Optional short display title for the inline task card.' },
         cwd: { type: 'string', description: 'Optional working directory (defaults to current session workspace).' },
@@ -373,6 +393,7 @@ export function registerAcpTools(ctx: Context, service: AcpService): () => void 
           cwd: targetCwd,
           workspaceDir,
           session,
+          agent: (exec as { agent?: unknown }).agent,
           ...(args.mode ? { mode: args.mode } : {}),
           ...(args.model ? { model: args.model } : {}),
           ...(args.configOptions ? { configOptions: args.configOptions } : {}),
@@ -411,6 +432,7 @@ export function registerAcpTools(ctx: Context, service: AcpService): () => void 
           runId: args.runId,
           prompt: args.prompt,
           session,
+          agent: (exec as { agent?: unknown }).agent,
           ...(args.mode ? { mode: args.mode } : {}),
           ...(args.model ? { model: args.model } : {}),
           ...(typeof args.waitMs === 'number' ? { waitMs: args.waitMs } : {}),
@@ -448,6 +470,7 @@ export function registerAcpTools(ctx: Context, service: AcpService): () => void 
           runId: args.runId,
           prompt: args.prompt,
           session,
+          agent: (exec as { agent?: unknown }).agent,
           ...(args.mode ? { mode: args.mode } : {}),
           ...(args.model ? { model: args.model } : {}),
           ...(typeof args.waitMs === 'number' ? { waitMs: args.waitMs } : {}),

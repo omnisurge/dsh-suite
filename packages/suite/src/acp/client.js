@@ -1,7 +1,19 @@
-import { injectStyles, registerSettingsPluginCard } from '@omnisurge/dsh-ui';
-import { ACP_SETTINGS_CARD_ID, ACP_SETTINGS_ORDER } from '../acp-types.js';
+import { injectStyles, registerSettingsPluginCard, showConfirm, showToast } from '@omnisurge/dsh-ui';
+import { ACP_HANDOFF_NODE_KIND, ACP_LEAD_PROVIDER, ACP_SETTINGS_CARD_ID, ACP_SETTINGS_ORDER, resolveAcpReasoningControl } from '../acp-types.js';
+import { EFFORT_SEAT_SERVICE } from '../effort-slider/shared.js';
+import { fillTemplate } from '../shared/client-copy.js';
 import { unwrapRemoteResult } from '../shared/client-remote.js';
-import { createAcpConversationDefinition } from './event-projection.js';
+import { createAcpConversationDefinition, createAcpHandoffConversationDefinition } from './event-projection.js';
+import {
+  AcpLeadHandoffNode,
+  AcpLeadHeaderBadge,
+  AcpLeadModelLabel,
+  AcpLeadModelOption,
+  AcpLeadRowBadge,
+  AcpLeadStatusDock,
+  confirmAcpLeadRestore,
+  needsAcpLeadRestoreConfirm,
+} from './lead-ui.js';
 import { ACP_LOCALE_NS, en, zh } from './locale.js';
 import { AcpSettingsCard } from './settings-card.js';
 import { AcpTaskCardNode } from './task-card-node.js';
@@ -10,12 +22,18 @@ export function createAcpLiveStore() {
   const listeners = new Set();
   let appearanceEpoch = 0;
   let visualsEpoch = 0;
+  let drawerHosts = 0;
   let state = {
     loaded: false,
+    leadLoaded: false,
     remoteReady: false,
+    enhancedEffortMounted: false,
     appearance: 'satin',
     runsById: new Map(),
     agentVisualsById: new Map(),
+    catalogAgents: [],
+    leadBySessionId: new Map(),
+    drawerRequest: null,
   };
 
   function emit() {
@@ -43,6 +61,7 @@ export function createAcpLiveStore() {
       state = { ...state, agentVisualsById: nextVisuals };
       emit();
     }
+    return changed;
   }
 
   return {
@@ -75,6 +94,12 @@ export function createAcpLiveStore() {
         emit();
       }
     },
+    markLeadStreamUnavailable() {
+      if (!state.leadLoaded) {
+        state = { ...state, leadLoaded: true };
+        emit();
+      }
+    },
     setAppearance(nextAppearance, expectedEpoch) {
       if (expectedEpoch !== undefined && expectedEpoch !== appearanceEpoch) return;
       appearanceEpoch += 1;
@@ -89,37 +114,147 @@ export function createAcpLiveStore() {
       if (!Array.isArray(agents)) return;
       visualsEpoch += 1;
       const nextVisuals = new Map();
+      const nextCatalog = [];
       for (const agent of agents) {
         if (!agent || typeof agent.id !== 'string') continue;
         nextVisuals.set(agent.id, {
           emblem: typeof agent.emblem === 'string' ? agent.emblem : '',
           iconDataUrl: typeof agent.iconDataUrl === 'string' ? agent.iconDataUrl : '',
         });
+        nextCatalog.push(agent);
       }
-      applyVisualsMap(nextVisuals);
+      state = { ...state, catalogAgents: nextCatalog };
+      const visualsChanged = applyVisualsMap(nextVisuals);
+      if (!visualsChanged) emit();
     },
     upsertAgentVisual(agent) {
       if (!agent || typeof agent.id !== 'string') return;
       visualsEpoch += 1;
+      const normalizedEmblem = typeof agent.emblem === 'string' ? agent.emblem : '';
+      const normalizedIcon = typeof agent.iconDataUrl === 'string' ? agent.iconDataUrl : '';
       const nextVisuals = new Map(state.agentVisualsById);
       nextVisuals.set(agent.id, {
-        emblem: typeof agent.emblem === 'string' ? agent.emblem : '',
-        iconDataUrl: typeof agent.iconDataUrl === 'string' ? agent.iconDataUrl : '',
+        emblem: normalizedEmblem,
+        iconDataUrl: normalizedIcon,
       });
-      applyVisualsMap(nextVisuals);
+      const existingIdx = state.catalogAgents.findIndex((item) => item?.id === agent.id);
+      const nextCatalog = [...state.catalogAgents];
+      if (existingIdx >= 0) {
+        nextCatalog[existingIdx] = {
+          ...nextCatalog[existingIdx],
+          ...agent,
+          iconDataUrl: normalizedIcon,
+        };
+      } else {
+        nextCatalog.push({
+          ...agent,
+          emblem: normalizedEmblem,
+          iconDataUrl: normalizedIcon,
+        });
+      }
+      state = { ...state, catalogAgents: nextCatalog };
+      const visualsChanged = applyVisualsMap(nextVisuals);
+      if (!visualsChanged) emit();
     },
     removeAgentVisual(agentId) {
       if (typeof agentId !== 'string' || !agentId) return;
       visualsEpoch += 1;
-      if (!state.agentVisualsById.has(agentId)) return;
+      const nextCatalog = state.catalogAgents.filter((item) => item?.id !== agentId);
+      state = { ...state, catalogAgents: nextCatalog };
+      if (!state.agentVisualsById.has(agentId)) {
+        emit();
+        return;
+      }
       const nextVisuals = new Map(state.agentVisualsById);
       nextVisuals.delete(agentId);
       applyVisualsMap(nextVisuals);
+    },
+    updateAgentDiscoveredOptions(agentId, discoveredOptions) {
+      if (typeof agentId !== 'string' || !agentId || !Array.isArray(discoveredOptions)) return;
+      const cloned = [...discoveredOptions];
+      let changed = false;
+      const existingIdx = state.catalogAgents.findIndex((item) => item?.id === agentId);
+      let nextCatalog = state.catalogAgents;
+      if (existingIdx >= 0) {
+        nextCatalog = [...state.catalogAgents];
+        nextCatalog[existingIdx] = {
+          ...nextCatalog[existingIdx],
+          discoveredOptions: cloned,
+        };
+        changed = true;
+      }
+      let nextLeadMap = state.leadBySessionId;
+      for (const [sid, view] of state.leadBySessionId) {
+        if (view && view.agentId === agentId) {
+          if (nextLeadMap === state.leadBySessionId) {
+            nextLeadMap = new Map(state.leadBySessionId);
+          }
+          nextLeadMap.set(sid, { ...view, discoveredOptions: cloned });
+          changed = true;
+        }
+      }
+      if (changed) {
+        state = { ...state, catalogAgents: nextCatalog, leadBySessionId: nextLeadMap };
+        emit();
+      }
+    },
+    applyLeadFrame(frame) {
+      if (!frame || !Array.isArray(frame.sessions)) return;
+      const nextLeadMap = new Map();
+      for (const view of frame.sessions) {
+        if (view && typeof view.sessionId === 'string') {
+          nextLeadMap.set(view.sessionId, view);
+        }
+      }
+      state = { ...state, leadLoaded: true, leadBySessionId: nextLeadMap };
+      emit();
+    },
+    upsertLeadView(view) {
+      if (!view || typeof view.sessionId !== 'string') return;
+      const nextLeadMap = new Map(state.leadBySessionId);
+      nextLeadMap.set(view.sessionId, view);
+      state = { ...state, leadBySessionId: nextLeadMap };
+      emit();
+    },
+    registerDrawerHost() {
+      drawerHosts += 1;
+      return () => {
+        drawerHosts = Math.max(0, drawerHosts - 1);
+      };
+    },
+    hasDrawerHost() {
+      return drawerHosts > 0;
+    },
+    openLeadDrawer(req) {
+      if (!req || typeof req.sessionId !== 'string') return;
+      state = {
+        ...state,
+        drawerRequest: {
+          sessionId: req.sessionId,
+          hasHistory: Boolean(req.hasHistory),
+          sessionRunning: Boolean(req.sessionRunning),
+          ...(typeof req.agentId === 'string' && req.agentId ? { agentId: req.agentId } : {}),
+        },
+      };
+      emit();
+    },
+    closeLeadDrawer(expectedSessionId) {
+      if (!state.drawerRequest) return;
+      if (expectedSessionId && state.drawerRequest.sessionId !== expectedSessionId) return;
+      state = { ...state, drawerRequest: null };
+      emit();
     },
     setRemoteReady(nextReady) {
       const ready = Boolean(nextReady);
       if (state.remoteReady !== ready) {
         state = { ...state, remoteReady: ready };
+        emit();
+      }
+    },
+    setEnhancedEffortMounted(mounted) {
+      const next = Boolean(mounted);
+      if (state.enhancedEffortMounted !== next) {
+        state = { ...state, enhancedEffortMounted: next };
         emit();
       }
     },
@@ -137,12 +272,181 @@ export function applyAcpClient(ctx) {
   let remoteNamespace = null;
 
   const readRemote = () => remoteNamespace;
+  let activeConfirm = null;
+  const cancelActiveConfirm = () => {
+    activeConfirm?.cancel?.();
+    activeConfirm = null;
+  };
+
+  const activateAgent = async ({ sessionId, agentId, hasHistory, reasoningEffort }) => {
+    const remote = readRemote();
+    if (!remote || typeof remote.activateAcpLead !== 'function') {
+      return { ok: false, error: 'ACP_LEAD_UNAVAILABLE', notified: false };
+    }
+    const snap = liveStore.getSnapshot();
+    const agent = snap.catalogAgents.find((a) => a?.id === agentId);
+    const displayName = agent?.displayName || agentId;
+    const currentlyActive = Boolean(snap.leadBySessionId.get(String(sessionId))?.active);
+    if (hasHistory && !currentlyActive) {
+      const confirmed = await new Promise((resolve) => {
+        cancelActiveConfirm();
+        let settled = false;
+        const settle = (value) => {
+          if (settled) return;
+          settled = true;
+          activeConfirm = null;
+          resolve(value);
+        };
+        const handle = showConfirm({
+          title: fillTemplate(t('leadConfirmTitle'), { name: displayName }),
+          text: t('leadConfirmDesc'),
+          cancelLabel: t('cancelAction'),
+          confirmLabel: t('leadConfirmAction'),
+          onConfirm: () => settle(true),
+          onCancel: () => settle(false),
+        });
+        activeConfirm = {
+          cancel: () => {
+            handle.close();
+            settle(false);
+          },
+        };
+      });
+      if (!confirmed || readRemote() !== remote) {
+        return { ok: true, cancelled: true };
+      }
+    }
+    try {
+      const view = unwrapRemoteResult(
+        await remote.activateAcpLead({
+          sessionId,
+          agentId,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+        }),
+      );
+      if (view) liveStore.upsertLeadView(view);
+      showToast({
+        tone: 'ok',
+        text: fillTemplate(t('leadToastActivated'), { name: displayName }),
+        closeLabel: t('drawerClose'),
+      });
+      return { ok: true };
+    } catch (err) {
+      const detail = err?.message ? String(err.message) : 'ACP_LEAD_ACTIVATE_FAILED';
+      showToast({
+        tone: 'danger',
+        text: fillTemplate(t('leadActionFailed'), { detail }),
+        closeLabel: t('drawerClose'),
+      });
+      return { ok: false, error: detail, notified: true };
+    }
+  };
+
+  const setReasoningEffort = async ({ sessionId, reasoningEffort }) => {
+    const remote = readRemote();
+    if (!remote || typeof remote.updateAcpLeadConfig !== 'function') {
+      return { ok: false, error: 'ACP_LEAD_UNAVAILABLE' };
+    }
+    try {
+      const view = unwrapRemoteResult(
+        await remote.updateAcpLeadConfig({ sessionId, reasoningEffort }),
+      );
+      if (view) liveStore.upsertLeadView(view);
+      return { ok: true };
+    } catch (err) {
+      const detail = err?.message ? String(err.message) : 'ACP_LEAD_CONFIG_FAILED';
+      return { ok: false, error: detail };
+    }
+  };
+
+  const tr = (key, vars) => (vars ? fillTemplate(t(key), vars) : t(key));
+
+  const confirmRestoreNative = async ({
+    sessionId,
+    hasHistory = false,
+    sessionRunning = false,
+    fallbackName,
+    onRegisterLocalCancel,
+  } = {}) => {
+    const snap = liveStore.getSnapshot();
+    const lead = sessionId ? snap.leadBySessionId.get(String(sessionId)) : undefined;
+    if (!needsAcpLeadRestoreConfirm(lead, hasHistory, sessionRunning)) {
+      return true;
+    }
+    const catalogMatch = lead?.agentId
+      ? snap.catalogAgents.find((a) => a?.id === lead.agentId)
+      : undefined;
+    cancelActiveConfirm();
+    return confirmAcpLeadRestore({
+      lead,
+      fallbackName: fallbackName || catalogMatch?.displayName,
+      hasHistory,
+      sessionRunning,
+      tr,
+      onRegisterCancel: (cancelFn) => {
+        activeConfirm = cancelFn ? { cancel: cancelFn } : null;
+        onRegisterLocalCancel?.(cancelFn);
+      },
+    });
+  };
+
+  const requestRestoreNative = async ({
+    sessionId,
+    targetModel,
+    hasHistory = false,
+    sessionRunning = false,
+    notifySuccess = true,
+    notifyError = 'always',
+  } = {}) => {
+    const remote = readRemote();
+    if (!remote || typeof remote.restoreAcpLeadNative !== 'function') {
+      return { ok: false, error: 'ACP_LEAD_UNAVAILABLE', notified: false };
+    }
+    const snap = liveStore.getSnapshot();
+    const lead = sessionId ? snap.leadBySessionId.get(String(sessionId)) : undefined;
+    const needsConfirm = needsAcpLeadRestoreConfirm(lead, hasHistory, sessionRunning);
+    if (needsConfirm) {
+      const confirmed = await confirmRestoreNative({ sessionId, hasHistory, sessionRunning });
+      if (!confirmed || readRemote() !== remote) {
+        return { ok: true, cancelled: true };
+      }
+    }
+    try {
+      const view = unwrapRemoteResult(
+        await remote.restoreAcpLeadNative({
+          sessionId,
+          ...(targetModel ? { targetModel } : {}),
+        }),
+      );
+      if (view) liveStore.upsertLeadView(view);
+      if (notifySuccess) {
+        showToast({
+          tone: 'ok',
+          text: t('leadToastRestored'),
+          closeLabel: t('drawerClose'),
+        });
+      }
+      return { ok: true };
+    } catch (err) {
+      const detail = err?.message ? String(err.message) : 'ACP_LEAD_RESTORE_FAILED';
+      const shouldToast = notifyError === 'always' || (notifyError === 'whenConfirmed' && needsConfirm);
+      if (shouldToast) {
+        showToast({
+          tone: 'danger',
+          text: fillTemplate(t('leadActionFailed'), { detail }),
+          closeLabel: t('drawerClose'),
+        });
+      }
+      return { ok: false, error: detail, notified: shouldToast };
+    }
+  };
 
   // Scoped Remote namespace inject so we never trigger Cordis's undeclared-namespace trap
   // while keeping plugins.item and conversation.chat.node mounted even if Remote mounts later or fails.
   ctx.effect(() => {
     let fallbackTimer = setTimeout(() => {
       liveStore.markStreamUnavailable();
+      liveStore.markLeadStreamUnavailable();
     }, 1500);
     fallbackTimer.unref?.();
 
@@ -199,11 +503,41 @@ export function applyAcpClient(ctx) {
         }
       };
 
+      const runLeadLoop = async () => {
+        let leadBackoffMs = 400;
+        while (!disposed && !controller.signal.aborted) {
+          const remote = remoteNamespace;
+          if (!remote || typeof remote.followAcpLeadStates !== 'function') {
+            liveStore.markLeadStreamUnavailable();
+            await sleep(leadBackoffMs, controller.signal);
+            leadBackoffMs = Math.min(5000, Math.round(leadBackoffMs * 1.5));
+            continue;
+          }
+          try {
+            const stream = remote.followAcpLeadStates(controller.signal);
+            leadBackoffMs = 400;
+            for await (const frame of stream) {
+              if (disposed || controller.signal.aborted) break;
+              liveStore.applyLeadFrame(frame);
+            }
+          } catch {
+            // Reconnect gracefully after transient lead stream errors.
+            liveStore.markLeadStreamUnavailable();
+          }
+          if (!disposed && !controller.signal.aborted) {
+            await sleep(leadBackoffMs, controller.signal);
+            leadBackoffMs = Math.min(5000, Math.round(leadBackoffMs * 1.5));
+          }
+        }
+      };
+
       void syncCatalogAppearance();
       void runLoop();
+      void runLeadLoop();
 
       return () => {
         disposed = true;
+        cancelActiveConfirm();
         remoteNamespace = null;
         liveStore.setRemoteReady(false);
         controller.abort();
@@ -214,11 +548,134 @@ export function applyAcpClient(ctx) {
         clearTimeout(fallbackTimer);
         fallbackTimer = null;
       }
+      cancelActiveConfirm();
       remoteNamespace = null;
       liveStore.setRemoteReady(false);
       void scope.dispose();
     };
   }, 'omnisurge acp live stream');
+
+  // Optional Cordis extension: when effort-slider provides `omnisurgeEffortSeat`, register ACP's
+  // effort provider and single-session model-select interceptor; when absent or disposed, fall back
+  // gracefully to basic mode inside AcpLeadDrawer (single owner, zero duplicate controls).
+  ctx.effect(() => {
+    const seatScope = ctx.inject([EFFORT_SEAT_SERVICE], (innerSeat) => {
+      const seat = typeof innerSeat?.get === 'function'
+        ? innerSeat.get(EFFORT_SEAT_SERVICE)
+        : innerSeat?.[EFFORT_SEAT_SERVICE];
+      if (!seat || typeof seat.registerEffortProvider !== 'function' || typeof seat.registerSelectInterceptor !== 'function') {
+        return undefined;
+      }
+      liveStore.setEnhancedEffortMounted(true);
+      const unregEffort = seat.registerEffortProvider({
+        id: 'omnisurge-acp-lead',
+        matches: ({ current }) => current?.provider === ACP_LEAD_PROVIDER,
+        subscribe: (listener) => liveStore.subscribe(listener),
+        getControl: ({ sessionId, current }) => {
+          const snap = liveStore.getSnapshot();
+          const lead = sessionId ? snap.leadBySessionId.get(String(sessionId)) : undefined;
+          const resolvedAgentId = (lead?.active && lead.agentId) ? lead.agentId : (current?.model || '');
+          const catalogMatch = resolvedAgentId
+            ? snap.catalogAgents.find((a) => a && a.id === resolvedAgentId)
+            : undefined;
+          const discovered = (
+            lead?.active &&
+            lead.agentId === resolvedAgentId &&
+            Array.isArray(lead.discoveredOptions) &&
+            lead.discoveredOptions.length > 0
+          )
+            ? lead.discoveredOptions
+            : (Array.isArray(catalogMatch?.discoveredOptions) ? catalogMatch.discoveredOptions : []);
+          if (discovered.length === 0) return undefined;
+          const activeConfig = (lead?.active && lead.agentId === resolvedAgentId && lead.configOptions)
+            ? lead.configOptions
+            : (catalogMatch?.defaultConfigOptions ?? undefined);
+          const resolved = resolveAcpReasoningControl(discovered, activeConfig);
+          if (!resolved) return null;
+          return {
+            efforts: resolved.efforts,
+            currentEffort: resolved.currentEffort,
+            defaultEffort: resolved.defaultEffort,
+            controlKey: `${resolved.source}:${resolved.optionId}`,
+            preferLocalizedLabels: true,
+          };
+        },
+        commit: ({ sessionId, reasoningEffort }) => setReasoningEffort({ sessionId, reasoningEffort }),
+      });
+      const unregSelect = seat.registerSelectInterceptor({
+        id: 'omnisurge-acp-lead',
+        intercept: async ({ sessionId, current, next, hasHistory, sessionRunning, surface, dismissMenu }) => {
+          if (next.provider === ACP_LEAD_PROVIDER) {
+            const sameAgent = current?.provider === ACP_LEAD_PROVIDER && current.model === next.model;
+            if (sameAgent) {
+              if (next.reasoningEffort !== undefined && next.reasoningEffort !== current?.reasoningEffort) {
+                const effortRes = await setReasoningEffort({ sessionId, reasoningEffort: next.reasoningEffort });
+                return {
+                  handled: true,
+                  ok: effortRes.ok,
+                  error: effortRes.error,
+                  reloadDirectory: effortRes.ok,
+                  closeMenu: effortRes.ok,
+                };
+              }
+              return { handled: true, ok: true, reloadDirectory: false, closeMenu: true };
+            }
+            if (surface !== 'official') dismissMenu?.();
+            const actRes = await activateAgent({
+              sessionId,
+              agentId: next.model,
+              hasHistory,
+              ...(next.reasoningEffort === undefined ? {} : { reasoningEffort: next.reasoningEffort }),
+            });
+            return {
+              handled: true,
+              ok: actRes.ok,
+              cancelled: actRes.cancelled,
+              error: actRes.error,
+              reloadDirectory: Boolean(actRes.ok && !actRes.cancelled),
+              closeMenu: Boolean(actRes.ok && !actRes.cancelled),
+              notified: Boolean(actRes.notified),
+            };
+          }
+          const isCurrentlyLead = current?.provider === ACP_LEAD_PROVIDER || Boolean(liveStore.getSnapshot().leadBySessionId.get(String(sessionId))?.active);
+          if (isCurrentlyLead) {
+            const lead = liveStore.getSnapshot().leadBySessionId.get(String(sessionId));
+            const needsConfirm = needsAcpLeadRestoreConfirm(lead, hasHistory, sessionRunning);
+            if (needsConfirm && surface !== 'official') dismissMenu?.();
+            const res = await requestRestoreNative({
+              sessionId,
+              targetModel: next,
+              hasHistory,
+              sessionRunning,
+              notifySuccess: true,
+              notifyError: 'whenConfirmed',
+            });
+            return {
+              handled: true,
+              ok: res.ok,
+              ...(res.cancelled ? { cancelled: true } : {}),
+              ...(res.error ? { error: res.error } : {}),
+              reloadDirectory: Boolean(res.ok && !res.cancelled),
+              closeMenu: Boolean(res.ok && !res.cancelled),
+              notified: Boolean(res.notified),
+            };
+          }
+          return { handled: false };
+        },
+      });
+      return () => {
+        cancelActiveConfirm();
+        unregSelect?.();
+        unregEffort?.();
+        liveStore.setEnhancedEffortMounted(false);
+      };
+    });
+    return () => {
+      cancelActiveConfirm();
+      liveStore.setEnhancedEffortMounted(false);
+      void seatScope?.dispose?.();
+    };
+  }, 'omnisurge acp effort-seat bridge');
 
   // Always mount the official settings plugin card regardless of uiConversation availability.
   ctx.effect(
@@ -241,8 +698,10 @@ export function applyAcpClient(ctx) {
   ctx.effect(() => {
     const scope = ctx.inject(['uiConversation'], (inner) => {
       const disposeEvent = inner.uiConversation?.events?.register?.(createAcpConversationDefinition());
+      const disposeHandoff = inner.uiConversation?.events?.register?.(createAcpHandoffConversationDefinition());
       return () => {
         if (typeof disposeEvent === 'function') disposeEvent();
+        if (typeof disposeHandoff === 'function') disposeHandoff();
       };
     });
     return () => {
@@ -257,6 +716,54 @@ export function applyAcpClient(ctx) {
       ),
     'omnisurge acp chat node slot',
   );
+
+  ctx.effect(
+    () =>
+      ctx.slots.inject('conversation.chat.node', () =>
+        ctx.slots.register({name:'conversation.chat.node',key:ACP_HANDOFF_NODE_KIND,locale:ACP_LOCALE_NS,inject:()=>({t,liveStore})},AcpLeadHandoffNode),
+      ),
+    'omnisurge acp lead handoff node slot',
+  );
+
+  ctx.effect(
+    () =>
+      ctx.slots.inject('conversation.session.header.utilities', () =>
+        ctx.slots.register({name:'conversation.session.header.utilities',id:'omnisurge-acp-lead-header',order:20,locale:ACP_LOCALE_NS,inject:(sessionId)=>({sessionId,t,liveStore,readRemote,confirmRestoreNative})},AcpLeadHeaderBadge),
+      ),
+    'omnisurge acp lead header utility slot',
+  );
+
+  ctx.effect(
+    () =>
+      ctx.slots.inject('sidebar.session.row.leading', () =>
+        ctx.slots.register({name:'sidebar.session.row.leading',id:'omnisurge-acp-lead-row',order:10,locale:ACP_LOCALE_NS,inject:()=>({t,liveStore})},AcpLeadRowBadge),
+      ),
+    'omnisurge acp lead sidebar row badge slot',
+  );
+
+  ctx.effect(
+    () =>
+      ctx.slots.inject('conversation.input.model.label', () =>
+        ctx.slots.register({name:'conversation.input.model.label',locale:ACP_LOCALE_NS,inject:()=>({t,liveStore})},AcpLeadModelLabel),
+      ),
+    'omnisurge acp lead model label slot',
+  );
+
+  ctx.effect(
+    () =>
+      ctx.slots.inject('conversation.input.model.options', () =>
+        ctx.slots.register({name:'conversation.input.model.options',id:'omnisurge-acp-lead-option',order:20,locale:ACP_LOCALE_NS,inject:(sessionId)=>({sessionId,t,liveStore,readRemote,requestRestoreNative,confirmRestoreNative})},AcpLeadModelOption),
+      ),
+    'omnisurge acp lead model options slot',
+  );
+
+  ctx.effect(
+    () =>
+      ctx.slots.inject('conversation.input.dock', () =>
+        ctx.slots.register({name:'conversation.input.dock',id:'omnisurge-acp-lead-dock',order:20,locale:ACP_LOCALE_NS,inject:(sessionId)=>({sessionId,t,liveStore,readRemote,confirmRestoreNative})},AcpLeadStatusDock),
+      ),
+    'omnisurge acp lead dock slot',
+  );
 }
 
 function sleep(ms, signal) {
@@ -269,6 +776,7 @@ function sleep(ms, signal) {
       signal?.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
+    timer.unref?.();
     const onAbort = () => {
       clearTimeout(timer);
       resolve();

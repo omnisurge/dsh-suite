@@ -7,9 +7,13 @@ import {
   ACP_CREDENTIAL_REF_RE,
   ACP_ENV_NAME_RE,
   ACP_ICON_DATA_URL_RE,
+  ACP_MAX_ALIASES,
+  ACP_MAX_ALIAS_CHARS,
   ACP_MAX_CONFIG_OPTIONS,
   ACP_MAX_ICON_DATA_URL_CHARS,
   ACP_MAX_OUTPUT_CHARS,
+  ACP_MCP_BRIDGE_ALLOWED_BUILTINS,
+  ACP_MCP_BRIDGE_DEFAULT_TOOLS,
   ACP_PROBE_CACHE_VERSION,
   ACP_SECRET_ENV_NAME_RE,
   ACP_SECRET_VALUE_RE,
@@ -34,6 +38,7 @@ import {
   type AcpCredentialBinding,
   type AcpDiscoveredOption,
   type AcpLastError,
+  type AcpMcpBridgeSettings,
   type AcpPresetDefinition,
   type AcpProbeState,
   type AcpReadiness,
@@ -67,10 +72,32 @@ const PRESET_MAP = new Map<string, AcpPresetDefinition>(
   ACP_BUILT_IN_PRESETS.map((preset) => [preset.id, preset]),
 );
 
+const MCP_BRIDGE_SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const MCP_BRIDGE_ALLOWED_BUILTINS_SET = new Set<string>(ACP_MCP_BRIDGE_ALLOWED_BUILTINS);
+
+const DEFAULT_MCP_BRIDGE: AcpMcpBridgeSettings = Object.freeze({
+  enabled: false,
+  allowedTools: Object.freeze([...ACP_MCP_BRIDGE_DEFAULT_TOOLS]),
+  allowedMcpServers: Object.freeze([]),
+});
+
 const DEFAULT_SETTINGS: AcpSettings = Object.freeze({
   leadAgentAutoApproveWorkspace: false,
   cardAppearance: 'satin',
+  mcpBridge: DEFAULT_MCP_BRIDGE,
 });
+
+function cloneDefaultSettings(): AcpSettings {
+  return {
+    leadAgentAutoApproveWorkspace: DEFAULT_SETTINGS.leadAgentAutoApproveWorkspace,
+    cardAppearance: DEFAULT_SETTINGS.cardAppearance,
+    mcpBridge: {
+      enabled: DEFAULT_MCP_BRIDGE.enabled,
+      allowedTools: [...DEFAULT_MCP_BRIDGE.allowedTools],
+      allowedMcpServers: [...DEFAULT_MCP_BRIDGE.allowedMcpServers],
+    },
+  };
+}
 
 export function acpStorePathOf(profileDir: string): string {
   return join(profileDir, 'omnisurge', 'acp-agents.json');
@@ -97,6 +124,7 @@ export function defaultAgentFromPreset(preset: AcpPresetDefinition): AcpAgentCon
     builtIn: true,
     enabled: true,
     displayName: preset.displayName,
+    aliases: [...(preset.aliases ?? [])],
     emblem: preset.emblem,
     command: preset.defaultCommand,
     args: [...preset.defaultArgs],
@@ -108,7 +136,7 @@ export function defaultAgentFromPreset(preset: AcpPresetDefinition): AcpAgentCon
 export function createDefaultAcpStoreState(): AcpStoreState {
   return {
     version: ACP_STORE_VERSION,
-    settings: { ...DEFAULT_SETTINGS },
+    settings: cloneDefaultSettings(),
     agents: ACP_BUILT_IN_PRESETS.map(defaultAgentFromPreset),
   };
 }
@@ -119,6 +147,39 @@ function asPlainObject(raw: unknown): Record<string, unknown> | null {
 }
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+export function validateAcpAliases(
+  raw: unknown,
+  agentId: string,
+  fallback?: readonly string[],
+): string[] {
+  if (raw === undefined) {
+    return fallback ? [...fallback] : [];
+  }
+  if (!Array.isArray(raw)) {
+    throw new AcpStoreError('ACP_AGENT_INVALID', `Agent "${agentId}" aliases must be an array of strings.`);
+  }
+  const seen = new Set<string>([agentId.toLowerCase()]);
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') {
+      throw new AcpStoreError('ACP_AGENT_INVALID', `Agent "${agentId}" aliases must be strings.`);
+    }
+    if (hasAcpControlChars(item)) {
+      throw new AcpStoreError('ACP_AGENT_INVALID', `Agent "${agentId}" alias contains control characters.`);
+    }
+    if (ACP_SECRET_VALUE_RE.test(item) || hasAcpCredentialUrl(item)) {
+      throw new AcpStoreError('ACP_AGENT_INVALID', `Agent "${agentId}" alias must not contain credentials or URLs.`);
+    }
+    const clean = sanitizeAcpDisplayText(item, ACP_MAX_ALIAS_CHARS);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (out.length < ACP_MAX_ALIASES) out.push(clean);
+  }
+  return out;
+}
 
 export function validateAcpIconDataUrl(raw: unknown): string | undefined {
   if (raw === undefined || raw === null) return undefined;
@@ -293,6 +354,8 @@ export function validateAndNormalizeAgentConfig(
     throw new AcpStoreError('ACP_AGENT_INVALID', 'Agent display name must not be empty.');
   }
 
+  const aliases = validateAcpAliases(rec.aliases, id, preset?.aliases);
+
   const rawEmblem = typeof rec.emblem === 'string'
     ? rec.emblem
     : (preset?.emblem ?? displayName.slice(0, 2).toUpperCase());
@@ -408,6 +471,7 @@ export function validateAndNormalizeAgentConfig(
     builtIn,
     enabled,
     displayName,
+    aliases,
     emblem,
     ...(iconDataUrl ? { iconDataUrl } : {}),
     command,
@@ -419,6 +483,66 @@ export function validateAndNormalizeAgentConfig(
     ...(defaultConfigOptions ? { defaultConfigOptions } : {}),
     ...(note ? { note } : {}),
   };
+}
+
+function validateMcpBridgeSettings(
+  raw: unknown,
+  base: AcpMcpBridgeSettings,
+  errorCode: 'ACP_STORE_CORRUPT' | 'ACP_SETTINGS_INVALID',
+): AcpMcpBridgeSettings {
+  if (raw === undefined) {
+    return {
+      enabled: base.enabled,
+      allowedTools: [...base.allowedTools],
+      allowedMcpServers: [...base.allowedMcpServers],
+    };
+  }
+  const rec = asPlainObject(raw);
+  if (!rec) {
+    throw new AcpStoreError(errorCode, 'mcpBridge settings must be an object.');
+  }
+  let enabled = base.enabled;
+  if (rec.enabled !== undefined) {
+    if (typeof rec.enabled !== 'boolean') {
+      throw new AcpStoreError(errorCode, 'mcpBridge.enabled must be a boolean.');
+    }
+    enabled = rec.enabled;
+  }
+  let allowedTools = [...base.allowedTools];
+  if (rec.allowedTools !== undefined) {
+    if (!Array.isArray(rec.allowedTools)) {
+      throw new AcpStoreError(errorCode, 'mcpBridge.allowedTools must be an array of tool names.');
+    }
+    const selected = new Set<string>();
+    for (const item of rec.allowedTools) {
+      if (typeof item !== 'string' || !MCP_BRIDGE_ALLOWED_BUILTINS_SET.has(item)) {
+        throw new AcpStoreError(errorCode, `Unknown or disallowed MCP bridge built-in tool "${String(item)}".`);
+      }
+      selected.add(item);
+    }
+    allowedTools = ACP_MCP_BRIDGE_ALLOWED_BUILTINS.filter((name) => selected.has(name));
+  }
+  let allowedMcpServers = [...base.allowedMcpServers];
+  if (rec.allowedMcpServers !== undefined) {
+    if (!Array.isArray(rec.allowedMcpServers)) {
+      throw new AcpStoreError(errorCode, 'mcpBridge.allowedMcpServers must be an array of server names.');
+    }
+    const seenServers = new Set<string>();
+    const servers: string[] = [];
+    for (const item of rec.allowedMcpServers) {
+      if (typeof item !== 'string' || !MCP_BRIDGE_SERVER_NAME_RE.test(item)) {
+        throw new AcpStoreError(errorCode, `Invalid MCP bridge server name "${String(item)}".`);
+      }
+      if (seenServers.has(item)) continue;
+      seenServers.add(item);
+      servers.push(item);
+    }
+    if (servers.length > 32) {
+      throw new AcpStoreError(errorCode, 'mcpBridge.allowedMcpServers cannot exceed 32 servers.');
+    }
+    allowedMcpServers = servers;
+  }
+  return { enabled, allowedTools, allowedMcpServers };
 }
 
 function validateStoredSettings(raw: unknown): AcpSettings {
@@ -438,7 +562,8 @@ function validateStoredSettings(raw: unknown): AcpSettings {
     }
     cardAppearance = rawAppearance;
   }
-  return { leadAgentAutoApproveWorkspace, cardAppearance };
+  const mcpBridge = validateMcpBridgeSettings(rec.mcpBridge, DEFAULT_MCP_BRIDGE, 'ACP_STORE_CORRUPT');
+  return { leadAgentAutoApproveWorkspace, cardAppearance, mcpBridge };
 }
 
 function mergeWithMissingBuiltIns(parsedAgents: readonly AcpAgentConfig[]): AcpAgentConfig[] {
@@ -467,6 +592,10 @@ export class AcpAgentStore {
 
   constructor(profileDir: () => string | null) {
     this.profileDir = profileDir;
+  }
+
+  getProfileDir(): string | null {
+    return this.profileDir();
   }
 
   filePath(): string | null {
@@ -645,6 +774,7 @@ export class AcpAgentStore {
   async updateSettings(patch: {
     readonly leadAgentAutoApproveWorkspace?: boolean;
     readonly cardAppearance?: AcpCardAppearance;
+    readonly mcpBridge?: Partial<AcpMcpBridgeSettings>;
   }): Promise<AcpSettings> {
     return this.enqueueWrite(async () => {
       if (
@@ -655,12 +785,18 @@ export class AcpAgentStore {
         throw new AcpStoreError('ACP_SETTINGS_INVALID', 'cardAppearance must be "satin" or "aurora".');
       }
       const current = await this.readStrictlyForMutation();
+      const mcpBridge = validateMcpBridgeSettings(
+        patch.mcpBridge,
+        current.settings.mcpBridge,
+        'ACP_SETTINGS_INVALID',
+      );
       const nextSettings: AcpSettings = {
         leadAgentAutoApproveWorkspace:
           typeof patch.leadAgentAutoApproveWorkspace === 'boolean'
             ? patch.leadAgentAutoApproveWorkspace
             : current.settings.leadAgentAutoApproveWorkspace,
         cardAppearance: patch.cardAppearance ?? current.settings.cardAppearance,
+        mcpBridge,
       };
       await this.writeStateAtomic({
         ...current,
@@ -783,6 +919,8 @@ function sanitizeCapabilities(raw: unknown): AcpAgentCapabilitiesView | null {
   return {
     loadSession: Boolean(rec.loadSession),
     resumeSession: Boolean(rec.resumeSession),
+    ...(typeof rec.mcpHttp === 'boolean' ? { mcpHttp: rec.mcpHttp } : {}),
+    ...(typeof rec.mcpSse === 'boolean' ? { mcpSse: rec.mcpSse } : {}),
   };
 }
 
@@ -882,6 +1020,10 @@ export class AcpProbeCacheStore {
 
   constructor(profileDir: () => string | null) {
     this.profileDir = profileDir;
+  }
+
+  getProfileDir(): string | null {
+    return this.profileDir();
   }
 
   filePath(): string | null {

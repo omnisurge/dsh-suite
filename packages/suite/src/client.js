@@ -1,5 +1,5 @@
 import * as React from 'react';
-import {ActionGroup,Badge,Banner,Button,CapsuleSwitch,Checkbox,Disclosure,Field,FormGrid,KeyValueList,ListRow,PasswordInput,Select,SettingsCard,SidebarUpdateAction,Skeleton,StatusLine,TextInput,injectStyles,showConfirm,showToast} from '@omnisurge/dsh-ui';
+import {ActionGroup,Badge,Banner,Button,CapsuleSwitch,Checkbox,Disclosure,Field,FormGrid,KeyValueList,ListRow,PasswordInput,Select,SettingsCard,SidebarUpdateAction,Skeleton,StatusLine,TextInput,injectStyles,prefersReducedMotion,showConfirm,showToast} from '@omnisurge/dsh-ui';
 import {TYPERT_REMOTE as REMOTE} from '../lib/typert.remote-client.js';
 import {developmentReadiness} from './src/readiness.js';
 import {apply as applySearchClient, inject as SEARCH_CLIENT_INJECT} from './src/search/client.js';
@@ -51,6 +51,10 @@ const CONFIG_NS='omnisurge-suite-development';
 const STORAGE_DEV_MODE='omnisurge.suite.devMode';
 const STORAGE_UPGRADE_HANDOFF='omnisurge.suite.upgradeHandoff';
 const UPGRADE_HANDOFF_TTL_MS=180000;
+const STORAGE_RELOAD_VEIL='omnisurge.suite.reloadVeil';
+const RELOAD_VEIL_TTL_MS=15000;
+const RELOAD_VEIL_MAX_WAIT_MS=8000;
+const RELOAD_VEIL_EXIT_MS=280;
 const currentPageOrigin=()=>{
  const t=globalThis.window?.performance?.timeOrigin;
  return typeof t==='number'&&Number.isFinite(t)?t:null;
@@ -87,7 +91,75 @@ const writeUpgradeHandoff=entry=>{
 const clearUpgradeHandoff=()=>{
  try{globalThis.window?.sessionStorage?.removeItem(STORAGE_UPGRADE_HANDOFF);}catch{/* Storage may be unavailable. */}
 };
-const reloadAppWindow=()=>{
+const readReloadVeil=()=>{
+ try{
+  const raw=globalThis.window?.sessionStorage?.getItem(STORAGE_RELOAD_VEIL);
+  if(!raw)return null;
+  const parsed=JSON.parse(raw);
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return null;
+  const startedAt=typeof parsed.startedAt==='number'&&Number.isFinite(parsed.startedAt)?parsed.startedAt:0;
+  const age=Date.now()-startedAt;
+  if(age<0||age>=RELOAD_VEIL_TTL_MS){
+   globalThis.window?.sessionStorage?.removeItem(STORAGE_RELOAD_VEIL);
+   return null;
+  }
+  return {target:typeof parsed.target==='string'?parsed.target.trim():'',startedAt};
+ }catch{return null;}
+};
+const writeReloadVeil=target=>{
+ const entry={target:typeof target==='string'?target.trim():'',startedAt:Date.now()};
+ try{globalThis.window?.sessionStorage?.setItem(STORAGE_RELOAD_VEIL,JSON.stringify(entry));}catch{/* Storage may be unavailable. */}
+ return entry;
+};
+const clearReloadVeil=()=>{
+ try{globalThis.window?.sessionStorage?.removeItem(STORAGE_RELOAD_VEIL);}catch{/* Storage may be unavailable. */}
+};
+const ensureBodyReloadVeil=(title,desc)=>{
+ const doc=globalThis.document;
+ if(!doc?.body)return null;
+ let root=doc.body.querySelector('[data-testid="suite-reload-veil"]');
+ if(!root){
+  root=doc.createElement('div');
+  root.className='omni-ui-tokens omni-ui-reloadVeil';
+  root.setAttribute('role','status');
+  root.setAttribute('aria-live','polite');
+  root.setAttribute('data-testid','suite-reload-veil');
+  const card=doc.createElement('div');
+  card.className='omni-ui-reloadVeilCard';
+  const spinner=doc.createElement('span');
+  spinner.className='omni-ui-reloadVeilSpinner';
+  spinner.setAttribute('aria-hidden','true');
+  const copy=doc.createElement('div');
+  copy.className='omni-ui-reloadVeilCopy';
+  const heading=doc.createElement('p');
+  heading.className='omni-ui-reloadVeilTitle';
+  const body=doc.createElement('p');
+  body.className='omni-ui-reloadVeilDesc';
+  copy.append(heading,body);
+  card.append(spinner,copy);
+  root.appendChild(card);
+  doc.body.appendChild(root);
+ }
+ delete root.dataset.leaving;
+ const titleEl=root.querySelector('.omni-ui-reloadVeilTitle');
+ const descEl=root.querySelector('.omni-ui-reloadVeilDesc');
+ if(titleEl)titleEl.textContent=title||'';
+ if(descEl)descEl.textContent=desc||'';
+ return root;
+};
+const removeBodyReloadVeil=()=>{
+ const doc=globalThis.document;
+ const root=doc?.body?.querySelector?.('[data-testid="suite-reload-veil"]');
+ if(root)root.remove();
+};
+const activeReloadCopy=()=>{
+ const dict=String(globalThis.document?.documentElement?.lang||'').toLowerCase().startsWith('zh')?zh:en;
+ return {title:dict.reloadVeilTitle,desc:dict.reloadVeilDesc};
+};
+const reloadAppWindow=(target,copy)=>{
+ writeReloadVeil(target);
+ const fallbackCopy=copy??activeReloadCopy();
+ ensureBodyReloadVeil(fallbackCopy.title,fallbackCopy.desc);
  clearUpgradeHandoff();
  try{(globalThis.location??globalThis.window?.location)?.reload?.();}catch{/* Reload may be unavailable. */}
 };
@@ -854,7 +926,7 @@ export default {
         description:h('span',{'data-testid':'suite-upgrade-status-detail'},upgradeRow.detail),
         actions:h(ActionGroup,null,
          h(Button,{'data-testid':'suite-upgrade-check',busy:checkBusy,disabled:upgradeBusy||sourceBusy||reconcilingHandoff,onClick:()=>void runCheck()},checkBusy?translate('upgradeChecking'):translate('upgradeCheck')),
-         phase==='restart'&&hostHotSwitched&&h(Button,{'data-testid':'suite-upgrade-refresh',variant:'primary',onClick:reloadAppWindow},translate('upgradeRefreshUi')),
+         phase==='restart'&&hostHotSwitched&&h(Button,{'data-testid':'suite-upgrade-refresh',variant:'primary',onClick:()=>reloadAppWindow(upgradeReceipt?.target??upgrade?.currentVersion,{title:translate('reloadVeilTitle'),desc:translate('reloadVeilDesc')})},translate('upgradeRefreshUi')),
          phase==='restart'&&!hostHotSwitched&&h(Button,{'data-testid':'suite-upgrade-restart-required',className:'omni-ui-btnRestartRequired',disabled:true},translate('upgradeRestartRequiredBtn')),
          showRunButton&&h(Button,{'data-testid':'suite-upgrade-run',className:settledCheck&&!upgradeReceipt?'omni-ui-checkCtaReveal':undefined,variant:'primary',busy:upgradeBusy,disabled:upgradeBusy||checkBusy||sourceBusy,onClick:confirmFromCard},
           upgradeBusy?translate('upgradeWorking'):((upgradeRow.retry?translate('upgradeRunRetryWithVersion'):translate('upgradeRunWithVersion')).replace('{version}',String(upgrade.latest.version)))))},
@@ -1113,7 +1185,7 @@ export default {
           close();confirmUpgrade(latest,values.current,channel,upgrade.checkedSource,{translate:t});
          }},t('sidebarUpdateInstall')),
          phase==='restart'&&hostHotSwitched&&h(Button,{variant:'primary',size:'sm','data-testid':'suite-sidebar-update-refresh',onClick:()=>{
-          close();reloadAppWindow();
+          close();reloadAppWindow(values.version,{title:t('reloadVeilTitle'),desc:t('reloadVeilDesc')});
          }},t('upgradeRefreshUi')),
          phase==='restart'&&!hostHotSwitched&&h(Button,{size:'sm',className:'omni-ui-btnRestartRequired',disabled:true,'data-testid':'suite-sidebar-update-restart'},t('upgradeRestartRequiredBtn')),
          navigation&&h(Button,{size:'sm','data-testid':'suite-sidebar-update-settings',onClick:()=>{
@@ -1122,7 +1194,89 @@ export default {
          h(Button,{variant:'ghost',size:'sm','data-testid':'suite-sidebar-update-close',onClick:close},t(phase==='restart'?'sidebarUpdateAcknowledge':'upgradeCancel'))));
       }
       // Public optional Client service; it changes the active bundle without changing the ongoing session.
+      const reloadVeilCtrl=(()=>{
+       let active=Boolean(readReloadVeil());
+       let hostReady=false;
+       let settled=false;
+       let checkTimer=null;
+       let maxTimer=null;
+       let exitTimer=null;
+       let observer=null;
+       let copy={title:say('reloadVeilTitle'),desc:say('reloadVeilDesc')};
+       const rootIsReady=()=>{
+        const rootEl=globalThis.document?.getElementById?.('root');
+        if(!rootEl)return true;
+        return rootEl.style?.opacity!=='0'&&!rootEl.hasAttribute('inert');
+       };
+       const stopWatchers=()=>{
+        if(checkTimer){clearInterval(checkTimer);checkTimer=null;}
+        if(maxTimer){clearTimeout(maxTimer);maxTimer=null;}
+        observer?.disconnect();observer=null;
+       };
+       const dismiss=()=>{
+        if(!active)return;
+        active=false;
+        stopWatchers();
+        clearReloadVeil();
+        const el=globalThis.document?.body?.querySelector?.('[data-testid="suite-reload-veil"]');
+        if(!el)return;
+        if(prefersReducedMotion()){el.remove();return;}
+        el.dataset.leaving='true';
+        if(exitTimer)clearTimeout(exitTimer);
+        exitTimer=setTimeout(()=>{exitTimer=null;el.remove();},RELOAD_VEIL_EXIT_MS);
+        exitTimer.unref?.();
+       };
+       const trySettle=()=>{
+        if(!active||settled)return;
+        if(hostReady&&rootIsReady()){settled=true;dismiss();}
+       };
+       const sync=(nextTitle,nextDesc)=>{
+        if(nextTitle)copy={title:nextTitle,desc:nextDesc??copy.desc};
+        if(active)ensureBodyReloadVeil(copy.title,copy.desc);
+       };
+       if(active){
+        sync(copy.title,copy.desc);
+        maxTimer=setTimeout(()=>{settled=true;dismiss();},RELOAD_VEIL_MAX_WAIT_MS);
+        maxTimer.unref?.();
+        checkTimer=setInterval(trySettle,80);
+        checkTimer.unref?.();
+        const rootEl=globalThis.document?.getElementById?.('root');
+        if(rootEl&&typeof globalThis.MutationObserver==='function'){
+         observer=new globalThis.MutationObserver(trySettle);
+         observer.observe(rootEl,{attributes:true,attributeFilter:['style','inert']});
+        }
+       }
+       return {
+        isActive:()=>active,
+        sync,
+        markHostReady:()=>{hostReady=true;trySettle();},
+        dispose:()=>{
+         active=false;
+         stopWatchers();
+         if(exitTimer){clearTimeout(exitTimer);exitTimer=null;}
+         removeBodyReloadVeil();
+        },
+       };
+      })();
+      function SuiteReloadVeil({t,veil}){
+       const tr=typeof t==='function'?t:say;
+       React.useEffect(()=>{veil?.sync?.(tr('reloadVeilTitle'),tr('reloadVeilDesc'));},[veil,tr]);
+       return null;
+      }
+      ctx.effect(()=>{
+       if(!reloadVeilCtrl.isActive())return undefined;
+       if(wire.namespace!==null){reloadVeilCtrl.markHostReady();return undefined;}
+       const sub=ctx.inject(NAMESPACE_INJECT,inner=>{
+        void Promise.resolve(inner.remote?.omnisurgeSuiteDev?.status?.()).catch(()=>undefined).finally(()=>{
+         if(!disposed)reloadVeilCtrl.markHostReady();
+        });
+        return undefined;
+       });
+       return ()=>void sub?.dispose?.();
+      },'omnisurge: reload veil settle');
+      ctx.effect(()=>()=>reloadVeilCtrl.dispose(),'omnisurge: reload veil cleanup');
       ctx.inject(['pluginNavigation'],inner=>{publishUpdate({navigation:inner.pluginNavigation});return()=>publishUpdate({navigation:null});});
+      ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'omnisurge-suite-reload-veil',order:950,locale:NS,inject:()=>({veil:reloadVeilCtrl})},SuiteReloadVeil));
       ctx.slots.inject('sidebar.footer.action',()=>ctx.slots.register({name:'sidebar.footer.action',id:'omnisurge-suite-update',locale:NS,label:'sidebarUpdateSettings'},SidebarUpdate));
       ctx.slots.inject('plugins.bundle.config',()=>ctx.slots.register({name:'plugins.bundle.config',key:'@omnisurge/dsh-suite',locale:NS},Manager));
      });

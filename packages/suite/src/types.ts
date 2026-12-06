@@ -470,6 +470,16 @@ export interface PtcSdkDedupStatus {
   factoredUnions:number;
  }|null;
 }
+/** ADR-147: Status snapshot and volatile toggle state for Host `skills/change` -> client cache-refresh bridge. */
+export interface SkillCacheRefreshBridgeStatus {
+ available:boolean;
+ enabled:boolean;
+ supported:boolean;
+ code:string|null;
+ reason:string|null;
+ forwardedCount:number;
+ lastForwardedAt:string|null;
+}
 /** ADR-134 D3: Selectable model entry returned inside a provider group for compaction fallback selection. */
 export interface CompactionModelOption {
  readonly id:string;
@@ -515,6 +525,16 @@ export type {
  AcpInspectCredentialRefResult,
  AcpLastError,
  AcpDiscoveredOption,
+ AcpLeadActivateRequest,
+ AcpLeadConfigUpdateRequest,
+ AcpLeadNativeModelRef,
+ AcpLeadPendingPermission,
+ AcpLeadPermissionDecisionRequest,
+ AcpLeadPermissionDecisionResult,
+ AcpLeadRestoreRequest,
+ AcpLeadSessionView,
+ AcpLeadStatus,
+ AcpLeadStreamFrame,
  AcpOptionValue,
  AcpPendingPermissionView,
  AcpPermissionPolicyMode,

@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -82,6 +82,10 @@
     "ATTRIBUTION-effort-slider.md",
     "components",
     "cordis.patch.yml",
+    "lib/acp-lead-service.d.ts",
+    "lib/acp-lead-service.js",
+    "lib/acp-mcp-bridge.d.ts",
+    "lib/acp-mcp-bridge.js",
     "lib/acp-permission.d.ts",
     "lib/acp-permission.js",
     "lib/acp-presets.d.ts",
@@ -208,6 +212,8 @@
     "lib/secret-input-tool.js",
     "lib/secret-input-types.d.ts",
     "lib/secret-input-types.js",
+    "lib/skills-cache-bridge.d.ts",
+    "lib/skills-cache-bridge.js",
     "lib/skills-catalog.d.ts",
     "lib/skills-catalog.js",
     "lib/skills-local.d.ts",
@@ -275,7 +281,7 @@
         "win32",
         "linux"
       ],
-      "note": "Suite 0.5.2 stable release (zero-drift promotion from 0.5.2-6) targets macOS DSH 0.2.2-rc.5; macOS isolated loopback native GUI G5 (verify:gui), check:promote equivalence, and release gate receipts are recorded in docs/evidence/release-0.5.2.md. Windows/Linux G6b remain unverified; NAS execution is frozen by ADR0048. Earlier 0.5.2-6, 0.5.2-5, 0.5.2-4, 0.5.2-3, 0.5.2-2, 0.5.2-1, 0.5.1, 0.5.0, 0.4.0 and rc.3 results are historical only."
+      "note": "Suite 0.5.3 stable release (zero-drift promotion from 0.5.3-6) targets macOS DSH 0.2.2-rc.5; macOS isolated loopback native GUI G5 (verify:gui), check:promote equivalence, and release gate receipts are recorded in docs/evidence/release-0.5.3.md. Windows/Linux G6b remain unverified; NAS execution is frozen by ADR-048. Earlier 0.5.3-6, 0.5.2, 0.5.1, 0.5.0, 0.4.0 and rc.3 results are historical only."
     }
   },
   "dependencies": {

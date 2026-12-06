@@ -71,6 +71,18 @@ export class AcpProtocolError extends Error {
   }
 }
 
+export interface AcpMcpServerHeader {
+  readonly name: string;
+  readonly value: string;
+}
+
+export interface AcpMcpServerEntry {
+  readonly type: 'http';
+  readonly name: string;
+  readonly url: string;
+  readonly headers: readonly AcpMcpServerHeader[];
+}
+
 export interface AcpInitializeResult {
   readonly protocolVersion: number;
   readonly authMethods: readonly AcpAuthMethod[];
@@ -86,6 +98,11 @@ export interface AcpPromptResult {
   readonly stopReason: string;
   readonly usage?: AcpUsageInfo;
 }
+
+export type AcpPromptBlock =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'image'; readonly mimeType: string; readonly data: string }
+  | { readonly type: 'resource_link'; readonly uri: string; readonly name?: string; readonly mimeType?: string };
 
 export interface AcpPermissionResponsePayload {
   readonly outcome:
@@ -329,11 +346,32 @@ function asObject(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
+const ACP_PROTOCOL_REASONING_IDS = new Set([
+  'thought_level',
+  'reasoning_effort',
+  'thinking_level',
+  'thinking_effort',
+  'effort_level',
+  'effort',
+  'reasoning_level',
+  'reasoning',
+]);
+
 export function acpConfigKind(option: Pick<AcpDiscoveredOption, 'category' | 'id'>): 'mode' | 'model' | 'thought_level' | 'model_config' | undefined {
-  for (const raw of [option.category, option.id]) {
-    const kind = raw?.toLowerCase().replaceAll('-', '_');
-    if (kind === 'model' || kind === 'mode' || kind === 'thought_level' || kind === 'model_config') return kind;
+  const rawCat = option.category?.trim().toLowerCase().replace(/[-.\s]+/gu, '_');
+  if (rawCat) {
+    if (rawCat === 'model' || rawCat === 'mode' || rawCat === 'thought_level' || rawCat === 'model_config') {
+      return rawCat;
+    }
+    if (rawCat !== 'other') {
+      return undefined;
+    }
   }
+  const idKind = option.id?.trim().toLowerCase().replace(/[-.\s]+/gu, '_');
+  if (!idKind) return undefined;
+  if (idKind === 'model' || idKind === 'mode' || idKind === 'model_config') return idKind;
+  if (ACP_PROTOCOL_REASONING_IDS.has(idKind)) return 'thought_level';
+  return undefined;
 }
 
 function acpWireSelection(raw: unknown, secrets: readonly string[]): string | undefined {
@@ -475,6 +513,13 @@ export class AcpClientConnection {
 
   redact(text: string): string {
     return redactAcpSecrets(text, this.secretValues);
+  }
+
+  addRedactedSecrets(values: readonly string[]): void {
+    const extra = values.filter((v) => typeof v === 'string' && v.length > 0);
+    if (extra.length === 0) return;
+    this.secretValues = [...new Set([...this.secretValues, ...extra])];
+    this.stderrSecretOverlap = this.secretValues.reduce((size, value) => Math.max(size, value.length - 1), 0);
   }
 
   stderrSummary(): string {
@@ -672,8 +717,36 @@ export class AcpClientConnection {
     }
     if (method && !hasRpcId(msg)) {
       if (method === 'session/update') {
+        const params = asObject(msg.params) ?? {};
+        const rawUpdate = asObject(params.update) ?? params;
+        if (rawUpdate.sessionUpdate === 'config_option_update') {
+          if (Array.isArray(rawUpdate.configOptions)) {
+            const latest = normalizeConfigOptions(rawUpdate, this.secretValues);
+            if (latest) {
+              const legacy = (this.configOptions ?? []).filter((option) => {
+                const kind = option.fallbackKind;
+                return kind && !Object.hasOwn(rawUpdate, kind === 'model' ? 'models' : 'modes') &&
+                  !latest.some((candidate) => acpConfigKind(candidate) === kind);
+              });
+              this.configOptions = [...latest, ...legacy];
+            }
+          } else {
+            const targetId = acpWireSelection(rawUpdate.configId ?? rawUpdate.id, this.secretValues);
+            if (targetId && this.configOptions) {
+              const rawVal = rawUpdate.value ?? rawUpdate.currentValue;
+              const validVal = typeof rawVal === 'boolean'
+                ? rawVal
+                : acpWireSelection(rawVal, this.secretValues);
+              if (validVal !== undefined) {
+                this.configOptions = this.configOptions.map((opt) =>
+                  opt.id === targetId ? { ...opt, currentValue: validVal } : opt,
+                );
+              }
+            }
+          }
+        }
         try {
-          this.handlers.onSessionUpdate?.(asObject(msg.params) ?? {});
+          this.handlers.onSessionUpdate?.(params);
         } catch {
           // Isolate update listener failures.
         }
@@ -844,21 +917,31 @@ export class AcpClientConnection {
     });
     const caps = asObject(res?.agentCapabilities);
     const sessionCaps = asObject(caps?.sessionCapabilities);
+    const mcpCaps = asObject(caps?.mcpCapabilities);
+    const promptCaps = asObject(caps?.promptCapabilities);
     const capabilities: AcpAgentCapabilitiesView = {
       loadSession: caps?.loadSession === true,
       resumeSession: Boolean(sessionCaps?.resume),
+      mcpHttp: mcpCaps?.http === true,
+      mcpSse: mcpCaps?.sse === true,
+      ...(promptCaps?.image === true ? { promptImage: true } : {}),
     };
     this.protocolVersion = protocolVersion;
     this.capabilities = capabilities;
     return { protocolVersion, authMethods, capabilities };
   }
 
-  async authenticate(methodId: string, timeoutMs = ACP_DEFAULT_RPC_TIMEOUT_MS): Promise<void> {
-    await this.request('authenticate', { methodId }, { timeoutMs });
+  async authenticate(methodId: string, timeoutMs = ACP_DEFAULT_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<void> {
+    await this.request('authenticate', { methodId }, { timeoutMs, signal });
   }
 
-  async newSession(cwd: string, timeoutMs = ACP_DEFAULT_RPC_TIMEOUT_MS): Promise<AcpNewSessionResult> {
-    const res = asObject(await this.request('session/new', { cwd, mcpServers: [] }, { timeoutMs }));
+  async newSession(
+    cwd: string,
+    timeoutMs = ACP_DEFAULT_RPC_TIMEOUT_MS,
+    mcpServers: readonly AcpMcpServerEntry[] = [],
+    signal?: AbortSignal,
+  ): Promise<AcpNewSessionResult> {
+    const res = asObject(await this.request('session/new', { cwd, mcpServers: [...mcpServers] }, { timeoutMs, signal }));
     const sessionId = typeof res?.sessionId === 'string' ? res.sessionId.trim() : '';
     if (!sessionId) {
       throw new AcpProtocolError('ACP_SESSION_INVALID', 'session/new did not return a sessionId.');
@@ -871,6 +954,8 @@ export class AcpClientConnection {
     acpSessionId: string,
     cwd: string,
     timeoutMs = ACP_DEFAULT_RPC_TIMEOUT_MS,
+    mcpServers: readonly AcpMcpServerEntry[] = [],
+    signal?: AbortSignal,
   ): Promise<void> {
     const tryOrder: ('session/resume' | 'session/load')[] = this.capabilities.resumeSession
       ? ['session/resume', 'session/load']
@@ -881,7 +966,11 @@ export class AcpClientConnection {
     let lastErr: unknown = null;
     for (const method of tryOrder) {
       try {
-        const result = await this.request(method, { sessionId: acpSessionId, cwd, mcpServers: [] }, { timeoutMs });
+        const result = await this.request(
+          method,
+          { sessionId: acpSessionId, cwd, mcpServers: [...mcpServers] },
+          { timeoutMs, signal },
+        );
         this.configOptions = normalizeConfigOptions(asObject(result), this.secretValues) ?? this.configOptions;
         return;
       } catch (err) {
@@ -909,6 +998,7 @@ export class AcpClientConnection {
     value: AcpOptionValue,
     timeoutMs = ACP_DEFAULT_RPC_TIMEOUT_MS,
     fallbackKind?: AcpConfigFallbackKind,
+    signal?: AbortSignal,
   ): Promise<readonly AcpDiscoveredOption[]> {
     if (!isAcpConfigId(configId) || !acpWireSelection(configId, this.secretValues) ||
       (typeof value === 'string' && !acpWireSelection(value, this.secretValues))) {
@@ -921,12 +1011,12 @@ export class AcpClientConnection {
     try {
       result = await this.request('session/set_config_option', {
         sessionId: acpSessionId, configId, value, ...(typeof value === 'boolean' ? { type: 'boolean' } : {}),
-      }, { timeoutMs });
+      }, { timeoutMs, signal });
     } catch (err) {
       if (!fallback || typeof value !== 'string' || !(err instanceof AcpProtocolError) || err.code !== 'ACP_METHOD_NOT_FOUND') throw err;
       result = fallback === 'mode'
-        ? await this.request('session/set_mode', { sessionId: acpSessionId, modeId: value }, { timeoutMs })
-        : await this.request('session/set_model', { sessionId: acpSessionId, modelId: value }, { timeoutMs });
+        ? await this.request('session/set_mode', { sessionId: acpSessionId, modeId: value }, { timeoutMs, signal })
+        : await this.request('session/set_model', { sessionId: acpSessionId, modelId: value }, { timeoutMs, signal });
       usedLegacyFallback = true;
     }
     const response = asObject(result);
@@ -963,21 +1053,29 @@ export class AcpClientConnection {
     return this.discoveredOptions;
   }
 
-  async prompt(
+  async promptBlocks(
     acpSessionId: string,
-    text: string,
+    blocks: readonly AcpPromptBlock[],
     signal?: AbortSignal,
   ): Promise<AcpPromptResult> {
     const res = asObject(
       await this.request(
         'session/prompt',
-        { sessionId: acpSessionId, prompt: [{ type: 'text', text }] },
+        { sessionId: acpSessionId, prompt: [...blocks] },
         { signal },
       ),
     );
     const stopReason = typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn';
     const usage = normalizeAcpUsage(res?.usage);
     return { stopReason, ...(usage ? { usage } : {}) };
+  }
+
+  async prompt(
+    acpSessionId: string,
+    text: string,
+    signal?: AbortSignal,
+  ): Promise<AcpPromptResult> {
+    return this.promptBlocks(acpSessionId, [{ type: 'text', text }], signal);
   }
 
   cancel(acpSessionId: string): void {

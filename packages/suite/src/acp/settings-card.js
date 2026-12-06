@@ -70,6 +70,17 @@ function formatEnvText(env) {
     .join('\n');
 }
 
+function parseAliasesText(text) {
+  return String(text ?? '')
+    .split(/[,，、\n]/u)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function formatAliasesText(aliases) {
+  return Array.isArray(aliases) ? aliases.join(', ') : '';
+}
+
 function remoteFailure(issue, fallbackCode = 'REMOTE_FAILED') {
   const code = issue?.code || issue?.name || fallbackCode;
   return Object.assign(new Error(issue?.message || code), { code });
@@ -241,6 +252,7 @@ function createDraftFromAgent(agent) {
       builtIn: false,
       id: '',
       displayName: '',
+      aliasesText: '',
       emblem: 'AC',
       iconDataUrl: '',
       enabled: true,
@@ -258,6 +270,7 @@ function createDraftFromAgent(agent) {
     builtIn: Boolean(agent.builtIn),
     id: agent.id,
     displayName: agent.displayName ?? '',
+    aliasesText: formatAliasesText(agent.aliases),
     emblem: agent.emblem ?? 'AC',
     iconDataUrl: agent.iconDataUrl ?? '',
     enabled: Boolean(agent.enabled),
@@ -421,6 +434,23 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
   const [batchBusy, setBatchBusy] = React.useState(false);
   const [settingsBusy, setSettingsBusy] = React.useState(false);
   const [settingsDiagnostic, setSettingsDiagnostic] = React.useState('');
+  const mountedRef = React.useRef(false);
+  const settingsScopeTicketRef = React.useRef(0);
+  const settingsQueuesRef = React.useRef(new Map());
+  const settingsPendingCountsRef = React.useRef(new Map());
+  const remoteSessionRef = React.useRef({ remote: undefined, epoch: 0 });
+  const latestSettingsRef = React.useRef(null);
+  const catalogScopeRef = React.useRef(null);
+
+  const syncRemoteEpoch = React.useCallback((currentRemote) => {
+    if (remoteSessionRef.current.remote !== currentRemote) {
+      remoteSessionRef.current = {
+        remote: currentRemote,
+        epoch: remoteSessionRef.current.epoch + 1,
+      };
+    }
+    return remoteSessionRef.current.epoch;
+  }, []);
 
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [draft, setDraft] = React.useState(() => createDraftFromAgent(null));
@@ -469,8 +499,11 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
     const ticket = ++catalogTicket.current;
     const epochs = liveStore?.captureSyncEpochs?.();
     const remote = readRemote();
+    const remoteEpoch = syncRemoteEpoch(remote);
     if (!remote || typeof remote.acpAgentsCatalog !== 'function') {
+      catalogScopeRef.current = null;
       setCatalog(null);
+      setSettingsBusy((settingsPendingCountsRef.current.get(remoteEpoch) ?? 0) > 0);
       setLoadError(t('remoteUnavailable'));
       setLoading(false);
       return;
@@ -479,8 +512,13 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
     setLoadError('');
     try {
       const cat = await callUnary('acpAgentsCatalog');
-      if (catalogTicket.current !== ticket || readRemote() !== remote) return;
+      if (catalogTicket.current !== ticket || readRemote() !== remote || syncRemoteEpoch(readRemote()) !== remoteEpoch) return;
+      catalogScopeRef.current = { remote, epoch: remoteEpoch };
       setCatalog(cat);
+      if ((settingsPendingCountsRef.current.get(remoteEpoch) ?? 0) === 0 && cat?.settings) {
+        latestSettingsRef.current = { remote, epoch: remoteEpoch, settings: cat.settings };
+      }
+      setSettingsBusy((settingsPendingCountsRef.current.get(remoteEpoch) ?? 0) > 0);
       if (cat?.settings?.cardAppearance && liveStore?.setAppearance) {
         liveStore.setAppearance(cat.settings.cardAppearance, epochs?.appearanceEpoch);
       }
@@ -488,13 +526,15 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
         liveStore.setCatalogVisuals(cat.agents, epochs?.visualsEpoch);
       }
     } catch (err) {
-      if (catalogTicket.current !== ticket || readRemote() !== remote) return;
+      if (catalogTicket.current !== ticket || readRemote() !== remote || syncRemoteEpoch(readRemote()) !== remoteEpoch) return;
+      catalogScopeRef.current = null;
       setCatalog(null);
+      setSettingsBusy((settingsPendingCountsRef.current.get(remoteEpoch) ?? 0) > 0);
       setLoadError(err?.code || (err instanceof Error ? err.message : t('remoteUnavailable')));
     } finally {
       if (catalogTicket.current === ticket) setLoading(false);
     }
-  }, [callUnary, liveStore, readRemote, t]);
+  }, [callUnary, liveStore, readRemote, syncRemoteEpoch, t]);
 
   const discardPreview = React.useCallback(() => {
     const work = previewWork.current;
@@ -504,20 +544,37 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
   }, []);
 
   React.useEffect(() => {
-    void refresh();
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      settingsScopeTicketRef.current += 1;
+      settingsQueuesRef.current.clear();
+      settingsPendingCountsRef.current.clear();
+      latestSettingsRef.current = null;
+      catalogScopeRef.current = null;
       catalogTicket.current += 1;
       drawerTicket.current += 1;
       probeFlights.current.clear();
       discardPreview();
       toastRef.current?.close?.();
     };
-  }, [discardPreview, refresh]);
+  }, [discardPreview]);
+
+  React.useEffect(() => {
+    void refresh();
+    return () => {
+      catalogTicket.current += 1;
+    };
+  }, [refresh]);
 
   React.useEffect(() => {
     if (!liveStore || typeof liveStore.subscribe !== 'function') return undefined;
     return liveStore.subscribe(() => {
       const nextReady = Boolean(liveStore.getSnapshot?.().remoteReady);
+      const nextEpoch = syncRemoteEpoch(readRemote());
+      if (!nextReady) {
+        setSettingsBusy((settingsPendingCountsRef.current.get(nextEpoch) ?? 0) > 0);
+      }
       if (nextReady && !prevRemoteReadyRef.current) {
         prevRemoteReadyRef.current = true;
         void refresh();
@@ -525,25 +582,79 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
         prevRemoteReadyRef.current = nextReady;
       }
     });
-  }, [liveStore, refresh]);
+  }, [liveStore, readRemote, refresh, syncRemoteEpoch]);
 
-  const handleSettingsPatch = async (patch) => {
+  const handleSettingsPatch = (patchOrFn) => {
+    const mountTicket = settingsScopeTicketRef.current;
+    const remote = readRemote();
+    const remoteEpoch = syncRemoteEpoch(remote);
+    const inScope = () =>
+      mountedRef.current &&
+      settingsScopeTicketRef.current === mountTicket &&
+      readRemote() === remote &&
+      syncRemoteEpoch(readRemote()) === remoteEpoch;
+    settingsPendingCountsRef.current.set(remoteEpoch, (settingsPendingCountsRef.current.get(remoteEpoch) ?? 0) + 1);
     setSettingsBusy(true);
     setSettingsDiagnostic('');
-    try {
-      const res = await callUnary('updateAcpSettings', patch);
-      if (!res?.ok || !res.settings) throw remoteFailure(res, 'ACP_SETTINGS_FAILED');
-      setCatalog((prev) => (prev ? { ...prev, settings: res.settings } : prev));
-      if (res.settings.cardAppearance && liveStore?.setAppearance) {
-        liveStore.setAppearance(res.settings.cardAppearance);
+    const prevQueue = settingsQueuesRef.current.get(remoteEpoch) ?? Promise.resolve();
+    const run = async () => {
+      let finished = false;
+      const finishPending = () => {
+        if (finished) return;
+        finished = true;
+        if (settingsScopeTicketRef.current !== mountTicket) return;
+        const prev = settingsPendingCountsRef.current.get(remoteEpoch) ?? 0;
+        if (prev <= 1) settingsPendingCountsRef.current.delete(remoteEpoch);
+        else settingsPendingCountsRef.current.set(remoteEpoch, prev - 1);
+        if (mountedRef.current) {
+          const activeEpoch = syncRemoteEpoch(readRemote());
+          setSettingsBusy((settingsPendingCountsRef.current.get(activeEpoch) ?? 0) > 0);
+        }
+      };
+      try {
+        if (!inScope()) return;
+        const scopedLatest =
+          latestSettingsRef.current?.remote === remote && latestSettingsRef.current?.epoch === remoteEpoch
+            ? latestSettingsRef.current.settings
+            : null;
+        const scopedCatalog =
+          catalogScopeRef.current?.remote === remote && catalogScopeRef.current?.epoch === remoteEpoch
+            ? catalog?.settings
+            : null;
+        const baseSettings = scopedLatest ?? scopedCatalog;
+        if (typeof patchOrFn === 'function' && !baseSettings) {
+          throw remoteFailure({ code: 'ACP_SETTINGS_UNREADY' }, 'ACP_SETTINGS_UNREADY');
+        }
+        const patch = typeof patchOrFn === 'function' ? patchOrFn(baseSettings) : patchOrFn;
+        if (!patch || typeof patch !== 'object') {
+          throw remoteFailure({ code: 'ACP_SETTINGS_INVALID' }, 'ACP_SETTINGS_INVALID');
+        }
+        if (!inScope()) return;
+        const res = await callUnary('updateAcpSettings', patch);
+        if (!inScope()) return;
+        if (!res?.ok || !res.settings) throw remoteFailure(res, 'ACP_SETTINGS_FAILED');
+        latestSettingsRef.current = { remote, epoch: remoteEpoch, settings: res.settings };
+        setCatalog((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+        if (res.settings.cardAppearance && liveStore?.setAppearance) {
+          liveStore.setAppearance(res.settings.cardAppearance);
+        }
+        notify(t('toastSettingsSaved'), 'ok');
+      } catch (err) {
+        if (!inScope()) return;
+        setSettingsDiagnostic(failureDiagnostic(err, 'ACP_SETTINGS_FAILED'));
+        notify(t('settingsWriteFailed'), 'danger');
+      } finally {
+        finishPending();
       }
-      notify(t('toastSettingsSaved'), 'ok');
-    } catch (err) {
-      setSettingsDiagnostic(failureDiagnostic(err, 'ACP_SETTINGS_FAILED'));
-      notify(t('settingsWriteFailed'), 'danger');
-    } finally {
-      setSettingsBusy(false);
-    }
+    };
+    const next = prevQueue.then(run, run);
+    settingsQueuesRef.current.set(remoteEpoch, next);
+    void next.finally(() => {
+      if (settingsQueuesRef.current.get(remoteEpoch) === next) {
+        settingsQueuesRef.current.delete(remoteEpoch);
+      }
+    });
+    return next;
   };
 
   const forgetProbe = (id) => {
@@ -762,6 +873,7 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
       builtIn: draft.builtIn,
       enabled: draft.enabled,
       displayName: draft.displayName.trim(),
+      aliases: parseAliasesText(draft.aliasesText),
       emblem: draft.emblem.trim(),
       iconDataUrl: draft.iconDataUrl || '',
       command: draft.command.trim(),
@@ -818,7 +930,9 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
   const settings = catalog?.settings ?? {
     leadAgentAutoApproveWorkspace: false,
     cardAppearance: 'satin',
+    mcpBridge: { enabled: false, allowedTools: [], allowedMcpServers: [] },
   };
+  const mcpBridge = settings.mcpBridge ?? { enabled: false, allowedTools: [], allowedMcpServers: [] };
   const allAgents = Array.isArray(catalog?.agents) ? catalog.agents : [];
   const installedAgents = allAgents.filter((agent) => agent.detected);
   const normQuery = query.trim().toLowerCase();
@@ -829,7 +943,8 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
     return (
       agent.id.toLowerCase().includes(normQuery) ||
       agent.displayName.toLowerCase().includes(normQuery) ||
-      agent.command.toLowerCase().includes(normQuery)
+      agent.command.toLowerCase().includes(normQuery) ||
+      (agent.aliases ?? []).some((alias) => alias.toLowerCase().includes(normQuery))
     );
   });
 
@@ -919,6 +1034,18 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
         },
       }),
     ),
+    h(Switch, {
+      label: t('mcpBridgeLabel'),
+      description: t('mcpBridgeHint'),
+      align: 'between',
+      checked: mcpBridge.enabled === true,
+      busy: settingsBusy,
+      disabled: storeBlocked,
+      'data-testid': 'acp-mcp-bridge-switch',
+      onChange: (event) => {
+        void handleSettingsPatch({ mcpBridge: { enabled: event.target.checked } });
+      },
+    }),
     settingsDiagnostic && h(DiagnosticDisclosure, {
       title: t('diagnosticTitle'), text: settingsDiagnostic, testId: 'acp-settings-diagnostic',
     }),
@@ -1156,6 +1283,17 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
               disabled: drawerBusy,
               'data-testid': 'acp-field-name',
               onChange: (event) => setDraft((prev) => ({ ...prev, displayName: event.target.value })),
+            }),
+          ),
+          h(
+            Field,
+            { label: t('aliasesLabel'), hint: t('aliasesHint') },
+            h(TextInput, {
+              value: draft.aliasesText,
+              placeholder: t('aliasesPlaceholder'),
+              disabled: drawerBusy,
+              'data-testid': 'acp-field-aliases',
+              onChange: (event) => setDraft((prev) => ({ ...prev, aliasesText: event.target.value })),
             }),
           ),
           h(

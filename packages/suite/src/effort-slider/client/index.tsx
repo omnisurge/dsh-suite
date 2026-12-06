@@ -21,13 +21,19 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import {
   clampIndex,
   chatRouteSnapshotCanReplace,
+  EFFORT_SEAT_SERVICE,
+  createEffortSeatRegistry,
   effectiveEffortIndex,
   effortIndex,
   chatRouteUrl,
   parseChatRouteSnapshot,
   rawFromClientX,
   useChatReadOnlySeat,
+  type EffortControlProvider,
   type EffortLevel,
+  type EffortSeatControlSnapshot,
+  type EffortSeatRegistry,
+  type EffortSeatSelection,
 } from '../shared.js'
 import { remoteSelectAccepted, tryDirectoryFor, unwrapCatalog, type CatalogGroup } from '../directory-bind.js'
 import { injectStyles, showConfirm, showToast, Switch, type ConfirmHandle } from '@omnisurge/dsh-ui'
@@ -51,11 +57,15 @@ export const EFFORT_SLIDER_LOCALE_NS = 'omnisurge.effort-slider'
 export const en = {
   'level.off': 'Off',
   'level.minimal': 'Minimal',
+  'level.xlow': 'Extra low',
   'level.low': 'Low',
   'level.medium': 'Medium',
+  'level.thinking': 'Thinking',
   'level.high': 'High',
   'level.xhigh': 'Very high',
   'level.max': 'Max',
+  'level.on': 'On',
+  'level.standard': 'Standard',
   'toast.dismiss': 'Dismiss',
   'effort.caption': 'Thinking effort',
   'effort.ariaLabel': 'Thinking effort',
@@ -107,11 +117,15 @@ export const en = {
 export const zh = {
   'level.off': '关闭',
   'level.minimal': '极低',
+  'level.xlow': '超低',
   'level.low': '低',
   'level.medium': '中',
+  'level.thinking': '思考',
   'level.high': '高',
   'level.xhigh': '极高',
   'level.max': '最大',
+  'level.on': '开启',
+  'level.standard': '标准',
   'toast.dismiss': '关闭',
   'effort.caption': '思考强度',
   'effort.ariaLabel': '思考强度',
@@ -179,16 +193,88 @@ const CHAT_ROUTE_REQUEST_TIMEOUT_MS = 1_500
 const LEVEL_KEYS: Record<string, EffortSliderCopyKey> = {
   off: 'level.off',
   minimal: 'level.minimal',
+  xlow: 'level.xlow',
   low: 'level.low',
   medium: 'level.medium',
+  thinking: 'level.thinking',
   high: 'level.high',
   xhigh: 'level.xhigh',
   max: 'level.max',
+  on: 'level.on',
+  standard: 'level.standard',
 }
 
 function levelName(level: string, t: EffortSliderTranslate): string {
   const key = LEVEL_KEYS[level]
   return key === undefined ? level : t(key)
+}
+
+function resolveEffortDisplayName(
+  level: EffortLevel | undefined,
+  fallbackEffort: string,
+  t: EffortSliderTranslate,
+  preferLocalizedCanonical: boolean,
+): string {
+  if (preferLocalizedCanonical && level !== undefined && LEVEL_KEYS[level.id] !== undefined) {
+    return levelName(level.id, t)
+  }
+  return level?.name ?? levelName(fallbackEffort, t)
+}
+
+const NOOP_SEAT_SUBSCRIBE = () => () => undefined
+const ZERO_SEAT_REVISION = () => 0
+
+interface ResolvedSeatEffort {
+  readonly provider: EffortControlProvider | null
+  readonly control: EffortSeatControlSnapshot | null | undefined
+}
+
+function readSeatEffort(
+  seatRegistry: EffortSeatRegistry | undefined,
+  sessionId: SessionId | undefined,
+  current: EffortSeatSelection | null | undefined,
+): ResolvedSeatEffort {
+  if (seatRegistry === undefined || sessionId === undefined || current === null || current === undefined) {
+    return { provider: null, control: undefined }
+  }
+  const sid = String(sessionId)
+  const provider = seatRegistry.resolveEffortProvider(sid, current)
+  if (provider === null) {
+    return { provider: null, control: undefined }
+  }
+  try {
+    return {
+      provider,
+      control: provider.getControl({ sessionId: sid, current }),
+    }
+  } catch {
+    return { provider, control: undefined }
+  }
+}
+
+function buildSeatControlKey(
+  provider: EffortControlProvider | null,
+  control: EffortSeatControlSnapshot | null | undefined,
+): string {
+  if (provider === null) return ''
+  if (control === null) return `${provider.id}:none`
+  if (control === undefined) return `${provider.id}:catalog`
+  return `${provider.id}:${control.controlKey ?? ''}:${control.currentEffort ?? ''}:${control.efforts.map((e) => e.id).join(',')}`
+}
+
+function useSeatEffortControl(
+  seatRegistry: EffortSeatRegistry | undefined,
+  sessionId: SessionId | undefined,
+  current: ModelDirectoryState['current'],
+): ResolvedSeatEffort {
+  const seatRevision = useSyncExternalStore(
+    seatRegistry?.subscribe ?? NOOP_SEAT_SUBSCRIBE,
+    seatRegistry?.getRevision ?? ZERO_SEAT_REVISION,
+  )
+  return React.useMemo(() => {
+    void seatRevision
+    return readSeatEffort(seatRegistry, sessionId, current)
+  }, [seatRevision, seatRegistry, sessionId, current?.provider, current?.model, current?.reasoningEffort])
 }
 
 function toastPluginError(t: EffortSliderTranslate, text: string): void {
@@ -413,24 +499,37 @@ function drawRadiation(
   }
 }
 
-function EffortSlider({ directory, locked = false, t }: { directory: ModelDirectory; readonly locked?: boolean; readonly t?: EffortSliderTranslate }) {
+function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }: { directory: ModelDirectory; readonly sessionId?: SessionId; readonly seatRegistry?: EffortSeatRegistry; readonly locked?: boolean; readonly t?: EffortSliderTranslate }) {
   const tr = t ?? defaultEffortSliderTranslate
   const directoryState = useSyncExternalStore(
     (notify) => directory.store.subscribe(notify),
     () => directory.store.getSnapshot(),
   )
-  const levels = sliderLevels(directoryState)
+  const seatEffort = useSeatEffortControl(seatRegistry, sessionId, directoryState.current)
+  const usingProviderSnapshot = seatEffort.provider !== null && seatEffort.control !== null && seatEffort.control !== undefined && seatEffort.control.efforts.length >= 2
+  const levels = seatEffort.provider !== null && seatEffort.control !== undefined
+    ? (seatEffort.control !== null && seatEffort.control.efforts.length >= 2 ? seatEffort.control.efforts : [])
+    : sliderLevels(directoryState)
+  const preferLocalizedLabels = usingProviderSnapshot && seatEffort.control?.preferLocalizedLabels !== false
+  const controlKey = buildSeatControlKey(seatEffort.provider, seatEffort.control)
   const available = directoryState.current !== null && levels.length >= 2
+  const storeActiveEffort = usingProviderSnapshot
+    ? (seatEffort.control.currentEffort ?? directoryState.current?.reasoningEffort)
+    : directoryState.current?.reasoningEffort
+  const storeDefaultEffort = usingProviderSnapshot
+    ? seatEffort.control.defaultEffort
+    : currentModel(directoryState)?.reasoning?.defaultEffort
   const storeIndex = available
     ? Math.max(0, effectiveEffortIndex(
       levels,
-      directoryState.current?.reasoningEffort,
-      currentModel(directoryState)?.reasoning?.defaultEffort,
+      storeActiveEffort,
+      storeDefaultEffort,
     ))
     : 0
   const storeEffort = available ? (levels[storeIndex]?.id ?? '') : ''
   const [override, setOverride] = useState<{
     readonly state: ModelDirectoryState
+    readonly controlKey: string
     readonly effort: string
     readonly preview: number
   } | null>(null)
@@ -458,7 +557,7 @@ function EffortSlider({ directory, locked = false, t }: { directory: ModelDirect
   })
   const redrawRef = useRef<(() => void) | null>(null)
 
-  const useOverride = override !== null && (dragging || committing || override.state === directoryState)
+  const useOverride = override !== null && (dragging || committing || (override.state === directoryState && override.controlKey === controlKey))
   const effort = useOverride ? override.effort : storeEffort
   const preview = useOverride ? override.preview : storeIndex
   const busy = locked || committing || directoryState.status === 'selecting'
@@ -472,11 +571,11 @@ function EffortSlider({ directory, locked = false, t }: { directory: ModelDirect
 
   useEffect(() => {
     if (committingRef.current || draggingRef.current) return
-    if (override !== null && override.state !== directoryState) {
+    if (override !== null && (override.state !== directoryState || override.controlKey !== controlKey)) {
       setOverride(null)
       setLocalError(null)
     }
-  }, [available, directoryState, storeEffort, storeIndex])
+  }, [available, directoryState, controlKey, override, storeEffort, storeIndex])
 
   useEffect(() => {
     directory.load().catch(() => undefined)
@@ -553,9 +652,9 @@ function EffortSlider({ directory, locked = false, t }: { directory: ModelDirect
     activePointerIdRef.current = null
     draggingRef.current = false
     previewRef.current = index
-    setOverride({ state: directory.store.getSnapshot(), effort: previous, preview: index })
+    setOverride({ state: directory.store.getSnapshot(), controlKey, effort: previous, preview: index })
     setDragging(false)
-  }, [directory, levels])
+  }, [directory, levels, controlKey])
 
   const commit = useCallback(
     async (raw: number) => {
@@ -579,7 +678,7 @@ function EffortSlider({ directory, locked = false, t }: { directory: ModelDirect
       const optimistic = levels[optimisticIndex]?.id
       if (optimistic !== undefined) {
         previewRef.current = optimisticIndex
-        setOverride({ state: startSnapshot, effort: optimistic, preview: optimisticIndex })
+        setOverride({ state: startSnapshot, controlKey, effort: optimistic, preview: optimisticIndex })
       }
 
       try {
@@ -590,10 +689,12 @@ function EffortSlider({ directory, locked = false, t }: { directory: ModelDirect
           const restore = Math.max(0, effortIndex(levels, previous))
           committedRef.current = previous
           previewRef.current = restore
-          setOverride({ state: directory.store.getSnapshot(), effort: previous, preview: restore })
+          setOverride({ state: directory.store.getSnapshot(), controlKey, effort: previous, preview: restore })
           return
         }
         const latest = directory.store.getSnapshot()
+        const latestSeat = readSeatEffort(seatRegistry, sessionId, latest.current)
+        const latestControlKey = buildSeatControlKey(latestSeat.provider, latestSeat.control)
         const modelChanged = startedProvider !== undefined && startedModel !== undefined && (
           models.current?.provider !== startedProvider ||
           models.current?.model !== startedModel ||
@@ -604,16 +705,19 @@ function EffortSlider({ directory, locked = false, t }: { directory: ModelDirect
           // The raw index belongs to the model that was visible when the commit began. If another surface
           // switched the conversation to a different model while the directory request was in flight, that
           // index is not the new model's effort: restore the latest model's own level and do not select.
-          const latestLevels = sliderLevels(latest)
+          const latestUsingProvider = latestSeat.provider !== null && latestSeat.control !== null && latestSeat.control !== undefined && latestSeat.control.efforts.length >= 2
+          const latestLevels = latestSeat.provider !== null && latestSeat.control !== undefined
+            ? (latestUsingProvider ? latestSeat.control.efforts : [])
+            : sliderLevels(latest)
           const latestIndex = Math.max(0, effectiveEffortIndex(
             latestLevels,
-            latest.current?.reasoningEffort,
-            currentModel(latest)?.reasoning?.defaultEffort,
+            latestUsingProvider ? (latestSeat.control.currentEffort ?? latest.current?.reasoningEffort) : latest.current?.reasoningEffort,
+            latestUsingProvider ? latestSeat.control.defaultEffort : currentModel(latest)?.reasoning?.defaultEffort,
           ))
           const latestId = latestLevels[latestIndex]?.id ?? ''
           committedRef.current = latestId
           previewRef.current = latestIndex
-          setOverride({ state: latest, effort: latestId, preview: latestIndex })
+          setOverride({ state: latest, controlKey: latestControlKey, effort: latestId, preview: latestIndex })
           return
         }
         const fresh: ModelDirectoryState = {
@@ -624,54 +728,85 @@ function EffortSlider({ directory, locked = false, t }: { directory: ModelDirect
           status: 'ready',
           error: null,
         }
-        const freshLevels = sliderLevels(fresh)
+        const freshSeat = readSeatEffort(seatRegistry, sessionId, models.current)
+        const freshUsingProvider = freshSeat.provider !== null && freshSeat.control !== null && freshSeat.control !== undefined && freshSeat.control.efforts.length >= 2
+        const freshLevels = freshSeat.provider !== null && freshSeat.control !== undefined
+          ? (freshUsingProvider ? freshSeat.control.efforts : [])
+          : sliderLevels(fresh)
+        const freshControlKey = buildSeatControlKey(freshSeat.provider, freshSeat.control)
         const index = clampIndex(raw, freshLevels.length)
         const next = freshLevels[index]?.id
         if (next === undefined) throw new Error(tr('effort.error.noLevels'))
 
         previewRef.current = index
-        setOverride({ state: latest, effort: next, preview: index })
+        setOverride({ state: latest, controlKey: freshControlKey, effort: next, preview: index })
 
-        const beforeSelectEffort = latest.current?.reasoningEffort
-        const selected = await directory.select({
-          provider: models.current.provider,
-          model: models.current.model,
-          reasoningEffort: next,
-        })
+        const beforeSelectEffort = freshUsingProvider
+          ? (freshSeat.control.currentEffort ?? latest.current?.reasoningEffort)
+          : latest.current?.reasoningEffort
+        let selected: unknown
+        if (freshSeat.provider !== null && sessionId !== undefined && models.current !== null) {
+          selected = await freshSeat.provider.commit({
+            sessionId: String(sessionId),
+            current: models.current,
+            reasoningEffort: next,
+          })
+        } else {
+          selected = await directory.select({
+            provider: models.current.provider,
+            model: models.current.model,
+            reasoningEffort: next,
+          })
+        }
         const acceptedSelection = remoteSelectAccepted(selected)
         if (!acceptedSelection.ok) throw new Error(acceptedSelection.error ?? tr('effort.error.notApplied'))
+        if (freshSeat.provider !== null) {
+          await directory.load().catch(() => undefined)
+        }
 
         const snapshot = directory.store.getSnapshot()
-        const observedEffort = snapshot.current?.reasoningEffort
+        const settledSeat = readSeatEffort(seatRegistry, sessionId, snapshot.current ?? models.current)
+        const settledUsingProvider = settledSeat.provider !== null && settledSeat.control !== null && settledSeat.control !== undefined && settledSeat.control.efforts.length >= 2
+        const settledLevels = settledUsingProvider
+          ? settledSeat.control.efforts
+          : (settledSeat.provider !== null && settledSeat.control === null ? [] : freshLevels)
+        const settledControlKey = buildSeatControlKey(settledSeat.provider, settledSeat.control)
+        const observedEffort = settledUsingProvider
+          ? (settledSeat.control.currentEffort ?? snapshot.current?.reasoningEffort)
+          : snapshot.current?.reasoningEffort
         const accepted = observedEffort !== beforeSelectEffort
-          ? effortIndex(freshLevels, observedEffort)
+          ? effortIndex(settledLevels, observedEffort)
           : -1
-        const settled = accepted >= 0 ? accepted : index
-        const settledId = freshLevels[settled]?.id ?? next
+        const settled = accepted >= 0 ? accepted : Math.min(index, Math.max(0, settledLevels.length - 1))
+        const settledId = settledLevels[settled]?.id ?? next
         committedRef.current = settledId
         previewRef.current = settled
-        setOverride({ state: snapshot, effort: settledId, preview: settled })
+        setOverride({ state: snapshot, controlKey: settledControlKey, effort: settledId, preview: settled })
         // 换档成功脉冲（能量波扩散）。
         radiationRef.current.pulseAt = performance.now()
         redrawRef.current?.()
       } catch (cause) {
+        const catchSnap = directory.store.getSnapshot()
+        const catchSeat = readSeatEffort(seatRegistry, sessionId, catchSnap.current)
+        const catchControlKey = buildSeatControlKey(catchSeat.provider, catchSeat.control)
         const restore = Math.max(0, effortIndex(levels, previous))
         committedRef.current = previous
         previewRef.current = restore
-        setOverride({ state: directory.store.getSnapshot(), effort: previous, preview: restore })
+        setOverride({ state: catchSnap, controlKey: catchControlKey, effort: previous, preview: restore })
         setLocalError(cause instanceof Error ? cause.message : String(cause))
       } finally {
         committingRef.current = false
         setCommitting(false)
       }
     },
-    [directory, levels, locked, tr, rollback],
+    [directory, levels, locked, sessionId, seatRegistry, tr, rollback, controlKey],
   )
 
   const showPointerPreview = (raw: number) => {
     previewRef.current = raw
     setOverride({
       state: directory.store.getSnapshot(),
+      controlKey,
       effort: levels[clampIndex(raw, levels.length)]?.id ?? '',
       preview: raw,
     })
@@ -775,8 +910,8 @@ function EffortSlider({ directory, locked = false, t }: { directory: ModelDirect
   if (!available) return null
 
   const count = levels.length
-  const effortName = levels[effortIndex(levels, effort)]?.name ?? levelName(effort, tr)
   const currentIndex = effortIndex(levels, effort)
+  const effortName = resolveEffortDisplayName(levels[currentIndex], effort, tr, preferLocalizedLabels)
   const isTop = currentIndex === count - 1
   const progress = preview / (count - 1) * 100
   const style = { '--omnieff-progress': progress + '%' } as CSSProperties
@@ -794,6 +929,7 @@ function EffortSlider({ directory, locked = false, t }: { directory: ModelDirect
       <div
         className="omnieff-effort-slider"
         data-top={isTop ? 'true' : undefined}
+        data-zero={progress <= 0 ? 'true' : undefined}
         style={style}
       >
         <div className="omnieff-effort-track" aria-hidden="true" />
@@ -1111,14 +1247,16 @@ interface ModelSeatProps {
   readonly selectRemote: (selection: ModelSelection) => Promise<{ ok: boolean; error?: string }>
   /** Standard session projection/hook face supplied by the slot runtime. */
   readonly useProjection?: (name: 'agentTeam' | 'modelSelection') => { readonly enabled?: boolean; readonly lastUsed?: unknown } | undefined
-  readonly useSession?: (selector: (snapshot: { readonly subagent?: unknown }) => unknown) => unknown
-  readonly useSessions?: (selector: (state: { readonly byId?: Record<string, { readonly origin?: string }> }) => unknown) => unknown
+  readonly useSession?: (selector: (snapshot: { readonly subagent?: unknown; readonly blank?: boolean; readonly promptAttempted?: boolean; readonly running?: boolean }) => unknown) => unknown
+  readonly useSessions?: (selector: (state: { readonly byId?: Record<string, { readonly origin?: string; readonly blank?: boolean }> }) => unknown) => unknown
   /** Live binding to the official agentTeams remote; it may arrive after modelDirectories. */
   readonly teamMode?: TeamModeBinding
   /** Direct test/fallback face; production uses teamMode so a late remote is visible. */
   readonly selectTeamMode?: (enabled: boolean) => Promise<string | null>
   /** Read-only slot ledger used to put the official ModelSelect and its child entries back. */
   readonly slotHost?: SlotHost
+  /** Context-scoped extension registry exposed via Cordis `omnisurgeEffortSeat`. */
+  readonly seatRegistry?: EffortSeatRegistry
 }
 
 function ModelSeat(props: ModelSeatProps) {
@@ -1311,7 +1449,7 @@ type WorkModelRemoteSeatProps = {
   readonly loadCatalog: () => Promise<{ groups: readonly CatalogGroup[]; error?: string }>
   readonly selectRemote: (selection: ModelSelection) => Promise<{ ok: boolean; error?: string }>
   readonly t?: EffortSliderTranslate
-} & Partial<Pick<ModelSeatProps, 'useProjection' | 'useSession' | 'useSessions' | 'teamMode' | 'selectTeamMode'>>
+} & Partial<Pick<ModelSeatProps, 'useProjection' | 'useSession' | 'useSessions' | 'teamMode' | 'selectTeamMode' | 'seatRegistry'>>
 
 function WorkModelRemoteSeat({
   locked,
@@ -1323,6 +1461,7 @@ function WorkModelRemoteSeat({
   useSessions,
   teamMode,
   selectTeamMode,
+  seatRegistry,
   t,
 }: WorkModelRemoteSeatProps) {
   const tr = t ?? defaultEffortSliderTranslate
@@ -1333,6 +1472,7 @@ function WorkModelRemoteSeat({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [groups, setGroups] = useState<readonly CatalogGroup[]>([])
   const [current, setCurrent] = useState<ModelSelection | undefined>(undefined)
+  const interceptLockRef = useRef(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -1366,6 +1506,17 @@ function WorkModelRemoteSeat({
     return selectedModel === undefined ? null : tr('effort.default')
   })()
   const hasTeamBinding = teamMode !== undefined || selectTeamMode !== undefined
+  const sessionRunning = (useSession ?? fallbackSession)(
+    (snapshot) => Boolean(snapshot && snapshot.running === true),
+  ) === true
+  const sessionHasHistory = (useSession ?? fallbackSession)(
+    (snapshot) => Boolean(snapshot && (snapshot.blank === false || snapshot.promptAttempted === true || snapshot.running === true)),
+  ) === true
+  const summaryHasHistory = (useSessions ?? fallbackSessions)(
+    (state) => Boolean(sessionId !== undefined && state?.byId?.[String(sessionId)]?.blank === false),
+  ) === true
+  const modelProj = (useProjection ?? fallbackProjection)('modelSelection')
+  const effectiveHasHistory = Boolean(sessionHasHistory || summaryHasHistory || (modelProj && modelProj.lastUsed != null))
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
@@ -1396,6 +1547,41 @@ function WorkModelRemoteSeat({
       provider,
       model,
       ...(defaultEffort === undefined ? {} : { reasoningEffort: defaultEffort }),
+    }
+    if (seatRegistry !== undefined && sessionId !== undefined) {
+      if (interceptLockRef.current) return
+      interceptLockRef.current = true
+      setSelecting(true)
+      try {
+        const intercepted = await seatRegistry.runSelectInterceptors({
+          sessionId: String(sessionId),
+          current,
+          next: selection,
+          hasHistory: effectiveHasHistory,
+          sessionRunning,
+          surface: 'remote',
+          dismissMenu: () => close(false),
+        })
+        if (intercepted.handled) {
+          if (intercepted.ok && !intercepted.cancelled) {
+            setCurrent(selection)
+            if (intercepted.closeMenu !== false) {
+              close(false)
+            }
+          } else if (!intercepted.ok && !intercepted.notified) {
+            toastPluginError(
+              tr,
+              intercepted.error === undefined
+                ? tr('model.selectFailed')
+                : tr('model.selectFailedWithError', { error: intercepted.error }),
+            )
+          }
+          return
+        }
+      } finally {
+        interceptLockRef.current = false
+        setSelecting(false)
+      }
     }
     setSelecting(true)
     try {
@@ -1600,7 +1786,7 @@ type WorkModelReadyProps = {
   readonly slotHost?: SlotHost
   /** Effort slider copy seat; the official slot runtime supplies it from the locale namespace. */
   readonly t?: EffortSliderTranslate
-} & Pick<ModelSeatProps, 'useProjection' | 'useSession' | 'useSessions' | 'teamMode' | 'selectTeamMode'>
+} & Pick<ModelSeatProps, 'useProjection' | 'useSession' | 'useSessions' | 'teamMode' | 'selectTeamMode' | 'seatRegistry'>
 
 type RenderSlotOptions = { readonly fallback?: ReactNode }
 
@@ -1620,16 +1806,16 @@ const alwaysTeamMode: TeamModeBinding = {
   select: async () => null,
 }
 
-function useSlotEntries(host: SlotHost, key: string, winners: boolean): readonly SlotEntry[] {
+function useSlotEntries(host: SlotHost | undefined, key: string, winners: boolean): readonly SlotEntry[] {
   const read = useCallback(
-    () => (winners ? host.entriesOfSlot(key) : host.entries(key)),
+    () => (host === undefined ? [] : winners ? host.entriesOfSlot(key) : host.entries(key)),
     [host, key, winners],
   )
   const [entries, setEntries] = useState<readonly SlotEntry[]>(() => read())
   useEffect(() => {
     const sync = () => setEntries(read())
     sync()
-    return host.subscribe(key, sync)
+    return host === undefined ? () => undefined : host.subscribe(key, sync)
   }, [host, key, read])
   return entries
 }
@@ -1675,11 +1861,11 @@ function renderSlotEntries(
   ))
 }
 
-function EffortSliderOption({ controller, locked, t }: { readonly controller?: ModelDirectory; readonly locked: boolean; readonly t?: EffortSliderTranslate }) {
+function EffortSliderOption({ controller, sessionId, seatRegistry, locked, t }: { readonly controller?: ModelDirectory; readonly sessionId?: SessionId; readonly seatRegistry?: EffortSeatRegistry; readonly locked: boolean; readonly t?: EffortSliderTranslate }) {
   if (controller === undefined) return null
   return (
     <div className="omnieff-advanced">
-      <EffortSlider directory={controller} locked={locked} t={t} />
+      <EffortSlider directory={controller} sessionId={sessionId} seatRegistry={seatRegistry} locked={locked} t={t} />
     </div>
   )
 }
@@ -1727,7 +1913,7 @@ function OfficialSeatBoundary(props: OfficialSeatBoundaryProps): ReactNode {
   return <Boundary {...props} />
 }
 
-function OfficialModelSeat({ controller, sessionId, locked, slotHost, useProjection, useSession, useSessions, teamMode, selectTeamMode, t }: WorkModelReadyProps & { readonly slotHost: SlotHost }) {
+function OfficialModelSeat({ controller, sessionId, locked, slotHost, useProjection, useSession, useSessions, teamMode, selectTeamMode, seatRegistry, t }: WorkModelReadyProps & { readonly slotHost: SlotHost }) {
   const entries = useSlotEntries(slotHost, MODEL_SLOT, false)
   const official = entries.find(isOfficialModelEntry)
   const state = useSyncExternalStore(
@@ -1741,7 +1927,7 @@ function OfficialModelSeat({ controller, sessionId, locked, slotHost, useProject
   // resolvable selection exists. Keep the existing full menu in that state so
   // the Team switch remains reachable; the official entry takes over as soon
   // as the current model is present in the loaded catalog.
-  const fallback = <FallbackWorkModelReady controller={controller} sessionId={sessionId} locked={locked} useProjection={useProjection} useSession={useSession} useSessions={useSessions} teamMode={teamMode} selectTeamMode={selectTeamMode} t={t} />
+  const fallback = <FallbackWorkModelReady controller={controller} sessionId={sessionId} locked={locked} slotHost={slotHost} useProjection={useProjection} useSession={useSession} useSessions={useSessions} teamMode={teamMode} selectTeamMode={selectTeamMode} seatRegistry={seatRegistry} t={t} />
   if (official === undefined || !currentChoice) return fallback
   return (
     <OfficialSeatBoundary key={String(official.options.id ?? official.locale ?? 'model') + ':' + String(sessionId)} fallback={fallback} resetKey={official}>
@@ -1754,21 +1940,53 @@ function OfficialModelSeat({ controller, sessionId, locked, slotHost, useProject
         useProjection={useProjection}
         useSession={useSession}
         useSessions={useSessions}
+        seatRegistry={seatRegistry}
+        t={t}
       />
     </OfficialSeatBoundary>
   )
 }
 
-function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost, useProjection, useSession, useSessions }: WorkModelReadyProps & { readonly entry: SlotEntry; readonly slotHost: SlotHost }) {
+function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost, useProjection, useSession, useSessions, seatRegistry, t: seatT }: WorkModelReadyProps & { readonly entry: SlotEntry; readonly slotHost: SlotHost }) {
   const original = controller.store
   const originalState = useSyncExternalStore(
     (notify) => original.subscribe(notify),
     () => original.getSnapshot(),
   )
   const strippedState = React.useMemo(() => stripReasoning(originalState), [originalState])
+  const interceptLockRef = useRef(false)
+  const interceptPendingRef = useRef<ModelSelection | null>(null)
+  const pendingListenersRef = useRef<Set<() => void>>(new Set())
+  const pendingSnapshotCacheRef = useRef<{
+    base: ModelDirectoryState
+    pending: ModelSelection
+    snapshot: ModelDirectoryState
+  } | null>(null)
+  const setInterceptPending = useCallback((pending: ModelSelection | null) => {
+    interceptPendingRef.current = pending
+    if (pending === null) pendingSnapshotCacheRef.current = null
+    for (const listener of pendingListenersRef.current) listener()
+  }, [])
   const directory = React.useMemo(() => ({
-    subscribe: (notify: () => void) => original.subscribe(notify),
-    getSnapshot: () => strippedState,
+    subscribe: (notify: () => void) => {
+      pendingListenersRef.current.add(notify)
+      const unsub = original.subscribe(notify)
+      return () => {
+        pendingListenersRef.current.delete(notify)
+        unsub()
+      }
+    },
+    getSnapshot: () => {
+      const pending = interceptPendingRef.current
+      if (pending === null) return strippedState
+      const cached = pendingSnapshotCacheRef.current
+      if (cached !== null && cached.base === strippedState && cached.pending === pending) {
+        return cached.snapshot
+      }
+      const snapshot = { ...strippedState, pending, status: 'selecting' as const }
+      pendingSnapshotCacheRef.current = { base: strippedState, pending, snapshot }
+      return snapshot
+    },
   }), [original, strippedState])
   const injected = React.useMemo<Record<string, unknown>>(() => {
     if (entry.inject === undefined) return {}
@@ -1790,6 +2008,17 @@ function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost,
     useSession: useSession ?? fallbackSession,
     useSessions: useSessions ?? fallbackSessions,
   }), [sessionId, useProjection, useSession, useSessions])
+  const sessionRunning = (useSession ?? fallbackSession)(
+    (snapshot) => Boolean(snapshot && snapshot.running === true),
+  ) === true
+  const sessionHasHistory = (useSession ?? fallbackSession)(
+    (snapshot) => Boolean(snapshot && (snapshot.blank === false || snapshot.promptAttempted === true || snapshot.running === true)),
+  ) === true
+  const summaryHasHistory = (useSessions ?? fallbackSessions)(
+    (state) => Boolean(sessionId !== undefined && state?.byId?.[String(sessionId)]?.blank === false),
+  ) === true
+  const modelProj = (useProjection ?? fallbackProjection)('modelSelection')
+  const effectiveHasHistory = Boolean(sessionHasHistory || summaryHasHistory || (modelProj && modelProj.lastUsed != null))
   const renderSlot = useCallback((key: string, owner?: Record<string, unknown>, opts?: RenderSlotOptions): ReactNode => {
     if (key === MODEL_LABEL_SLOT) {
       const entry = labelEntries[0]
@@ -1826,12 +2055,51 @@ function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost,
       ...selection,
       ...(effort === undefined ? {} : { reasoningEffort: effort }),
     }
+    if (seatRegistry !== undefined) {
+      if (interceptLockRef.current) {
+        return { ok: true, cancelled: true }
+      }
+      interceptLockRef.current = true
+      setInterceptPending(next)
+      try {
+        const intercepted = await seatRegistry.runSelectInterceptors({
+          sessionId: String(sessionId),
+          current: state.current,
+          next,
+          hasHistory: effectiveHasHistory,
+          sessionRunning,
+          surface: 'official',
+        })
+        if (intercepted.handled) {
+          if (intercepted.ok && !intercepted.cancelled && intercepted.reloadDirectory !== false) {
+            await controller.load().catch(() => undefined)
+          }
+          if (!intercepted.ok) {
+            if (intercepted.notified === true) return undefined
+            return {
+              ok: false,
+              error: {
+                code: 'INTERCEPT_FAILED',
+                message: intercepted.error ?? (seatT ?? defaultEffortSliderTranslate)('model.selectFailed'),
+              },
+            }
+          }
+          return {
+            ok: true,
+            ...(intercepted.cancelled ? { cancelled: true } : {}),
+          }
+        }
+      } finally {
+        interceptLockRef.current = false
+        setInterceptPending(null)
+      }
+    }
     const officialSelect = injected.select
     if (typeof officialSelect === 'function') {
       return (officialSelect as (value: ModelSelection) => Promise<unknown>)(next)
     }
     return controller.select(next)
-  }, [original, injected, controller])
+  }, [original, injected, controller, sessionId, effectiveHasHistory, sessionRunning, seatRegistry, seatT])
   const load = useCallback(() => {
     const officialLoad = injected.load
     if (typeof officialLoad === 'function') {
@@ -1862,18 +2130,38 @@ export function WorkModelReady(props: WorkModelReadyProps) {
     : <OfficialModelSeat {...props} slotHost={props.slotHost} />
 }
 
-function FallbackWorkModelReady({ controller, sessionId, locked, useProjection, useSession, useSessions, teamMode, selectTeamMode, t }: WorkModelReadyProps) {
+function FallbackWorkModelReady({ controller, sessionId, locked, slotHost, useProjection, useSession, useSessions, teamMode, selectTeamMode, seatRegistry, t }: WorkModelReadyProps) {
   const tr = t ?? defaultEffortSliderTranslate
   const directory = controller.store
   const state = useSyncExternalStore(
     (notify) => directory.subscribe(notify),
     () => directory.getSnapshot(),
   )
+  const fallbackOptionEntries = useSlotEntries(slotHost, MODEL_OPTIONS_SLOT, true)
+  const fallbackStandard = React.useMemo<SlotStandardProps>(() => ({
+    sessionId,
+    useProjection: useProjection ?? fallbackProjection,
+    useSession: useSession ?? fallbackSession,
+    useSessions: useSessions ?? fallbackSessions,
+  }), [sessionId, useProjection, useSession, useSessions])
+  const sessionRunning = (useSession ?? fallbackSession)(
+    (snapshot) => Boolean(snapshot && snapshot.running === true),
+  ) === true
+  const sessionHasHistory = (useSession ?? fallbackSession)(
+    (snapshot) => Boolean(snapshot && (snapshot.blank === false || snapshot.promptAttempted === true || snapshot.running === true)),
+  ) === true
+  const summaryHasHistory = (useSessions ?? fallbackSessions)(
+    (state) => Boolean(sessionId !== undefined && state?.byId?.[String(sessionId)]?.blank === false),
+  ) === true
+  const modelProj = (useProjection ?? fallbackProjection)('modelSelection')
+  const effectiveHasHistory = Boolean(sessionHasHistory || summaryHasHistory || (modelProj && modelProj.lastUsed != null))
   const [open, setOpen] = useState(false)
   const [modelsOpen, setModelsOpen] = useState(false)
   const [loadBusy, setLoadBusy] = useState(false)
+  const [intercepting, setIntercepting] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [cachedGroups, setCachedGroups] = useState<readonly CatalogGroup[]>(() => state.groups)
+  const interceptLockRef = useRef(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -1913,14 +2201,23 @@ function FallbackWorkModelReady({ controller, sessionId, locked, useProjection, 
     [controller],
   )
   const choice = currentModel(state)
-  const levels = sliderLevels(state)
+  const seatEffort = useSeatEffortControl(seatRegistry, sessionId, state.current)
+  const usingProviderSnapshot = seatEffort.provider !== null && seatEffort.control !== null && seatEffort.control !== undefined && seatEffort.control.efforts.length >= 2
+  const levels = seatEffort.provider !== null && seatEffort.control !== undefined
+    ? (usingProviderSnapshot ? seatEffort.control.efforts : [])
+    : sliderLevels(state)
+  const preferLocalizedLabels = usingProviderSnapshot && seatEffort.control?.preferLocalizedLabels !== false
   const effortName = (() => {
-    const index = effectiveEffortIndex(levels, state.current?.reasoningEffort, choice?.reasoning?.defaultEffort)
+    const activeEffort = usingProviderSnapshot ? (seatEffort.control.currentEffort ?? state.current?.reasoningEffort) : state.current?.reasoningEffort
+    const defaultEffort = usingProviderSnapshot ? seatEffort.control.defaultEffort : choice?.reasoning?.defaultEffort
+    const index = effectiveEffortIndex(levels, activeEffort, defaultEffort)
     const level = index >= 0 ? levels[index] : undefined
-    return level === undefined ? tr('effort.default') : (level.name ?? levelName(level.id, tr))
+    return level === undefined
+      ? tr('effort.default')
+      : resolveEffortDisplayName(level, level.id, tr, preferLocalizedLabels)
   })()
   const modelLabel = choice?.name ?? state.current?.model ?? tr('model.placeholder')
-  const selecting = state.status === 'selecting'
+  const selecting = state.status === 'selecting' || intercepting
   const busy = loadBusy || state.status === 'loading' || selecting
   // A failed load may still have a usable last-good list; a successful empty load must show empty instead
   // of resurrecting that cache. `state.error` is also set by a failed model *selection*, so it must never
@@ -1958,11 +2255,49 @@ function FallbackWorkModelReady({ controller, sessionId, locked, useProjection, 
       setModelsOpen(false)
       return
     }
-    const accepted = await select({
+    const selectionPayload = {
       provider,
       model,
       ...(defaultEffort === undefined ? {} : { reasoningEffort: defaultEffort }),
-    })
+    }
+    if (seatRegistry !== undefined) {
+      if (interceptLockRef.current) return
+      interceptLockRef.current = true
+      setIntercepting(true)
+      try {
+        const intercepted = await seatRegistry.runSelectInterceptors({
+          sessionId: String(sessionId),
+          current: state.current,
+          next: selectionPayload,
+          hasHistory: effectiveHasHistory,
+          sessionRunning,
+          surface: 'fallback',
+          dismissMenu: dismiss,
+        })
+        if (intercepted.handled) {
+          if (intercepted.ok && !intercepted.cancelled) {
+            if (intercepted.reloadDirectory !== false) {
+              await controller.load().catch(() => undefined)
+            }
+            if (intercepted.closeMenu !== false) {
+              setModelsOpen(false)
+            }
+          } else if (!intercepted.ok && !intercepted.notified) {
+            toastPluginError(
+              tr,
+              intercepted.error === undefined
+                ? tr('model.selectFailed')
+                : tr('model.selectFailedWithError', { error: intercepted.error }),
+            )
+          }
+          return
+        }
+      } finally {
+        interceptLockRef.current = false
+        setIntercepting(false)
+      }
+    }
+    const accepted = await select(selectionPayload)
     if (accepted.ok) {
       setModelsOpen(false)
       return
@@ -2058,7 +2393,7 @@ function FallbackWorkModelReady({ controller, sessionId, locked, useProjection, 
               {levels.length >= 2 ? (
                 <>
                   <div className="omnieff-advanced">
-                    <EffortSlider directory={controller} locked={locked || busy} t={tr} />
+                    <EffortSlider directory={controller} sessionId={sessionId} seatRegistry={seatRegistry} locked={locked || busy} t={tr} />
                   </div>
                   <div className="omnieff-menu-separator" />
                 </>
@@ -2075,6 +2410,22 @@ function FallbackWorkModelReady({ controller, sessionId, locked, useProjection, 
                 <span className="omnieff-row-chevron" aria-hidden="true">›</span>
               </button>
               <TeamModeRow sessionId={sessionId} locked={locked || selecting} onDismiss={dismiss} returnFocusTo={triggerRef} useProjection={useProjection} useSession={useSession} useSessions={useSessions} teamMode={teamMode} selectTeamMode={selectTeamMode} t={tr} />
+              {slotHost !== undefined ? (() => {
+                const extraOptions = fallbackOptionEntries.filter(
+                  (entry) => entry.options.id !== 'omnisurge-effort-slider' && entry.options.id !== 'agent-team',
+                )
+                if (extraOptions.length === 0) return null
+                const owner = {
+                  locked: locked || selecting,
+                  dismiss,
+                  reportFailure: (message: string) => toastPluginError(tr, message),
+                }
+                return (
+                  <div className="omnieff-extra-options">
+                    {renderSlotEntries(extraOptions, sessionId, owner, slotHost, fallbackStandard)}
+                  </div>
+                )
+              })() : null}
             </>
           )}
         </div>
@@ -2170,6 +2521,9 @@ export function apply(ctx: ClientContext) {
     const sessionRemote = scope.get('remote.session') as SessionRemote | undefined
     const slotHost = createSlotHost(scope, ctx)
     const bindDirectory = (sessionId: SessionId) => tryDirectoryFor((id) => modelDirectories.directoryFor(id), sessionId)
+    const seatRegistry = createEffortSeatRegistry()
+    ;(scope as unknown as { provide?: (name: string, value: unknown) => void }).provide?.(EFFORT_SEAT_SERVICE, seatRegistry.service)
+    scope.effect(() => () => seatRegistry.clear(), 'effort-slider: seat registry')
 
     // The official ModelSelect parent entry declares this list slot. Our
     // contribution is an ordinary child entry, not a second parent seat.
@@ -2181,7 +2535,7 @@ export function apply(ctx: ClientContext) {
           order: -10,
           registrant: '@omnisurge/dsh-effort-slider',
           locale: EFFORT_SLIDER_LOCALE_NS,
-          inject: (sessionId: SessionId) => ({ controller: bindDirectory(sessionId), t }),
+          inject: (sessionId: SessionId) => ({ controller: bindDirectory(sessionId), sessionId, seatRegistry, t }),
         },
         EffortSliderOption,
       ),
@@ -2238,6 +2592,7 @@ export function apply(ctx: ClientContext) {
             // The live binding hides the switch until the official owner is reachable and makes a
             // late-mounted remote visible without re-registering the seat.
             teamMode: teamModeFor(sessionId),
+            seatRegistry,
           }),
         },
         ModelSeat,

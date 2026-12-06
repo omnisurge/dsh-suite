@@ -56,6 +56,15 @@ export const TOKEN_SHEET = `
 .omni-ui-chatTaskCard,
 .omni-ui-sidebarUpdate,
 .omni-ui-updatePopover,
+.omni-ui-acpLeadHeaderBadge,
+.omni-ui-acpLeadRowBadge,
+.omni-ui-acpLeadLabel,
+.omni-ui-acpLeadDock,
+.omni-ui-acpLeadDivider,
+.omni-ui-acpLeadMenuOption,
+.omni-ui-acpLeadMenuParamsWrap,
+.omni-ui-acpLeadDrawerBody,
+.omni-ui-reloadVeil,
 .omni-ui-heroChip{
   --omni-label-primary: var(--dsw-alias-label-primary, #0f1115);
   --omni-label-secondary: var(--dsw-alias-label-secondary, #61666b);
@@ -600,6 +609,18 @@ export const TOKEN_SHEET = `
   --omni-chatTask-emblem-border: rgba(255, 255, 255, 0.28);
   --omni-chatTask-emblem-shadow: 0 2px 6px rgba(0, 0, 0, 0.36);
   --omni-chatTask-emblem-ink: #141926;
+}
+
+.omni-ui-reloadVeil{
+  --omni-reload-veil-bg: rgba(255, 255, 255, 0.72);
+  --omni-reload-veil-card-bg: rgba(255, 255, 255, 0.88);
+  --omni-reload-veil-filter: blur(22px) saturate(1.4);
+  --omni-reload-veil-shadow: 0 12px 36px rgba(15, 23, 42, 0.12);
+}
+[data-ds-dark-theme] .omni-ui-reloadVeil{
+  --omni-reload-veil-bg: rgba(15, 17, 23, 0.76);
+  --omni-reload-veil-card-bg: rgba(26, 29, 39, 0.88);
+  --omni-reload-veil-shadow: 0 12px 36px rgba(0, 0, 0, 0.42);
 }
 `;
 

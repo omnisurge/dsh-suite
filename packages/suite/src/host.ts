@@ -1,6 +1,5 @@
 import type {Context} from '@deepseek-ai/cordis';
-import {DEFAULT_RELEASE_DIRECTORY,normalizeOcrConfig,normalizeUpdateSource} from './config.js';
-import {normalizePtcSdkDedup} from './config.js';
+import {DEFAULT_RELEASE_DIRECTORY,normalizeOcrConfig,normalizePtcSdkDedup,normalizeSkillCacheRefreshBridge,normalizeUpdateSource} from './config.js';
 import type {Config as SuiteConfig} from './config.js';
 // ADR-068: type-only, so this manager module has no load-time dependency on the network capability. The
 // package entry (the module that owns the dynamic import boundary) hands the factory in; a Host built
@@ -39,24 +38,33 @@ import type {SshConnectionDraft,SshConnectionsCatalog,SshDeleteResult,SshNoteRef
 import {createSecretInputService,type CredentialsServiceLike as SecretCredentialsServiceLike,type SecretInputService} from './secret-input-service.js';
 import {registerSecretInputTools} from './secret-input-tool.js';
 import {createAcpService,type AcpCredentialProviderLike,type AcpService} from './acp-service.js';
+import {createAcpLeadService,type AcpLeadService} from './acp-lead-service.js';
 import {registerAcpTools} from './acp-tools.js';
-import type {
- AcpAgentDeleteRequest,
- AcpAgentDeleteResult,
- AcpAgentSaveRequest,
- AcpAgentSaveResult,
- AcpAgentsCatalog,
- AcpCancelRunRequest,
- AcpCancelRunResult,
- AcpDecidePermissionRequest,
- AcpDecidePermissionResult,
- AcpInspectCredentialRefRequest,
- AcpInspectCredentialRefResult,
- AcpProbeAgentRequest,
- AcpProbeAgentResult,
- AcpRunsStreamFrame,
- AcpSettingsUpdateRequest,
- AcpSettingsUpdateResult,
+import {
+ ACP_LEAD_PROVIDER,
+ type AcpAgentDeleteRequest,
+ type AcpAgentDeleteResult,
+ type AcpAgentSaveRequest,
+ type AcpAgentSaveResult,
+ type AcpAgentsCatalog,
+ type AcpCancelRunRequest,
+ type AcpCancelRunResult,
+ type AcpDecidePermissionRequest,
+ type AcpDecidePermissionResult,
+ type AcpInspectCredentialRefRequest,
+ type AcpInspectCredentialRefResult,
+ type AcpLeadActivateRequest,
+ type AcpLeadConfigUpdateRequest,
+ type AcpLeadPermissionDecisionRequest,
+ type AcpLeadPermissionDecisionResult,
+ type AcpLeadRestoreRequest,
+ type AcpLeadSessionView,
+ type AcpLeadStreamFrame,
+ type AcpProbeAgentRequest,
+ type AcpProbeAgentResult,
+ type AcpRunsStreamFrame,
+ type AcpSettingsUpdateRequest,
+ type AcpSettingsUpdateResult,
 } from './acp-types.js';
 import {SECRET_POSIX_REF_RE} from './secret-input-types.js';
 import type {SecretInspectRefResponse,SecretManagedPreset,SecretRejectRequest,SecretRejectResponse,SecretRequestsStreamFrame,SecretSubmitRequest,SecretSubmitResponse} from './types.js';
@@ -79,6 +87,7 @@ import type {AgentTeamEntryLike} from './team-mode.js';
 import {ENVIRONMENT_NOTES_ORDER,ENVIRONMENT_NOTES_SECTION,applyEnvironmentNotesMigration,auditEnvironmentNotesMigration,attachEnvironmentNoteSshLinks,deleteEnvironmentNote,notesPathOf,notesSectionTextSync,parseEnvironmentNotes,previewEnvironmentNoteDelete,previewEnvironmentNoteWrite,readEnvironmentNotesEntries,readNotes,upsertEnvironmentNote,writeNotes} from './environment-notes.js';
 import {attachPtcSdkDedup} from './ptc-sdk-dedup.js';
 import type {PtcSdkDedupStats} from './ptc-sdk-dedup.js';
+import {attachSkillCacheBridge,type SkillCacheBridgeHandle} from './skills-cache-bridge.js';
 import {agentTeamsRowOf} from './agent-teams-row.js';
 import {MANAGED_ROW_PREFIX,discoverManagedAuthority,managedCatalog} from './mcp-managed.js';
 import type {PurposeStore} from './mcp-purpose.js';
@@ -87,7 +96,7 @@ import {createSkill,readSkill,removeSkill,updateSkill} from './skills-manage.js'
 import type {SkillContext,SkillRegistryLike} from './skills-manage.js';
 import type {SkillsCatalog,McpDisclosureConfigInput,McpDisclosureSnapshot,McpDisclosureWriteResult,McpProbeResult,McpPurposeServer,McpPurposeSnapshot,McpPurposeWriteResult,McpServerCatalog,McpServerDisclosurePolicy,McpServerDraft,McpServerMutation,SkillDocument,SkillDraft,SkillMutation,SkillScope} from './types.js';
 import type {OcrCapabilities,OcrImageAttachment,OcrRecognizeResult,OcrRenderResult} from './ocr-types.js';
-import type {CompactionBasicApplyResult,CompactionBasicStatus,CompactionModelCatalog,ComponentDefinition,ComponentSetStatus,DevelopmentOperation,DevelopmentStatus,EnvironmentNoteDraft,EnvironmentNoteMigrationDecision,EnvironmentNoteMigrationPreview,EnvironmentNoteMigrationResult,EnvironmentNoteReadEntry,EnvironmentNoteReadFilter,EnvironmentNoteReadResult,EnvironmentNoteRememberResult,EnvironmentNoteSshOption,EnvironmentNotesState,EnvironmentNotesStatePayload,HealRecord,HostRuntimeBuild,LimitModeStatus,PtcSdkDedupStatus,TeamModeStatus,UpgradeResult,UpgradeStatus} from './types.js';
+import type {CompactionBasicApplyResult,CompactionBasicStatus,CompactionModelCatalog,ComponentDefinition,ComponentSetStatus,DevelopmentOperation,DevelopmentStatus,EnvironmentNoteDraft,EnvironmentNoteMigrationDecision,EnvironmentNoteMigrationPreview,EnvironmentNoteMigrationResult,EnvironmentNoteReadEntry,EnvironmentNoteReadFilter,EnvironmentNoteReadResult,EnvironmentNoteRememberResult,EnvironmentNoteSshOption,EnvironmentNotesState,EnvironmentNotesStatePayload,HealRecord,HostRuntimeBuild,LimitModeStatus,PtcSdkDedupStatus,SkillCacheRefreshBridgeStatus,TeamModeStatus,UpgradeResult,UpgradeStatus} from './types.js';
 export type {ComponentDefinition,ComponentStatus,ComponentSetStatus,RecoveryReceipt,UpgradeStatus,UpgradeResult,BuildCapabilities,BuildResult,ClientRuntimeBuild,DevelopmentOperation,DevelopmentStatus,HostRuntimeBuild} from './types.js';
 /**
  * Everything that touches the plugin API lives here on purpose: this module is imported dynamically by the
@@ -158,13 +167,19 @@ export class SuiteDevelopment extends TypertRemoteService {
  private readonly secretInputService:SecretInputService;
  /** ADR-138: Host-owned ACP external coding assistant process pool, permission guardrails, and session durability. */
  private readonly acpService:AcpService;
+ /** ADR-148: Host-owned ACP Lead Direct Mode adapter and session takeover state. */
+ private readonly acpLeadService:AcpLeadService;
  /** ADR-130: volatile switch and latest assembly observation for PTC `tools:sdk` dedup. */
  private readonly ptcSdkDedupConfig:()=>boolean;
  private ptcSdkDedupLastRun:PtcSdkDedupStats|null=null;
+ /** ADR-147: volatile switch and runtime handle for `skills/change` -> client cache-refresh bridge. */
+ private readonly skillCacheBridgeConfig:()=>boolean;
+ private skillCacheBridge:SkillCacheBridgeHandle|null=null;
  constructor(ctx:Context,config?:SuiteConfig,releaseFetcher?:ReleaseFetcherFactory){
   super(ctx,'omnisurgeSuiteDev');
   this.releaseDirectory=()=>readConfigured(config?.releaseDirectory);
   this.ptcSdkDedupConfig=()=>this.readPtcSdkDedupEnabled(config);
+  this.skillCacheBridgeConfig=()=>this.readSkillCacheBridgeEnabled(config);
    this.ocrConfig=()=>normalizeOcrConfig(config?.multimodal);
    this.ocr=createOcrService({
     config:()=>{const current=this.ocrConfig();return {provider:current.provider,secretIdRef:current.secretIdRef,secretKeyRef:current.secretKeyRef,baiduApiKeyRef:current.baiduApiKeyRef,baiduSecretKeyRef:current.baiduSecretKeyRef,maxPages:current.maxPages};},
@@ -202,6 +217,16 @@ export class SuiteDevelopment extends TypertRemoteService {
     ctx:this.ctx,
     profileDir:()=>this.profileDir(),
     credentials:()=>this.ctx.get('credentials') as AcpCredentialProviderLike|undefined,
+    knownMcpServers:()=>this.knownMcpServerNames(),
+   });
+   this.acpLeadService=createAcpLeadService({
+    ctx:this.ctx,
+    store:this.acpService.store,
+    credentials:()=>this.ctx.get('credentials') as AcpCredentialProviderLike|undefined,
+    knownMcpServers:()=>this.knownMcpServerNames(),
+    getCachedDiscoveredOptions:agentId=>this.acpService.getCachedDiscoveredOptions(agentId),
+    recordDiscoveredOptions:(agent,resolvedPath,options,capabilities,protocolVersion)=>
+     this.acpService.recordDiscoveredOptions(agent,resolvedPath,options,capabilities,protocolVersion),
    });
    this.ocrConfig=()=>normalizeOcrConfig(config?.multimodal);
   // ADR-062：极限模式的权威事实搬到 agent-teams 行（卡片自己拥有它编辑的配置），套件行不再持有它。
@@ -313,9 +338,10 @@ export class SuiteDevelopment extends TypertRemoteService {
    this.closing=true;this.abort.abort();this.componentAbort.abort();this.upgradeAbort.abort();this.skillsAbort.abort();
    this.secretInputService.dispose();
    const acpDispose=this.acpService.dispose();
+   const acpLeadDispose=this.acpLeadService.dispose();
    // Package transactions belong to PluginManager and may await this fiber's disposal.
    // Signal cancellation, but never await that same reload transaction from its disposer.
-   await Promise.all([this.pending,acpDispose]);
+   await Promise.all([this.pending,acpDispose,acpLeadDispose]);
   },'suite manager: cancel owned compiler/component/upgrade request; await compiler cleanup');
   ctx.on('session/disposed' as never,(session:unknown)=>{
    const rec=session as {id?:unknown;header?:{id?:unknown}}|undefined;
@@ -323,6 +349,7 @@ export class SuiteDevelopment extends TypertRemoteService {
    if(sessionId){
     this.secretInputService.clearSession(sessionId);
     void this.acpService.clearSession(sessionId);
+    void this.acpLeadService.clearSession(sessionId);
    }
   },{global:true});
   // The boot sentinel is written once this Suite actually loads, and a previous generation that never
@@ -383,6 +410,17 @@ export class SuiteDevelopment extends TypertRemoteService {
    onObserved:(stats)=>{this.ptcSdkDedupLastRun=stats;},
    warn:(message,detail)=>{ctx.logger?.warn?.(message,detail);},
   }),'omnisurge:ptc-sdk-dedup: lossless tools:sdk declaration deduplication');
+  ctx.effect(()=>{
+   const handle=attachSkillCacheBridge(ctx,{
+    isEnabled:()=>this.skillCacheBridgeConfig(),
+    warn:(message,detail)=>{ctx.logger?.warn?.(message,detail);},
+   });
+   this.skillCacheBridge=handle;
+   return ()=>{
+    if(this.skillCacheBridge===handle)this.skillCacheBridge=null;
+    handle.dispose();
+   };
+  },'omnisurge:skills-cache-bridge: forward skills/change invalidation to open sessions');
   this.registerPurposeSection(ctx);
   this.registerMcpDisclosureSection(ctx);
   this.registerLimitModeSection(ctx);
@@ -415,6 +453,10 @@ export class SuiteDevelopment extends TypertRemoteService {
    ctx.effect(()=>registerSshTools(ctx,this.sshService),'omnisurge: ssh agent tools');
    ctx.effect(()=>registerSecretInputTools(ctx,this.secretInputService),'omnisurge: secret input agent tools');
    ctx.effect(()=>registerAcpTools(ctx,this.acpService),'omnisurge: acp delegation agent tools');
+   ctx.inject(['llm' as never],(scope)=>{
+    const llm=scope.get('llm' as never) as {registerAdapter?:(providers:string[],adapter:unknown)=>((()=>void)|void)}|undefined;
+    return llm?.registerAdapter?.([ACP_LEAD_PROVIDER],this.acpLeadService.adapter);
+   });
    ctx.effect(()=>registerMcpDisclosureTools(ctx,{
     searchTools:(input,agent)=>this.mcpDisclosure.searchTools(input,agent as DisclosureAgentLike|undefined),
     loadTools:(agent,input)=>this.mcpDisclosure.loadTools(agent as DisclosureAgentLike|undefined,input),
@@ -1127,15 +1169,15 @@ export class SuiteDevelopment extends TypertRemoteService {
   }
   return fallback;
  }
- private readPtcSdkDedupEnabled(staticConfig?:SuiteConfig):boolean{
+ private readVolatileBooleanSetting(key:'ptcSdkDedup'|'skillCacheRefreshBridge',normalizer:(value:unknown)=>boolean,staticConfig?:SuiteConfig):boolean{
   const editor=this.configEditorService();
   if(editor!==undefined){
    try{
     const entry=this.suiteRootEntry(editor);
     if(entry!==null){
      const layer=this.officialAgentTeamLayer(editor,entry);
-     if(!layer.readError&&Object.prototype.hasOwnProperty.call(layer.effective,'ptcSdkDedup')){
-      return normalizePtcSdkDedup(layer.effective.ptcSdkDedup);
+     if(!layer.readError&&Object.prototype.hasOwnProperty.call(layer.effective,key)){
+      return normalizer(layer.effective[key]);
      }
     }
    }catch{}
@@ -1145,17 +1187,56 @@ export class SuiteDevelopment extends TypertRemoteService {
    let fallbackRaw:unknown;
    for(const entry of loader.entries()){
     if(entry?.options?.name!==SUITE_PACKAGE)continue;
-    const raw=(entry.options.config as {ptcSdkDedup?:unknown}|undefined)?.ptcSdkDedup;
+    const raw=(entry.options.config as Record<string,unknown>|undefined)?.[key];
     if(entry.options.id==='omnisurge-suite-development'){
-     if(raw!==undefined)return normalizePtcSdkDedup(raw);
+     if(raw!==undefined)return normalizer(raw);
     }else if(fallbackRaw===undefined&&raw!==undefined){
      fallbackRaw=raw;
     }
    }
-   if(fallbackRaw!==undefined)return normalizePtcSdkDedup(fallbackRaw);
+   if(fallbackRaw!==undefined)return normalizer(fallbackRaw);
   }
-  const selfConfig=(this as unknown as {config?:{ptcSdkDedup?:unknown}}).config?.ptcSdkDedup;
-  return normalizePtcSdkDedup(selfConfig!==undefined?selfConfig:staticConfig?.ptcSdkDedup);
+  const selfConfig=(this as unknown as {config?:Record<string,unknown>}).config?.[key];
+  const staticRecord=staticConfig as Record<string,unknown>|undefined;
+  return normalizer(selfConfig!==undefined?selfConfig:staticRecord?.[key]);
+ }
+ private async writeVolatileBooleanSetting(key:'ptcSdkDedup'|'skillCacheRefreshBridge',want:boolean,readCurrent:()=>boolean,codePrefix:string,onBeforeConfirm?:()=>void):Promise<{available:boolean;enabled:boolean;code:string|null}>{
+  const current=readCurrent();
+  const editor=this.configEditorService();
+  if(editor===undefined||typeof editor.edit!=='function'){
+   return {available:false,enabled:current,code:codePrefix+'_UNAVAILABLE'};
+  }
+  let entry:ConfigEditorEntryLike|null;
+  try{entry=this.suiteRootEntry(editor);}
+  catch{return {available:false,enabled:current,code:codePrefix+'_UNREADABLE'};}
+  if(entry===null)return {available:false,enabled:current,code:codePrefix+'_UNAVAILABLE'};
+  try{
+   const layer=this.officialAgentTeamLayer(editor,entry);
+   if(layer.readError)return {available:false,enabled:current,code:codePrefix+'_UNREADABLE'};
+   await editor.edit(entry,(value)=>({...(layer.found?layer.override:value),[key]:want}));
+   onBeforeConfirm?.();
+  }catch{
+   return {available:true,enabled:current,code:codePrefix+'_WRITE_FAILED'};
+  }
+  let actual=readCurrent();
+  for(let attempt=0;attempt<3&&actual!==want;attempt+=1){
+   await new Promise(resolve=>setTimeout(resolve,50));
+   actual=readCurrent();
+  }
+  if(actual!==want){
+   const after=this.officialAgentTeamLayer(editor,entry);
+   if(after.found&&after.override[key]===want){
+    return {available:true,enabled:want,code:null};
+   }
+   return {available:true,enabled:actual,code:codePrefix+'_WRITE_UNCONFIRMED'};
+  }
+  return {available:true,enabled:want,code:null};
+ }
+ private readPtcSdkDedupEnabled(staticConfig?:SuiteConfig):boolean{
+  return this.readVolatileBooleanSetting('ptcSdkDedup',normalizePtcSdkDedup,staticConfig);
+ }
+ private readSkillCacheBridgeEnabled(staticConfig?:SuiteConfig):boolean{
+  return this.readVolatileBooleanSetting('skillCacheRefreshBridge',normalizeSkillCacheRefreshBridge,staticConfig);
  }
  /** ADR-130: read PTC tools:sdk dedup switch and latest observed prompt reduction stats. */
  @Remote
@@ -1170,36 +1251,36 @@ export class SuiteDevelopment extends TypertRemoteService {
  /** ADR-130: update volatile ptcSdkDedup setting on Suite row through official configEditor. */
  @Remote
  async setPtcSdkDedup(enabled:boolean):Promise<PtcSdkDedupStatus>{
+  const res=await this.writeVolatileBooleanSetting('ptcSdkDedup',enabled===true,()=>this.ptcSdkDedupConfig(),'PTC_SDK_DEDUP');
+  return {...res,lastRun:this.ptcSdkDedupLastRun};
+ }
+ private skillCacheBridgeSnapshot(base:{available:boolean;enabled:boolean;code:string|null}):SkillCacheRefreshBridgeStatus{
+  const runtime=this.skillCacheBridge?.status()??{supported:false,reason:'BRIDGE_DETACHED',forwardedCount:0,lastForwardedAt:null};
+  return {
+   ...base,
+   supported:runtime.supported,
+   reason:runtime.reason,
+   forwardedCount:runtime.forwardedCount,
+   lastForwardedAt:runtime.lastForwardedAt,
+  };
+ }
+ /** ADR-147: read live skills/change -> client cache-refresh bridge status and volatile switch state. */
+ @Remote
+ async skillCacheBridgeStatus():Promise<SkillCacheRefreshBridgeStatus>{
+  return this.skillCacheBridgeSnapshot({available:true,enabled:this.skillCacheBridgeConfig(),code:null});
+ }
+ /** ADR-147: update volatile skillCacheRefreshBridge setting on Suite row through official configEditor. */
+ @Remote
+ async setSkillCacheBridge(enabled:boolean):Promise<SkillCacheRefreshBridgeStatus>{
   const want=enabled===true;
-  const current=this.ptcSdkDedupConfig();
-  const editor=this.configEditorService();
-  if(editor===undefined||typeof editor.edit!=='function'){
-   return {available:false,enabled:current,code:'PTC_SDK_DEDUP_UNAVAILABLE',lastRun:this.ptcSdkDedupLastRun};
-  }
-  let entry:ConfigEditorEntryLike|null;
-  try{entry=this.suiteRootEntry(editor);}
-  catch{return {available:false,enabled:current,code:'PTC_SDK_DEDUP_UNREADABLE',lastRun:this.ptcSdkDedupLastRun};}
-  if(entry===null)return {available:false,enabled:current,code:'PTC_SDK_DEDUP_UNAVAILABLE',lastRun:this.ptcSdkDedupLastRun};
-  try{
-   const layer=this.officialAgentTeamLayer(editor,entry);
-   if(layer.readError)return {available:false,enabled:current,code:'PTC_SDK_DEDUP_UNREADABLE',lastRun:this.ptcSdkDedupLastRun};
-   await editor.edit(entry,(value)=>({...(layer.found?layer.override:value),ptcSdkDedup:want}));
-  }catch{
-   return {available:true,enabled:current,code:'PTC_SDK_DEDUP_WRITE_FAILED',lastRun:this.ptcSdkDedupLastRun};
-  }
-  let actual=this.ptcSdkDedupConfig();
-  for(let attempt=0;attempt<3&&actual!==want;attempt+=1){
-   await new Promise(resolve=>setTimeout(resolve,50));
-   actual=this.ptcSdkDedupConfig();
-  }
-  if(actual!==want){
-   const after=this.officialAgentTeamLayer(editor,entry);
-   if(after.found&&after.override.ptcSdkDedup===want){
-    return {available:true,enabled:want,code:null,lastRun:this.ptcSdkDedupLastRun};
-   }
-   return {available:true,enabled:actual,code:'PTC_SDK_DEDUP_WRITE_UNCONFIRMED',lastRun:this.ptcSdkDedupLastRun};
-  }
-  return {available:true,enabled:want,code:null,lastRun:this.ptcSdkDedupLastRun};
+  const res=await this.writeVolatileBooleanSetting(
+   'skillCacheRefreshBridge',
+   want,
+   ()=>this.skillCacheBridgeConfig(),
+   'SKILL_CACHE_BRIDGE',
+   ()=>{if(!want)this.skillCacheBridge?.cancelPending();},
+  );
+  return this.skillCacheBridgeSnapshot(res);
  }
  private compactionBasicTuningDeps():CompactionBasicTuningDeps{
   return {
@@ -1598,11 +1679,19 @@ export class SuiteDevelopment extends TypertRemoteService {
  }
  @Remote
  async saveAcpAgent(request:AcpAgentSaveRequest):Promise<AcpAgentSaveResult>{
-  return this.acpService.saveAgent(request.agent);
+  const result=await this.acpService.saveAgent(request.agent);
+  if(result.ok){
+   (this.ctx as unknown as {emit?:(event:string,...args:unknown[])=>void}).emit?.('llm/adapters-updated');
+  }
+  return result;
  }
  @Remote
  async deleteAcpAgent(request:AcpAgentDeleteRequest):Promise<AcpAgentDeleteResult>{
-  return this.acpService.deleteAgent(request.id);
+  const result=await this.acpService.deleteAgent(request.id);
+  if(result.ok){
+   (this.ctx as unknown as {emit?:(event:string,...args:unknown[])=>void}).emit?.('llm/adapters-updated');
+  }
+  return result;
  }
  @Remote
  async updateAcpSettings(request:AcpSettingsUpdateRequest):Promise<AcpSettingsUpdateResult>{
@@ -1610,7 +1699,12 @@ export class SuiteDevelopment extends TypertRemoteService {
  }
  @Remote
  async probeAcpAgent(request:AcpProbeAgentRequest):Promise<AcpProbeAgentResult>{
-  return this.acpService.probeAgent(request.id,request.previewModel);
+  const res=await this.acpService.probeAgent(request.id,request.previewModel);
+  if(!request.previewModel&&Array.isArray(res.discoveredOptions)&&res.discoveredOptions.length>0){
+   this.acpLeadService.syncDiscoveredOptions(request.id,res.discoveredOptions);
+   (this.ctx as unknown as {emit?:(event:string,...args:unknown[])=>void}).emit?.('llm/adapters-updated');
+  }
+  return res;
  }
  @Remote
  async inspectAcpCredentialRef(request:AcpInspectCredentialRefRequest):Promise<AcpInspectCredentialRefResult>{
@@ -1633,6 +1727,30 @@ export class SuiteDevelopment extends TypertRemoteService {
  @Remote
  async cancelAcpRun(request:AcpCancelRunRequest):Promise<AcpCancelRunResult>{
   return this.acpService.cancelRun({runId:request.runId,enforceSession:false});
+ }
+ @Remote
+ async activateAcpLead(request:AcpLeadActivateRequest):Promise<AcpLeadSessionView>{
+  return this.acpLeadService.activateLead(request);
+ }
+ @Remote
+ async restoreAcpLeadNative(request:AcpLeadRestoreRequest):Promise<AcpLeadSessionView>{
+  return this.acpLeadService.restoreNative(request);
+ }
+ @Remote
+ async updateAcpLeadConfig(request:AcpLeadConfigUpdateRequest):Promise<AcpLeadSessionView>{
+  return this.acpLeadService.updateLeadConfig(request);
+ }
+ @Remote
+ async decideAcpLeadPermission(request:AcpLeadPermissionDecisionRequest):Promise<AcpLeadPermissionDecisionResult>{
+  return this.acpLeadService.decideLeadPermission(request);
+ }
+ @Remote
+ async listAcpLeadStates():Promise<AcpLeadSessionView[]>{
+  return this.acpLeadService.listLeadStates();
+ }
+ @Remote({mode:'stream'})
+ followAcpLeadStates(signal?:AbortSignal):AsyncIterable<AcpLeadStreamFrame>{
+  return this.acpLeadService.followLeadStates(combined(signal,this.skillsAbort.signal));
  }
 }
 /** Capture the configured release directory once per read; an explicitly blank value disables it. */

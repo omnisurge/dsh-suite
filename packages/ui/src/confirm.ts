@@ -8,8 +8,9 @@
 import { injectStyles } from "./styles.js";
 import { documentOwner } from "./document-owner.js";
 import {
+  OVERLAY_DIALOG_EXIT_MS,
+  animateCloseNativeDialog,
   attachOverlayGuards,
-  closeNativeDialog,
   focusElementSafe,
   openNativeDialog,
   restoreFocusSafe,
@@ -55,22 +56,24 @@ export interface ConfirmHandle {
 export const CONFIRM_SCRIM_CLASS = "omni-ui-confirmScrim";
 
 interface ActiveConfirm {
-  resolve: (kind: "cancel" | "confirm" | "silent") => void;
+  resolve: (kind: "cancel" | "confirm" | "silent", immediate?: boolean) => void;
 }
 
 interface ConfirmStore {
   active: ActiveConfirm | null;
+  closingFinish: (() => void) | null;
   seq: number;
 }
 
 const CLOSED_HANDLE: ConfirmHandle = { closed: true, close: () => undefined };
 
 function createConfirmController(): (spec: ConfirmSpec) => ConfirmHandle {
-  const store: ConfirmStore = { active: null, seq: 0 };
+  const store: ConfirmStore = { active: null, closingFinish: null, seq: 0 };
   const open = (spec: ConfirmSpec): ConfirmHandle => {
     if (typeof document === "undefined") return CLOSED_HANDLE;
     injectStyles();
-    store.active?.resolve("cancel");
+    store.active?.resolve("cancel", true);
+    store.closingFinish?.();
 
     store.seq += 1;
     const titleId = `omni-ui-confirm-title-${store.seq}`;
@@ -157,19 +160,33 @@ function createConfirmController(): (spec: ConfirmSpec) => ConfirmHandle {
     let closingInternally = false;
     let mouseDownOnBackdrop: boolean | null = null;
     let stopGuards = () => {};
+    let cancelClose: ((finishNow?: boolean) => void) | null = null;
 
-    const resolve = (kind: "cancel" | "confirm" | "silent"): void => {
-      if (closed) return;
+    const resolve = (kind: "cancel" | "confirm" | "silent", immediate = false): void => {
+      if (closed) {
+        if (immediate) cancelClose?.(true);
+        return;
+      }
       closed = true;
       closingInternally = true;
       if (store.active !== null && store.active.resolve === resolve) store.active = null;
       stopGuards();
       unregisterOverlayDialog(scrim);
-      closeNativeDialog(scrim);
-      scrim.remove();
       const restoreTarget =
         spec.returnFocusTo !== undefined ? spec.returnFocusTo : previousFocus;
       restoreFocusSafe(restoreTarget, scrim);
+      const finishClosing = (): void => {
+        cancelClose?.(true);
+      };
+      store.closingFinish = finishClosing;
+      cancelClose = animateCloseNativeDialog(scrim, OVERLAY_DIALOG_EXIT_MS, {
+        immediate: immediate || kind === "silent",
+        onClosed: () => {
+          cancelClose = null;
+          if (store.closingFinish === finishClosing) store.closingFinish = null;
+          scrim.remove();
+        },
+      });
       try {
         if (kind === "cancel") spec.onCancel?.();
         else if (kind === "confirm") spec.onConfirm?.();
@@ -217,7 +234,7 @@ function createConfirmController(): (spec: ConfirmSpec) => ConfirmHandle {
       get closed() {
         return closed;
       },
-      close: () => resolve("silent"),
+      close: () => resolve("silent", true),
     };
   };
   return open;
