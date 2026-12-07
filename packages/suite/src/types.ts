@@ -21,6 +21,13 @@ export type {
   SecretSubmitResponse,
 } from './secret-input-types.js';
 
+/** ADR-151: liveness stream frame emitted by independent component Hosts to gate Client surfaces under persistent proxies. */
+export interface HostLivenessFrame {
+ readonly active:boolean;
+}
+/** ADR-151: liveness stream frame emitted by `@omnisurge/dsh-suite/effort-slider` to gate the composer seat. */
+export type EffortSliderStateFrame = HostLivenessFrame;
+
 /** ADR-128: small-window detection and minimal override tuning types for @deepseek-ai/dsh-compaction-basic. */
 export interface CompactionBasicEffectiveConfig {
  readonly thresholdRatio:number;
@@ -314,6 +321,8 @@ export interface ComponentRuntimeSpec {
 /** One member of the Suite's declared module set. The member is a module inside the Suite package
  * itself, so its identity is the row's module name and its version is the running Suite's version. */
 export interface ComponentDefinition {
+ defaultEnabled?:boolean;
+ internal?:boolean;
  id:string;
  module:string;
  rowId:string;

@@ -12,37 +12,138 @@ import * as React from 'react';
 const h = React.createElement;
 
 export const APPROVAL_LOCALE_NS = 'omnisurge.approval';
+/** Cordis service name provided by the Suite approval composer for extensible 2B approvals (ADR-151 D3). */
+export const APPROVAL_SERVICE = 'omnisurgeApproval';
 
-export const SUITE_APPROVAL_TOOLS = Object.freeze([
-  'remember_environment',
-  'environment_note_delete',
-  'ssh_save',
-  'ssh_trust_host_key',
-  'ssh_set_agent_access',
-  'ssh_delete',
+export const DEFAULT_APPROVAL_TOOL_SPECS = Object.freeze([
+  Object.freeze({
+    toolName: 'remember_environment',
+    fallbackKeys: Object.freeze(['approvalNotesFallbackTitle', 'notesApprovalFallbackTitle']),
+    fallbackTitle: '确认保存环境笔记',
+  }),
+  Object.freeze({
+    toolName: 'environment_note_delete',
+    fallbackKeys: Object.freeze(['approvalNotesDeleteFallbackTitle']),
+    fallbackTitle: '确认删除环境笔记',
+  }),
+  Object.freeze({
+    toolName: 'ssh_save',
+    fallbackKeys: Object.freeze(['approvalSshSaveFallbackTitle']),
+    fallbackTitle: '确认保存 SSH 连接',
+  }),
+  Object.freeze({
+    toolName: 'ssh_trust_host_key',
+    fallbackKeys: Object.freeze(['approvalSshTrustFallbackTitle']),
+    fallbackTitle: '确认信任 SSH 主机指纹',
+  }),
+  Object.freeze({
+    toolName: 'ssh_set_agent_access',
+    fallbackKeys: Object.freeze(['approvalSshAccessFallbackTitle']),
+    fallbackTitle: '确认变更 SSH Agent 执行权限',
+  }),
+  Object.freeze({
+    toolName: 'ssh_delete',
+    fallbackKeys: Object.freeze(['approvalSshDeleteFallbackTitle']),
+    fallbackTitle: '确认删除 SSH 连接',
+  }),
 ]);
+
+export const SUITE_APPROVAL_TOOLS = Object.freeze(DEFAULT_APPROVAL_TOOL_SPECS.map((spec) => spec.toolName));
 
 const SUITE_APPROVAL_TOOL_SET = new Set(SUITE_APPROVAL_TOOLS);
 const DEFAULT_ALLOW_LABEL = '同意';
 const DEFAULT_FALLBACK_TITLE = '确认执行操作';
 
-const TOOL_FALLBACK_KEYS = new Map([
-  ['remember_environment', ['approvalNotesFallbackTitle', 'notesApprovalFallbackTitle']],
-  ['environment_note_delete', ['approvalNotesDeleteFallbackTitle']],
-  ['ssh_save', ['approvalSshSaveFallbackTitle']],
-  ['ssh_trust_host_key', ['approvalSshTrustFallbackTitle']],
-  ['ssh_set_agent_access', ['approvalSshAccessFallbackTitle']],
-  ['ssh_delete', ['approvalSshDeleteFallbackTitle']],
-]);
+const TOOL_FALLBACK_KEYS = new Map(DEFAULT_APPROVAL_TOOL_SPECS.map((spec) => [spec.toolName, spec.fallbackKeys]));
+const TOOL_DEFAULT_TITLES = new Map(DEFAULT_APPROVAL_TOOL_SPECS.map((spec) => [spec.toolName, spec.fallbackTitle]));
 
-const TOOL_DEFAULT_TITLES = new Map([
-  ['remember_environment', '确认保存环境笔记'],
-  ['environment_note_delete', '确认删除环境笔记'],
-  ['ssh_save', '确认保存 SSH 连接'],
-  ['ssh_trust_host_key', '确认信任 SSH 主机指纹'],
-  ['ssh_set_agent_access', '确认变更 SSH Agent 执行权限'],
-  ['ssh_delete', '确认删除 SSH 连接'],
-]);
+/**
+ * Create a context-scoped `omnisurgeApproval` registry owned by one `registerSuiteApprovalComposer` instance.
+ * Zero global state; sibling plugins register 2B approval tools via `ctx.inject(['omnisurgeApproval'], ...)`.
+ */
+export function createApprovalRegistry(initialSpecs = []) {
+  let revision = 0;
+  let disposed = false;
+  const listeners = new Set();
+  const tools = new Map();
+
+  const notify = () => {
+    revision += 1;
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+        // Isolate subscriber render errors.
+      }
+    }
+  };
+
+  const service = {
+    registerApprovalTool(spec) {
+      if (disposed || !spec || typeof spec.toolName !== 'string' || spec.toolName.length === 0) {
+        return () => {};
+      }
+      const record = { spec };
+      tools.set(spec.toolName, record);
+      notify();
+      let cleaned = false;
+      return () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (tools.get(spec.toolName) === record) {
+          tools.delete(spec.toolName);
+          notify();
+        }
+      };
+    },
+  };
+
+  for (const spec of initialSpecs) {
+    service.registerApprovalTool(spec);
+  }
+
+  return {
+    service,
+    has(toolName) {
+      return !disposed && typeof toolName === 'string' && tools.has(toolName);
+    },
+    get(toolName) {
+      return disposed || typeof toolName !== 'string' ? undefined : tools.get(toolName)?.spec;
+    },
+    list() {
+      return disposed ? [] : [...tools.values()].map((record) => record.spec);
+    },
+    subscribe(listener) {
+      if (typeof listener !== 'function') return () => {};
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getRevision() {
+      return revision;
+    },
+    clear() {
+      disposed = true;
+      tools.clear();
+      notify();
+      listeners.clear();
+    },
+  };
+}
+
+/** Register a 2B approval tool into the nearest Cordis `omnisurgeApproval` service with automatic disposal. */
+export function registerApprovalToolOnContext(ctx, spec) {
+  if (typeof ctx?.inject !== 'function') return () => {};
+  const scope = ctx.inject([APPROVAL_SERVICE], (inner) => {
+    const svc = typeof inner?.get === 'function' ? inner.get(APPROVAL_SERVICE) : inner?.[APPROVAL_SERVICE];
+    if (!svc || typeof svc.registerApprovalTool !== 'function') return undefined;
+    return svc.registerApprovalTool(spec);
+  });
+  return () => {
+    if (typeof scope?.dispose === 'function') scope.dispose();
+  };
+}
 
 const en = {
   approvalAllow: 'Approve',
@@ -82,19 +183,14 @@ export function sanitizeApprovalDisplayText(rawText) {
 }
 
 /**
- * Select pending tool approvals owned by the Suite 2B allowlist.
+ * Select pending tool approvals registered in the Suite 2B allowlist/registry.
  * Returns `null` for all other interactions or tools so official renderers handle them.
  */
-export function selectSuiteApproval(pending) {
-  if (
-    pending &&
-    pending.kind === 'approval' &&
-    typeof pending.toolName === 'string' &&
-    SUITE_APPROVAL_TOOL_SET.has(pending.toolName)
-  ) {
-    return pending;
-  }
-  return null;
+export function selectSuiteApproval(pending, registry = null) {
+  const allowlist = registry ?? SUITE_APPROVAL_TOOL_SET;
+  return pending && pending.kind === 'approval' && typeof pending.toolName === 'string' && allowlist.has(pending.toolName)
+    ? pending
+    : null;
 }
 
 /**
@@ -220,25 +316,39 @@ export function resolveApprovalReasonText(pending, resolveReason) {
 }
 
 /**
- * Chain slot component for Suite 2B approval requests (`remember_environment` & SSH write tools).
+ * Chain slot component for Suite 2B approval requests (`remember_environment`, SSH write tools,
+ * and any sibling tool registered via `omnisurgeApproval`).
  * Delegates to official `conversation.approval.card` without forwarding execution call IDs.
  */
 export function SuiteApprovalPanel(props) {
-  const pending = selectSuiteApproval(props?.matched);
+  const registry = props?.approvalRegistry ?? null;
+  const pending = selectSuiteApproval(props?.matched, registry);
   if (!pending) {
     return null;
   }
+  const spec = registry?.get?.(pending.toolName);
   const translate = typeof props?.t === 'function' ? props.t : null;
   const allowLabel = translateFirst(translate, ['approvalAllow', 'notesApprovalAllow'], DEFAULT_ALLOW_LABEL);
   const fallbackKeys = [
-    ...(TOOL_FALLBACK_KEYS.get(pending.toolName) ?? []),
+    ...(Array.isArray(spec?.fallbackKeys) ? spec.fallbackKeys : (TOOL_FALLBACK_KEYS.get(pending.toolName) ?? [])),
     'approvalFallbackTitle',
   ];
-  const fallbackDefault = TOOL_DEFAULT_TITLES.get(pending.toolName) ?? DEFAULT_FALLBACK_TITLE;
+  const fallbackDefault = typeof spec?.fallbackTitle === 'string' && spec.fallbackTitle.length > 0
+    ? spec.fallbackTitle
+    : (TOOL_DEFAULT_TITLES.get(pending.toolName) ?? DEFAULT_FALLBACK_TITLE);
   const fallbackTitle = translateFirst(translate, fallbackKeys, fallbackDefault);
 
   const resolvedReason = resolveApprovalReasonText(pending, props?.resolveReason);
-  const { title, description } = splitApprovalReason(resolvedReason, fallbackTitle);
+  const split = splitApprovalReason(resolvedReason, fallbackTitle);
+  const preview = typeof spec?.renderPreview === 'function'
+    ? (spec.renderPreview(pending, split) ?? split)
+    : split;
+  const title = typeof preview.title === 'string' && preview.title.length > 0
+    ? sanitizeApprovalDisplayText(preview.title).trim() || split.title
+    : split.title;
+  const description = typeof preview.description === 'string' && preview.description.length > 0
+    ? sanitizeApprovalDisplayText(preview.description).trim() || undefined
+    : undefined;
   const cardProps = {
     requestKey: pending.key,
     title,
@@ -260,13 +370,16 @@ export function SuiteApprovalPanel(props) {
 }
 
 /**
- * Register the unified Suite approval composer into `conversation.composer` at priority 0.
+ * Register the unified Suite approval composer into `conversation.composer` at priority 0,
+ * and provide `omnisurgeApproval` on `ctx` for dynamic sibling tool registration.
  * Registers the `omnisurge.approval` locale dictionary and returns a single unified disposer.
  */
 export function registerSuiteApprovalComposer(ctx, localeNs = APPROVAL_LOCALE_NS) {
   if (typeof ctx?.slots?.inject !== 'function' || typeof ctx?.slots?.register !== 'function') {
     return () => {};
   }
+  const registry = createApprovalRegistry(DEFAULT_APPROVAL_TOOL_SPECS);
+  ctx.provide?.(APPROVAL_SERVICE, registry.service);
   const disposeLocale = typeof ctx?.locale?.register === 'function'
     ? ctx.locale.register(localeNs, { en, zh })
     : undefined;
@@ -278,12 +391,13 @@ export function registerSuiteApprovalComposer(ctx, localeNs = APPROVAL_LOCALE_NS
         name: 'conversation.composer',
         priority: 0,
         locale: localeNs,
-        select: (owner) => selectSuiteApproval(owner?.pendingInteraction ?? null),
-        inject: () => ({ resolveReason }),
+        select: (owner) => selectSuiteApproval(owner?.pendingInteraction ?? null, registry),
+        inject: () => ({ resolveReason, approvalRegistry: registry }),
       },
       SuiteApprovalPanel,
     ));
   } catch (error) {
+    registry.clear();
     if (typeof disposeLocale === 'function') {
       try { disposeLocale(); } catch {}
     }
@@ -293,6 +407,7 @@ export function registerSuiteApprovalComposer(ctx, localeNs = APPROVAL_LOCALE_NS
     try {
       if (typeof disposeSlot === 'function') disposeSlot();
     } finally {
+      registry.clear();
       if (typeof disposeLocale === 'function') disposeLocale();
     }
   };

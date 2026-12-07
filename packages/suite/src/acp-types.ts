@@ -14,8 +14,12 @@ export const ACP_SETTINGS_ORDER = 45;
 export const ACP_STORE_VERSION = 1;
 export const ACP_PROBE_CACHE_VERSION = 1;
 export const ACP_DEFAULT_MAX_CONCURRENT = 4;
-export const ACP_DEFAULT_WARM_POOL_LIMIT = 4;
-export const ACP_DEFAULT_WARM_TTL_MS = 10 * 60 * 1000;
+export const ACP_DEFAULT_WARM_POOL_LIMIT = 2;
+export const ACP_DEFAULT_WARM_TTL_MS = 3 * 60 * 1000;
+export const ACP_LEAD_IDLE_TTL_MS = 15 * 60 * 1000;
+export const ACP_LEAD_CHILD_IDLE_TTL_MS = 60 * 1000;
+export const ACP_LEAD_MAX_LIVE_PROCESSES = 2;
+export const ACP_LEAD_MAX_SESSIONS_PER_PROCESS = 4;
 export const ACP_MAX_STEPS = 30;
 export const ACP_MAX_OUTPUT_CHARS = 2048;
 export const ACP_FLUSH_INTERVAL_MS = 2500;
@@ -258,6 +262,7 @@ export interface AcpAgentConfig {
 export interface AcpAgentCapabilitiesView {
   readonly loadSession: boolean;
   readonly resumeSession: boolean;
+  readonly closeSession?: boolean;
   readonly mcpHttp?: boolean;
   readonly mcpSse?: boolean;
   readonly promptImage?: boolean;

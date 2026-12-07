@@ -458,12 +458,64 @@ function hasRpcId(msg: Record<string, unknown>): msg is Record<string, unknown> 
   );
 }
 
+function signalChildProcess(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
+  if (process.platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0) {
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      // Ignore ESRCH if the process group already exited.
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // Ignore if already dead.
+  }
+}
+
+function isProcessGroupAlive(pid: number): boolean {
+  if (process.platform === 'win32' || pid <= 0) return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+async function teardownPosixProcessGroup(pid: number, graceTermMs: number): Promise<void> {
+  if (!isProcessGroupAlive(pid)) return;
+  try {
+    process.kill(-pid, 'SIGTERM');
+  } catch {
+    return;
+  }
+  const deadline = Date.now() + Math.max(50, graceTermMs);
+  while (Date.now() < deadline) {
+    if (!isProcessGroupAlive(pid)) return;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  if (!isProcessGroupAlive(pid)) return;
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    // Ignore ESRCH if already exited.
+  }
+  const killDeadline = Date.now() + 500;
+  while (Date.now() < killDeadline && isProcessGroupAlive(pid)) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
+}
+
 export class AcpClientConnection {
   private child: ChildProcessWithoutNullStreams | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, PendingRpc>();
   private secretValues: readonly string[];
   private handlers: AcpConnectionHandlers;
+  private readonly sessionHandlers = new Map<string, AcpConnectionHandlers>();
+  private readonly unexpectedCloseListeners = new Set<(error: Error) => void>();
+  private readonly sessionConfigOptions = new Map<string, readonly AcpDiscoveredOption[] | undefined>();
   private readonly graceEofMs: number;
   private readonly graceTermMs: number;
   private readonly decoder = new StringDecoder('utf8');
@@ -503,12 +555,58 @@ export class AcpClientConnection {
     this.handlers = next;
   }
 
+  registerSessionHandlers(acpSessionId: string, handlers: AcpConnectionHandlers): () => void {
+    this.sessionHandlers.set(acpSessionId, handlers);
+    const closeListener = handlers.onUnexpectedClose;
+    if (closeListener) {
+      this.unexpectedCloseListeners.add(closeListener);
+    }
+    return () => {
+      if (this.sessionHandlers.get(acpSessionId) === handlers) {
+        this.sessionHandlers.delete(acpSessionId);
+      }
+      if (closeListener) {
+        this.unexpectedCloseListeners.delete(closeListener);
+      }
+    };
+  }
+
+  addUnexpectedCloseListener(listener: (error: Error) => void): () => void {
+    this.unexpectedCloseListeners.add(listener);
+    return () => {
+      this.unexpectedCloseListeners.delete(listener);
+    };
+  }
+
+  private emitUnexpectedClose(err: Error): void {
+    try {
+      this.handlers.onUnexpectedClose?.(err);
+    } catch {
+      // Isolate close listener failures.
+    }
+    for (const listener of [...this.unexpectedCloseListeners]) {
+      try {
+        listener(err);
+      } catch {
+        // Isolate close listener failures.
+      }
+    }
+  }
+
   get discoveredOptions(): readonly AcpDiscoveredOption[] {
     return this.configOptions ?? [];
   }
 
   get hasConfigCatalogue(): boolean {
     return this.configOptions !== undefined;
+  }
+
+  getSessionDiscoveredOptions(acpSessionId: string): readonly AcpDiscoveredOption[] {
+    return this.sessionConfigOptions.get(acpSessionId) ?? [];
+  }
+
+  hasSessionConfigCatalogue(acpSessionId: string): boolean {
+    return this.sessionConfigOptions.get(acpSessionId) !== undefined;
   }
 
   redact(text: string): string {
@@ -610,6 +708,7 @@ export class AcpClientConnection {
         env: childEnv,
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: false,
+        detached: process.platform !== 'win32',
       });
       this.child = child;
 
@@ -626,7 +725,7 @@ export class AcpClientConnection {
           settled = true;
           reject(wrapped);
         } else if (!this.closed) {
-          this.handlers.onUnexpectedClose?.(wrapped);
+          this.emitUnexpectedClose(wrapped);
         }
       });
 
@@ -665,7 +764,7 @@ export class AcpClientConnection {
           settled = true;
           reject(err);
         } else if (!this.closed) {
-          this.handlers.onUnexpectedClose?.(err);
+          this.emitUnexpectedClose(err);
         }
       });
     });
@@ -718,35 +817,49 @@ export class AcpClientConnection {
     if (method && !hasRpcId(msg)) {
       if (method === 'session/update') {
         const params = asObject(msg.params) ?? {};
+        const sessionId = typeof params.sessionId === 'string' && params.sessionId.trim() ? params.sessionId.trim() : undefined;
         const rawUpdate = asObject(params.update) ?? params;
         if (rawUpdate.sessionUpdate === 'config_option_update') {
+          const prevOptions = sessionId
+            ? this.sessionConfigOptions.get(sessionId)
+            : this.configOptions;
+          let nextOptions = prevOptions;
           if (Array.isArray(rawUpdate.configOptions)) {
             const latest = normalizeConfigOptions(rawUpdate, this.secretValues);
             if (latest) {
-              const legacy = (this.configOptions ?? []).filter((option) => {
+              const legacy = (prevOptions ?? []).filter((option) => {
                 const kind = option.fallbackKind;
                 return kind && !Object.hasOwn(rawUpdate, kind === 'model' ? 'models' : 'modes') &&
                   !latest.some((candidate) => acpConfigKind(candidate) === kind);
               });
-              this.configOptions = [...latest, ...legacy];
+              nextOptions = [...latest, ...legacy];
             }
           } else {
             const targetId = acpWireSelection(rawUpdate.configId ?? rawUpdate.id, this.secretValues);
-            if (targetId && this.configOptions) {
+            if (targetId && prevOptions) {
               const rawVal = rawUpdate.value ?? rawUpdate.currentValue;
               const validVal = typeof rawVal === 'boolean'
                 ? rawVal
                 : acpWireSelection(rawVal, this.secretValues);
               if (validVal !== undefined) {
-                this.configOptions = this.configOptions.map((opt) =>
+                nextOptions = prevOptions.map((opt) =>
                   opt.id === targetId ? { ...opt, currentValue: validVal } : opt,
                 );
               }
             }
           }
+          if (sessionId) {
+            this.sessionConfigOptions.set(sessionId, nextOptions);
+          }
+          this.configOptions = nextOptions;
         }
         try {
-          this.handlers.onSessionUpdate?.(params);
+          const sessionHandler = sessionId ? this.sessionHandlers.get(sessionId) : undefined;
+          if (sessionHandler) {
+            sessionHandler.onSessionUpdate?.(params);
+          } else {
+            this.handlers.onSessionUpdate?.(params);
+          }
         } catch {
           // Isolate update listener failures.
         }
@@ -779,8 +892,11 @@ export class AcpClientConnection {
   ): Promise<void> {
     if (method === 'session/request_permission') {
       try {
-        const result = this.handlers.onPermissionRequest
-          ? await this.handlers.onPermissionRequest(params)
+        const sessionId = typeof params.sessionId === 'string' && params.sessionId.trim() ? params.sessionId.trim() : undefined;
+        const permHandler = (sessionId ? this.sessionHandlers.get(sessionId)?.onPermissionRequest : undefined)
+          ?? this.handlers.onPermissionRequest;
+        const result = permHandler
+          ? await permHandler(params)
           : ({ outcome: { outcome: 'cancelled' } } satisfies AcpPermissionResponsePayload);
         this.writeFrame({ jsonrpc: '2.0', id, result });
       } catch {
@@ -922,6 +1038,7 @@ export class AcpClientConnection {
     const capabilities: AcpAgentCapabilitiesView = {
       loadSession: caps?.loadSession === true,
       resumeSession: Boolean(sessionCaps?.resume),
+      ...(sessionCaps?.close ? { closeSession: true } : {}),
       mcpHttp: mcpCaps?.http === true,
       mcpSse: mcpCaps?.sse === true,
       ...(promptCaps?.image === true ? { promptImage: true } : {}),
@@ -946,8 +1063,10 @@ export class AcpClientConnection {
     if (!sessionId) {
       throw new AcpProtocolError('ACP_SESSION_INVALID', 'session/new did not return a sessionId.');
     }
-    this.configOptions = normalizeConfigOptions(res, this.secretValues);
-    return { sessionId, configOptions: this.discoveredOptions };
+    const normalized = normalizeConfigOptions(res, this.secretValues);
+    this.configOptions = normalized;
+    this.sessionConfigOptions.set(sessionId, normalized);
+    return { sessionId, configOptions: normalized ?? [] };
   }
 
   async resumeOrLoadSession(
@@ -971,7 +1090,12 @@ export class AcpClientConnection {
           { sessionId: acpSessionId, cwd, mcpServers: [...mcpServers] },
           { timeoutMs, signal },
         );
-        this.configOptions = normalizeConfigOptions(asObject(result), this.secretValues) ?? this.configOptions;
+        const normalized = normalizeConfigOptions(asObject(result), this.secretValues);
+        const resolved = normalized ?? this.sessionConfigOptions.get(acpSessionId);
+        if (resolved) {
+          this.configOptions = resolved;
+          this.sessionConfigOptions.set(acpSessionId, resolved);
+        }
         return;
       } catch (err) {
         lastErr = err;
@@ -992,6 +1116,21 @@ export class AcpClientConnection {
       : new AcpProtocolError('ACP_RESUME_FAILED', 'Failed to resume external ACP session.');
   }
 
+  async closeSession(
+    acpSessionId: string,
+    timeoutMs = 5_000,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    this.sessionConfigOptions.delete(acpSessionId);
+    const existingHandlers = this.sessionHandlers.get(acpSessionId);
+    this.sessionHandlers.delete(acpSessionId);
+    if (existingHandlers?.onUnexpectedClose) {
+      this.unexpectedCloseListeners.delete(existingHandlers.onUnexpectedClose);
+    }
+    if (!this.isAlive) return;
+    await this.request('session/close', { sessionId: acpSessionId }, { timeoutMs, signal });
+  }
+
   async setConfigOption(
     acpSessionId: string,
     configId: string,
@@ -1005,7 +1144,10 @@ export class AcpClientConnection {
       throw new AcpProtocolError('ACP_CONFIG_OPTIONS_INVALID', 'Invalid or secret-like option ID or value.');
     }
     const fallback = fallbackKind ?? (configId === 'model' || configId === 'mode' ? configId : undefined);
-    const selected = this.configOptions?.find(option => option.id === configId);
+    const currentOptions = this.sessionConfigOptions.has(acpSessionId)
+      ? this.sessionConfigOptions.get(acpSessionId)
+      : this.configOptions;
+    const selected = currentOptions?.find(option => option.id === configId);
     let usedLegacyFallback = false;
     let result: unknown;
     try {
@@ -1023,14 +1165,17 @@ export class AcpClientConnection {
     const latest = normalizeConfigOptions(response, this.secretValues);
     const settingModel = fallback === 'model' || (selected && acpConfigKind(selected) === 'model');
     const withSelectedValue = (option: AcpDiscoveredOption) => option.id === configId ? { ...option, currentValue: value } : option;
+    let nextOptions: readonly AcpDiscoveredOption[] | undefined = currentOptions;
     if (latest) {
       // A modern list is authoritative for modern fields, not for a separate legacy catalogue.
-      const legacy = this.discoveredOptions.filter(option => {
+      const legacy = (currentOptions ?? []).filter(option => {
         const kind = option.fallbackKind;
         return kind && response && !Object.hasOwn(response, kind === 'model' ? 'models' : 'modes') &&
           !latest.some(candidate => acpConfigKind(candidate) === kind);
       });
-      this.configOptions = [...latest, ...legacy.map(withSelectedValue)];
+      nextOptions = [...latest, ...legacy.map(withSelectedValue)];
+      this.configOptions = nextOptions;
+      this.sessionConfigOptions.set(acpSessionId, nextOptions);
       if (settingModel) {
         const model = latest.find(option => option.id === configId) ?? latest.find(option => acpConfigKind(option) === 'model');
         if (model?.currentValue !== undefined && model.currentValue !== value) {
@@ -1042,15 +1187,18 @@ export class AcpClientConnection {
       if (settingModel && selected?.currentValue !== value) {
         if (selected && !legacyAck) {
           this.configOptions = undefined;
+          this.sessionConfigOptions.set(acpSessionId, undefined);
           throw new AcpProtocolError('ACP_CONFIG_OPTIONS_MISSING', 'Model changed but the assistant did not return the updated options.');
         }
         // The ACK confirms the model, not its modern dependents. Keep the session mode's own setter.
-        if (legacyAck) this.configOptions = this.configOptions?.filter(option =>
+        if (legacyAck) nextOptions = nextOptions?.filter(option =>
           option.id === configId || option.fallbackKind || acpConfigKind(option) === 'mode');
       }
-      this.configOptions = this.configOptions?.map(withSelectedValue);
+      nextOptions = nextOptions?.map(withSelectedValue);
+      this.configOptions = nextOptions;
+      this.sessionConfigOptions.set(acpSessionId, nextOptions);
     }
-    return this.discoveredOptions;
+    return nextOptions ?? [];
   }
 
   async promptBlocks(
@@ -1085,37 +1233,49 @@ export class AcpClientConnection {
   async close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
+    this.sessionHandlers.clear();
+    this.unexpectedCloseListeners.clear();
+    this.sessionConfigOptions.clear();
     this.closePromise = (async () => {
       const child = this.child;
+      const pid = typeof child?.pid === 'number' && child.pid > 0 ? child.pid : null;
       if (!child || this.exited) {
         this.failAllPending(new AcpProtocolError('ACP_CLOSED', 'ACP connection closed.'));
+        if (pid !== null) {
+          await teardownPosixProcessGroup(pid, this.graceTermMs);
+        }
         return;
       }
       this.failAllPending(new AcpProtocolError('ACP_CLOSED', 'ACP connection closing.'));
 
-      // Escalation: EOF -> SIGTERM -> SIGKILL, awaiting actual child termination.
+      // Escalation: EOF -> SIGTERM -> SIGKILL, signaling the POSIX process group so descendant workers exit too.
       try {
         if (!child.stdin.destroyed) child.stdin.end();
       } catch {
         // Ignore.
       }
       const exitedAfterEof = await waitRace(this.exitPromise, this.graceEofMs);
-      if (exitedAfterEof || this.exited) return;
-
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // Ignore if already dead.
+      if (exitedAfterEof || this.exited) {
+        if (pid !== null) {
+          await teardownPosixProcessGroup(pid, this.graceTermMs);
+        }
+        return;
       }
+
+      signalChildProcess(child, 'SIGTERM');
       const exitedAfterTerm = await waitRace(this.exitPromise, this.graceTermMs);
-      if (exitedAfterTerm || this.exited) return;
-
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // Ignore.
+      if (exitedAfterTerm || this.exited) {
+        if (pid !== null) {
+          await teardownPosixProcessGroup(pid, 200);
+        }
+        return;
       }
+
+      signalChildProcess(child, 'SIGKILL');
       await waitRace(this.exitPromise, 500);
+      if (pid !== null) {
+        await teardownPosixProcessGroup(pid, 100);
+      }
     })();
     return this.closePromise;
   }

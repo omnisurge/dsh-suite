@@ -101,6 +101,33 @@ export function normalizeOcrConfig(value:unknown):OcrConfig{
   maxPages:Number.isInteger(pages)&&pages>=1&&pages<=200?pages:DEFAULT_OCR_CONFIG.maxPages,
  };
 }
+function unwrapVolatile(value:unknown):unknown{
+ const wrapper=value!==null&&typeof value==='object'?value as Record<PropertyKey,unknown>:null;
+ const read=wrapper!==null&&VOLATILE_WRITE in wrapper?wrapper.get:undefined;
+ return typeof read==='function'?read.call(wrapper):value;
+}
+function asRecord(value:unknown):Record<string,unknown>|null{
+ const unwrapped=unwrapVolatile(value);
+ return unwrapped!==null&&typeof unwrapped==='object'&&!Array.isArray(unwrapped)?unwrapped as Record<string,unknown>:null;
+}
+/** ADR-151: resolve multimodal settings from the dedicated `omnisurge-multimodal` row (`config.multimodal`
+ * or flat keys) with per-field fallback to legacy `omnisurge-suite-development`'s `config.multimodal`. */
+export function resolveMultimodalConfig(ownConfig:unknown,legacyMultimodal?:unknown):OcrConfig{
+ const ownRoot=asRecord(ownConfig);
+ const own=ownRoot&&'multimodal' in ownRoot?asRecord(ownRoot.multimodal):ownRoot;
+ const legacy=asRecord(legacyMultimodal);
+ const pick=(key:keyof OcrConfig):unknown=>own&&own[key]!==undefined?own[key]:legacy?.[key];
+ return normalizeOcrConfig({
+  provider:pick('provider'),
+  secretIdRef:pick('secretIdRef'),
+  secretKeyRef:pick('secretKeyRef'),
+  baiduApiKeyRef:pick('baiduApiKeyRef'),
+  baiduSecretKeyRef:pick('baiduSecretKeyRef'),
+  mineruApiKeyRef:pick('mineruApiKeyRef'),
+  paddleOcrTokenRef:pick('paddleOcrTokenRef'),
+  maxPages:pick('maxPages'),
+ });
+}
 
 /** The cross-copy volatile protocol symbol: a `.volatile()` field resolves to a live reference whose
  * `get()` must be called for the current value, and the symbol is how every copy of cosmokit agrees on

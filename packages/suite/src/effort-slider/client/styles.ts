@@ -25,9 +25,9 @@ export const CSS = `
 }
 .omnieff-effort-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   padding: 0 2px;
   line-height: 1.2;
 }
@@ -36,11 +36,41 @@ export const CSS = `
   font-size: 12px;
   letter-spacing: .01em;
 }
+.omnieff-effort-head-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 .omnieff-effort-current {
   color: var(--omni-label-primary);
   font-size: 12px;
   font-weight: 600;
   letter-spacing: .01em;
+}
+.omnieff-skin-switch {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--omni-border, rgba(128, 128, 128, .24));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--omni-label-tertiary);
+  font: inherit;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+}
+.omnieff-skin-switch:hover {
+  color: var(--omni-label-primary);
+  border-color: var(--omni-brand);
+  background: color-mix(in srgb, var(--omni-brand) 10%, transparent);
+}
+.omnieff-skin-switch:focus-visible {
+  outline: 2px solid var(--omni-brand);
+  outline-offset: 1px;
 }
 .omnieff-effort-slider {
   --omnieff-progress: 50%;
@@ -198,19 +228,45 @@ export const CSS = `
   background-image: url("${CHIBI_STRIP}");
   background-repeat: no-repeat;
   background-position: 0 0;
-  background-size: 800% 100%;
+  background-size: 900% 100%;
   box-shadow: none !important;
   filter:
     drop-shadow(0 1px 1px rgba(0, 0, 0, .28))
     drop-shadow(0 0 5px rgba(92, 105, 255, .34));
-  animation: omnieff-chibi-run 720ms step-end infinite;
+  animation: omnieff-chibi-run var(--omnieff-chibi-dur, 560ms) step-end infinite;
   transform-origin: 50% 68%;
 }
-.omnieff-effort.is-chibi.is-dragging .omnieff-effort-knob {
-  animation-duration: 420ms;
+.omnieff-effort.is-chibi .omnieff-effort-slider[data-chibi-pace="idle"] .omnieff-effort-knob {
+  animation: none;
+  background-position: 0 0;
+}
+.omnieff-effort.is-chibi .omnieff-effort-slider[data-chibi-pace="slow"] .omnieff-effort-knob {
+  --omnieff-chibi-dur: 760ms;
+}
+.omnieff-effort.is-chibi .omnieff-effort-slider[data-chibi-pace="medium"] .omnieff-effort-knob {
+  --omnieff-chibi-dur: 560ms;
+}
+.omnieff-effort.is-chibi .omnieff-effort-slider[data-chibi-pace="fast"] .omnieff-effort-knob {
+  --omnieff-chibi-dur: 400ms;
+}
+.omnieff-effort.is-chibi.is-dragging .omnieff-effort-slider:not([data-chibi-pace="idle"]) .omnieff-effort-knob {
+  animation-duration: 340ms;
   filter:
     drop-shadow(0 2px 1px rgba(0, 0, 0, .28))
     drop-shadow(0 0 8px rgba(87, 137, 255, .68));
+}
+.omnieff-effort.is-custom-skin .omnieff-effort-knob {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  height: auto;
+  min-width: 28px;
+  min-height: 28px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none !important;
 }
 .omnieff-effort-input {
   position: absolute;
@@ -643,13 +699,14 @@ body:not([data-ds-dark-theme]) .omnieff-effort.is-dragging .omnieff-effort-knob 
   50% { box-shadow: inset 0 1px 0 rgba(255,255,255,.96), inset 0 0 0 1px rgba(31,102,190,.22), 0 0 19px rgba(31,105,201,.24); }
 }
 @keyframes omnieff-chibi-run {
-  0% { background-position: 14.285714% 0; }
-  14.285714% { background-position: 28.571429% 0; }
-  28.571429% { background-position: 42.857143% 0; }
-  42.857143% { background-position: 57.142857% 0; }
-  57.142857% { background-position: 71.428571% 0; }
-  71.428571% { background-position: 85.714286% 0; }
-  85.714286%, 100% { background-position: 100% 0; }
+  0% { background-position: 12.5% 0; }
+  12.5% { background-position: 25% 0; }
+  25% { background-position: 37.5% 0; }
+  37.5% { background-position: 50% 0; }
+  50% { background-position: 62.5% 0; }
+  62.5% { background-position: 75% 0; }
+  75% { background-position: 87.5% 0; }
+  87.5%, 100% { background-position: 100% 0; }
 }
 .omnieff-adapt {
   padding: 10px 14px 12px;

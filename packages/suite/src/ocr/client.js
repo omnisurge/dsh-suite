@@ -6,13 +6,14 @@ import {fillTemplate as fill} from '../shared/client-copy.js';
 import {unwrapRemoteResult as unwrap} from '../shared/client-remote.js';
 import {DiagnosticDisclosure} from '../shared/DiagnosticDisclosure.js';
 import {CREDENTIAL_SAVE_BLOCKED,CREDENTIAL_SAVE_EMPTY,CREDENTIAL_SAVE_FAILED,CREDENTIAL_SAVE_OK,CREDENTIAL_SAVE_PARTIAL,credentialRolesText,saveCredentialRoles} from '../credential-save.js';
+import {multimodalBadgeForCapabilities,registerCapabilityOnContext} from '../suite/capability-overview.js';
 
 /** The multimodal capability card. The host draws the outer settings card; this component is its body.
  * Supplier selection belongs to the agent at recognition time; the card only configures which suppliers
  * are connected and holds their credentials. */
 export const inject=['slots','locale','remote','remote.credentials'];
 const NS='omnisurge.ocr';
-const REMOTE='omnisurgeSuiteDev';
+const REMOTE='omnisurgeMultimodal';
 const ROOT='omni-ui-tokens omni-ui-stack';
 const PROVIDER_LINKS={
  tencent:{service:'https://console.cloud.tencent.com/ocr/general',keys:'https://console.cloud.tencent.com/cam/capi'},
@@ -115,6 +116,13 @@ const countReady=providerStates=>{
  return {total:list.length,ready,missing:Math.max(0,list.length-ready)};
 };
 export function OcrCard({t,wire,view}){
+ const mountedRef=React.useRef(true);
+ React.useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;};},[]);
+ const [livenessEpoch,setLivenessEpoch]=React.useState(()=>wire?.liveness?.getSnapshot?.()?.epoch??0);
+ const [hostActive,setHostActive]=React.useState(()=>{
+  const snap=wire?.liveness?.getSnapshot?.();
+  return !snap||!snap.tracked||snap.active===true;
+ });
  const [caps,setCaps]=React.useState(null);
  const [docCaps,setDocCaps]=React.useState(null);
  const [docPhase,setDocPhase]=React.useState(()=>view==='summary'&&typeof wire?.documentParseCapabilities==='function'?'loading':'absent');
@@ -131,10 +139,28 @@ export function OcrCard({t,wire,view}){
  const [tests,setTests]=React.useState({});
  const [toggling,setToggling]=React.useState(false);
  React.useEffect(()=>{
+  const liveness=wire?.liveness;
+  if(!liveness||typeof liveness.subscribe!=='function')return undefined;
+  const sync=()=>{
+   const snap=liveness.getSnapshot();
+   const active=!snap.tracked||snap.active===true;
+   setHostActive(active);
+   setLivenessEpoch(snap.epoch);
+   if(!active){
+    setCaps(null);setDocCaps(null);setIssue('loadFailed');setLoadCode('OCR_NAMESPACE_UNAVAILABLE');setLoadPhase('failed');
+    setDocPhase(view==='summary'&&typeof wire?.documentParseCapabilities==='function'?'failed':'absent');
+    setExpanded(null);setDrafts({});setSave(null);setSaveNotice(null);
+   }
+  };
+  sync();
+  return liveness.subscribe(sync);
+ },[wire,view]);
+ React.useEffect(()=>{
+  if(!hostActive)return undefined;
   let cancelled=false;
   wire.capabilities().then(value=>{if(!cancelled){setCaps(value);setIssue(null);setLoadCode(null);setLoadPhase('ready');}},failure=>{if(!cancelled){setIssue('loadFailed');setLoadCode(failure&&failure.code?String(failure.code):null);setLoadPhase('failed');}});
   return()=>{cancelled=true;};
- },[wire]);
+ },[wire,hostActive,livenessEpoch]);
  React.useEffect(()=>{
   if(view!=='summary')return undefined;
   if(typeof wire?.documentParseCapabilities!=='function'){
@@ -142,6 +168,7 @@ export function OcrCard({t,wire,view}){
    setDocPhase('absent');
    return undefined;
   }
+  if(!hostActive)return undefined;
   let cancelled=false;
   setDocPhase('loading');
   wire.documentParseCapabilities().then(
@@ -149,13 +176,13 @@ export function OcrCard({t,wire,view}){
    ()=>{if(!cancelled){setDocCaps(null);setDocPhase('failed');}},
   );
   return()=>{cancelled=true;};
- },[wire,view]);
+ },[wire,view,hostActive,livenessEpoch]);
  React.useEffect(()=>{
-  if(view==='summary'||typeof wire?.recentImages!=='function')return undefined;
+  if(view==='summary'||!hostActive||typeof wire?.recentImages!=='function')return undefined;
   let cancelled=false;
   wire.recentImages().then(value=>{if(!cancelled&&Array.isArray(value))setSamples(value);}).catch(()=>{});
   return()=>{cancelled=true;};
- },[wire,view]);
+ },[wire,view,hostActive,livenessEpoch]);
  const loadText=()=>loadCode==='OCR_NAMESPACE_UNAVAILABLE'?t('loadFailedNamespace'):loadCode===null?t('loadFailed'):t('loadFailedCode');
  if(view==='summary'){
   const hwCounts=countReady(caps?.providerStates);
@@ -178,13 +205,16 @@ export function OcrCard({t,wire,view}){
   return React.createElement('p',{className:'omni-ui-hint','data-testid':'ocr-summary'},line);
  }
  const providers=caps&&Array.isArray(caps.providers)&&caps.providers.length>0?caps.providers:[{id:caps?.provider??'tencent',displayKey:'providerTencent',channels:['accurate','handwriting']}];
- const states=caps?.providerStates??{};
  const providerName=option=>{
   const key=option.displayKey??(option.id==='baidu'?'providerBaidu':'providerTencent');
   const translated=t(key);
   return translated===key?(option.id==='baidu'?t('providerBaidu'):t('providerTencent')):translated;
  };
- const providerState=option=>states[option.id]??(option.id===(caps?.provider??'tencent')&&caps?{id:option.id,refs:caps.refs??{},configured:caps.configured===true,credentials:caps.credentials??null,usage:caps.usage??null}:null);
+ const resolveProviderState=(snapshot,option)=>{
+  const map=snapshot?.providerStates??{};
+  return map[option.id]??(option.id===(snapshot?.provider??'tencent')&&snapshot?{id:option.id,refs:snapshot.refs??{},configured:snapshot.configured===true,credentials:snapshot.credentials??null,usage:snapshot.usage??null}:null);
+ };
+ const providerState=option=>resolveProviderState(caps,option);
  const setDraft=(provider,role,value)=>setDrafts(current=>({...current,[provider]:{...(current[provider]??{}),[role]:value}}));
  const cancelCredentialForm=providerId=>{
   setExpanded(null);
@@ -195,9 +225,50 @@ export function OcrCard({t,wire,view}){
   const state=providerState(option);
   setSaveNotice(null);
   if(state===null){setSave({provider:option.id,phase:'failed'});setSaveNotice({tone:'err',text:t('saveFailed')});return;}
-  const entries=Object.entries(state.refs).map(([role,ref])=>({role,ref,value:drafts[option.id]?.[role]}));
+  const initialEntries=Object.entries(state.refs).map(([role,ref])=>({role,ref,value:drafts[option.id]?.[role]}));
+  if(initialEntries.every(item=>typeof item.value!=='string'||item.value.trim().length===0)){
+   setSave({provider:option.id,phase:'failed',code:'EMPTY'});setSaveNotice({tone:'err',text:t('saveEmpty')});return;
+  }
+  const startEpoch=wire?.liveness?.getSnapshot?.()?.epoch??null;
   setSave({provider:option.id,phase:'busy'});
-  const outcome=await saveCredentialRoles(entries,{describe:wire.describeCredentials,set:wire.set});
+  let freshCaps;
+  try{
+   freshCaps=await wire.capabilities();
+   if(!mountedRef.current)return;
+   setCaps(freshCaps);setIssue(null);setLoadCode(null);setLoadPhase('ready');
+  }catch(failure){
+   if(!mountedRef.current)return;
+   setCaps(null);setIssue('loadFailed');setLoadCode(failure&&failure.code?String(failure.code):null);setLoadPhase('failed');
+   setExpanded(null);setDrafts({});setSave(null);setSaveNotice(null);
+   return;
+  }
+  const freshState=resolveProviderState(freshCaps,option);
+  if(freshState===null){setSave({provider:option.id,phase:'failed'});setSaveNotice({tone:'err',text:t('saveFailed')});return;}
+  const entries=Object.entries(freshState.refs??{}).map(([role,ref])=>({role,ref,value:drafts[option.id]?.[role]}));
+  const beforeWrite=async entry=>{
+   if(!mountedRef.current)throw Object.assign(new Error('OCR_CARD_UNMOUNTED'),{code:'OCR_CARD_UNMOUNTED',reason:'UNMOUNTED'});
+   const snap=wire?.liveness?.getSnapshot?.();
+   if(snap&&snap.tracked&&(!snap.active||snap.epoch!==startEpoch)){
+    throw Object.assign(new Error('OCR_NAMESPACE_UNAVAILABLE'),{code:'OCR_NAMESPACE_UNAVAILABLE',reason:'HOST_UNAVAILABLE'});
+   }
+   const verifiedCaps=await wire.capabilities();
+   if(!mountedRef.current)throw Object.assign(new Error('OCR_CARD_UNMOUNTED'),{code:'OCR_CARD_UNMOUNTED',reason:'UNMOUNTED'});
+   const postSnap=wire?.liveness?.getSnapshot?.();
+   if(postSnap&&postSnap.tracked&&(!postSnap.active||postSnap.epoch!==startEpoch)){
+    throw Object.assign(new Error('OCR_NAMESPACE_UNAVAILABLE'),{code:'OCR_NAMESPACE_UNAVAILABLE',reason:'HOST_UNAVAILABLE'});
+   }
+   const verifiedState=resolveProviderState(verifiedCaps,option);
+   if(!verifiedState||verifiedState.refs?.[entry.role]!==entry.ref){
+    throw Object.assign(new Error('OCR_CREDENTIAL_REF_CHANGED'),{code:'OCR_CREDENTIAL_REF_CHANGED',reason:'REF_CHANGED'});
+   }
+  };
+  const outcome=await saveCredentialRoles(entries,{describe:wire.describeCredentials,set:wire.set,beforeWrite});
+  if(!mountedRef.current)return;
+  if(outcome.hostUnavailable===true&&outcome.status!==CREDENTIAL_SAVE_PARTIAL){
+   setCaps(null);setIssue('loadFailed');setLoadCode(outcome.code??'OCR_NAMESPACE_UNAVAILABLE');setLoadPhase('failed');
+   setExpanded(null);setDrafts({});setSave(null);setSaveNotice(null);
+   return;
+  }
   if(outcome.status===CREDENTIAL_SAVE_EMPTY){setSave({provider:option.id,phase:'failed',code:'EMPTY'});setSaveNotice({tone:'err',text:t('saveEmpty')});return;}
   if(outcome.status===CREDENTIAL_SAVE_BLOCKED){
    setSave({provider:option.id,phase:'failed',code:'PRECHECK',roles:outcome.blockedRoles});
@@ -209,7 +280,19 @@ export function OcrCard({t,wire,view}){
    setSaveNotice({tone:'err',text:fill(t('saveFailedRole'),{role:roleLabel(outcome.failedRole)})});
    return;
   }
-  const refresh=async()=>{try{const next=await wire.capabilities();setCaps(next);}catch{}};
+  const refresh=async()=>{
+   try{
+    const next=await wire.capabilities();
+    if(!mountedRef.current)return false;
+    setCaps(next);setIssue(null);setLoadCode(null);setLoadPhase('ready');
+    return true;
+   }catch(failure){
+    if(!mountedRef.current)return false;
+    setCaps(null);setIssue('loadFailed');setLoadCode(failure&&failure.code?String(failure.code):null);setLoadPhase('failed');
+    setExpanded(null);setDrafts({});setSave(null);
+    return false;
+   }
+  };
   if(outcome.status===CREDENTIAL_SAVE_PARTIAL){
    setSave({provider:option.id,phase:'partial',roles:outcome.savedRoles,failedRole:outcome.failedRole});
    setSaveNotice({tone:'err',text:fill(t('savePartial'),{saved:credentialRolesText(outcome.savedRoles,roleLabel),failed:roleLabel(outcome.failedRole)})});
@@ -219,7 +302,8 @@ export function OcrCard({t,wire,view}){
    return;
   }
   if(outcome.status===CREDENTIAL_SAVE_OK){
-   await refresh();
+   const refreshed=await refresh();
+   if(!refreshed||!mountedRef.current)return;
    const savedText=fill(t('saveDoneRoles'),{roles:credentialRolesText(outcome.savedRoles,roleLabel)});
    setDrafts(current=>({...current,[option.id]:{}}));setSave({provider:option.id,phase:'done'});setSaveNotice({tone:'ok',text:savedText});setExpanded(null);
    showToast({tone:'ok',kind:'ocr-credentials-'+option.id,text:savedText,closeLabel:t('closeToast')});
@@ -355,15 +439,29 @@ const unwrapWireResult=result=>{
   });
  }
 };
-export function createOcrWire({namespace,credentials,readTimeoutMs=CLIENT_READ_TIMEOUT_MS,actionTimeoutMs=CLIENT_ACTION_TIMEOUT_MS}){
- const remote=()=>{const value=typeof namespace==='function'?namespace():namespace;if(value===undefined||value===null)throw Object.assign(new Error('OCR_NAMESPACE_UNAVAILABLE'),{code:'OCR_NAMESPACE_UNAVAILABLE'});return value;};
+const LIVENESS_BACKOFF_MS=[250,500,1000,2000];
+export function createOcrWire({namespace,credentials,liveness=null,readTimeoutMs=CLIENT_READ_TIMEOUT_MS,actionTimeoutMs=CLIENT_ACTION_TIMEOUT_MS}){
+ const remote=()=>{
+  const snap=liveness?.getSnapshot?.();
+  if(snap&&snap.tracked&&snap.active!==true)throw Object.assign(new Error('OCR_NAMESPACE_UNAVAILABLE'),{code:'OCR_NAMESPACE_UNAVAILABLE'});
+  const value=typeof namespace==='function'?namespace():namespace;
+  if(value===undefined||value===null)throw Object.assign(new Error('OCR_NAMESPACE_UNAVAILABLE'),{code:'OCR_NAMESPACE_UNAVAILABLE'});
+  return value;
+ };
  const credential=()=>{if(credentials===undefined||credentials===null||typeof credentials.set!=='function')throw Object.assign(new Error('OCR_CREDENTIALS_UNAVAILABLE'),{code:'OCR_CREDENTIALS_UNAVAILABLE'});return credentials;};
  const call=async(operation,task,timeoutMs)=>unwrapWireResult(await withTimeout(task,timeoutMs,{code:'OCR_REMOTE_TIMEOUT',message:'OCR_REMOTE_TIMEOUT '+operation}));
  const json=async(...args)=>JSON.parse(JSON.stringify(await call(...args)));
  const setCredential=async(reference,value)=>{await call('credential-set',()=>credential().set(reference,value),actionTimeoutMs);};
  return {
+  liveness,
   capabilities:()=>json('capabilities',()=>remote().ocrCapabilities(),readTimeoutMs),
-  recentImages:async()=>{const value=typeof namespace==='function'?namespace():namespace;if(value===undefined||value===null||typeof value.ocrRecentImages!=='function')return [];return json('recentImages',()=>value.ocrRecentImages(),readTimeoutMs);},
+  recentImages:async()=>{
+   const snap=liveness?.getSnapshot?.();
+   if(snap&&snap.tracked&&snap.active!==true)return [];
+   const value=typeof namespace==='function'?namespace():namespace;
+   if(value===undefined||value===null||typeof value.ocrRecentImages!=='function')return [];
+   return json('recentImages',()=>value.ocrRecentImages(),readTimeoutMs);
+  },
   recognize:input=>json('recognize',()=>remote().ocrRecognize(input),actionTimeoutMs),
   set:setCredential,
   setCredential,
@@ -378,13 +476,133 @@ export function apply(ctx){
  ctx.effect(()=>ctx.locale.register(NS,{en,zh}),'omnisurge: OCR card locale');
  ctx.effect(()=>{injectStyles();},'omnisurge: OCR card token sheet');
  const namespaceRef={current:null};
+ const livenessListeners=new Set();
+ let tracked=false,active=true,epoch=0;
+ const liveness={
+  getSnapshot:()=>({tracked,active,epoch}),
+  subscribe:listener=>{livenessListeners.add(listener);return()=>{livenessListeners.delete(listener);};},
+ };
+ const notifyLiveness=()=>{for(const listener of [...livenessListeners])listener();};
+ const setLiveness=(nextTracked,nextActive)=>{
+  const changed=tracked!==nextTracked||active!==nextActive;
+  tracked=nextTracked;
+  active=nextActive;
+  if(changed){
+   epoch+=1;
+   notifyLiveness();
+  }
+ };
+ let capDispose=null;
+ const disposeHandle=handle=>{
+  if(typeof handle==='function')handle();
+  else if(handle&&typeof handle.dispose==='function')handle.dispose();
+ };
+ const syncCapability=()=>{
+  const shouldMount=!tracked||active;
+  if(shouldMount){
+   if(!capDispose){
+    capDispose=registerCapabilityOnContext(ctx,{id:'multimodal',order:60,titleKey:'capMultimodalTitle',entryKey:'capMultimodalEntry',resolveBadge:({multimodal})=>multimodalBadgeForCapabilities(multimodal)});
+   }
+  }else if(capDispose){
+   const d=capDispose;capDispose=null;disposeHandle(d);
+  }
+ };
  ctx.effect(()=>{
-  const scoped=ctx.inject(['remote','remote.omnisurgeSuiteDev'],inner=>{namespaceRef.current=inner.remote[REMOTE];return()=>{namespaceRef.current=null;};});
-  return()=>{namespaceRef.current=null;void scoped.dispose();};
+  syncCapability();
+  const stop=liveness.subscribe(syncCapability);
+  return()=>{stop();if(capDispose){const d=capDispose;capDispose=null;disposeHandle(d);}};
+ },'omnisurge: multimodal capability');
+ ctx.effect(()=>{
+  let stopped=false,streamAbort=null,activeStream=null,retryTimer=null,retryAttempt=0,stopReset=null;
+  const stopStream=()=>{
+   if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null;}
+   if(streamAbort){streamAbort.abort();streamAbort=null;}
+   if(activeStream){
+    try{activeStream.dispose?.();}catch{/* Ignore stream cleanup errors */}
+    activeStream=null;
+   }
+  };
+  const scheduleReconnect=ns=>{
+   if(stopped||namespaceRef.current!==ns||retryTimer!==null)return;
+   const delay=LIVENESS_BACKOFF_MS[Math.min(retryAttempt,LIVENESS_BACKOFF_MS.length-1)];
+   retryAttempt+=1;
+   retryTimer=setTimeout(()=>{retryTimer=null;if(!stopped&&namespaceRef.current===ns)startStream(ns);},delay);
+   retryTimer?.unref?.();
+  };
+  const startStream=ns=>{
+   stopStream();
+   if(stopped||namespaceRef.current!==ns||typeof ns.followMultimodalState!=='function')return;
+   const ctrl=new AbortController();
+   streamAbort=ctrl;
+   let stream;
+   try{stream=ns.followMultimodalState(ctrl.signal);activeStream=stream;}
+   catch{setLiveness(true,false);scheduleReconnect(ns);return;}
+   (async()=>{
+    try{
+     for await(const frame of stream){
+      if(stopped||ctrl.signal.aborted||streamAbort!==ctrl)return;
+      if(frame&&frame.active===true){retryAttempt=0;setLiveness(true,true);}
+      else setLiveness(true,false);
+     }
+    }catch{
+     // Stream ended or Host row disabled; withdraw card and retry while mounted.
+    }finally{
+     if(activeStream===stream){
+      try{stream.dispose?.();}catch{/* Ignore stream cleanup errors */}
+      activeStream=null;
+     }
+     if(streamAbort===ctrl){
+      setLiveness(true,false);
+      streamAbort=null;
+      if(!stopped&&namespaceRef.current===ns)scheduleReconnect(ns);
+     }
+    }
+   })();
+  };
+  const scoped=ctx.inject(['remote','remote.omnisurgeMultimodal'],inner=>{
+   const ns=inner.remote[REMOTE]??null;
+   namespaceRef.current=ns;
+   if(ns&&typeof ns.followMultimodalState==='function'){
+    retryAttempt=0;
+    setLiveness(true,false);
+    startStream(ns);
+    stopReset=typeof ctx.on==='function'?ctx.on('connection/reset',()=>{
+     if(!stopped&&namespaceRef.current===ns){retryAttempt=0;startStream(ns);}
+    }):null;
+   }
+   return()=>{
+    stopReset?.();stopReset=null;
+    stopStream();
+    if(namespaceRef.current===ns)namespaceRef.current=null;
+    if(tracked)setLiveness(true,false);
+   };
+  });
+  return()=>{
+   stopped=true;
+   stopReset?.();stopReset=null;
+   stopStream();
+   namespaceRef.current=null;
+   livenessListeners.clear();
+   void scoped.dispose();
+  };
  },'omnisurge: hold the OCR Remote namespace while the Host serves it');
  ctx.inject(['slots','locale','remote','remote.credentials'],inner=>{
   const t=inner.locale.bind(NS);
-  const wire=createOcrWire({namespace:()=>namespaceRef.current,credentials:inner.remote.credentials});
-  registerSettingsPluginCard(inner,{id:NS,order:40,label:()=>t('title'),locale:NS,inject:()=>({t,wire})},OcrCard);
+  const wire=createOcrWire({namespace:()=>namespaceRef.current,credentials:inner.remote.credentials,liveness});
+  let cardDispose=null;
+  const syncCard=()=>{
+   const snap=liveness.getSnapshot();
+   const shouldMount=!snap.tracked||snap.active===true;
+   if(shouldMount){
+    if(!cardDispose){
+     cardDispose=registerSettingsPluginCard(inner,{id:NS,order:40,label:()=>t('title'),locale:NS,inject:()=>({t,wire})},OcrCard);
+    }
+   }else if(cardDispose){
+    const d=cardDispose;cardDispose=null;disposeHandle(d);
+   }
+  };
+  syncCard();
+  const stop=liveness.subscribe(syncCard);
+  return()=>{stop();if(cardDispose){const d=cardDispose;cardDispose=null;disposeHandle(d);}};
  });
 }

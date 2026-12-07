@@ -2803,13 +2803,33 @@ function truncateUtf8ToBytes(text: string, maxBytes: number): string {
   while (end < text.length && Buffer.byteLength(text.slice(0, end + 1), 'utf8') <= maxBytes) {
     end += 1;
   }
+  if (end > 0 && end < text.length) {
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) {
+      end -= 1;
+    }
+  }
   return text.slice(0, end);
 }
 
+const PREAMBLE_TRUNCATION_SUFFIX =
+  '\n... (legacy unstructured preamble truncated to prompt budget; inspect environment-notes.md or migrate to structured entries)';
+
+function capPreambleToPromptBudget(preamble: string): string {
+  if (Buffer.byteLength(preamble, 'utf8') <= ENVIRONMENT_NOTES_MAX_PROMPT_INDEX_BYTES) {
+    return preamble;
+  }
+  const room = Math.max(
+    0,
+    ENVIRONMENT_NOTES_MAX_PROMPT_INDEX_BYTES - Buffer.byteLength(PREAMBLE_TRUNCATION_SUFFIX, 'utf8'),
+  );
+  return (truncateUtf8ToBytes(preamble, room).trimEnd() + PREAMBLE_TRUNCATION_SUFFIX).trim();
+}
+
 function formatSectionFromDocument(doc: EnvironmentNotesDocument, activeProjectKey: string | null): string {
-  // Zero-entry compatibility (ADR-061 & native GUI tests): return trimmed preamble verbatim.
+  // Zero-entry compatibility (ADR-061 & native GUI tests): return trimmed preamble verbatim when within prompt budget.
   if (doc.entries.length === 0) {
-    return doc.preamble.trim();
+    return capPreambleToPromptBudget(doc.preamble.trim());
   }
 
   const preamble = doc.preamble.trim();
@@ -2820,7 +2840,7 @@ function formatSectionFromDocument(doc: EnvironmentNotesDocument, activeProjectK
   });
 
   if (visible.length === 0) {
-    return preamble;
+    return capPreambleToPromptBudget(preamble);
   }
 
   const pinnedEntries = visible.filter((entry) => entry.pinned);

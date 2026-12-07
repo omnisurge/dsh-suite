@@ -12,6 +12,7 @@
  * - Per-agent unlock sets are monotonic (addition-only) so sessions never experience `tool-removal` KV cache rebases.
  */
 import type { Context } from '@deepseek-ai/cordis';
+import limits from './limits.json' with { type: 'json' };
 import type { DisclosureStore } from './mcp-disclosure-store.js';
 import type {
   McpDisclosureMode,
@@ -30,6 +31,39 @@ export const MCP_PUBLIC_NAME_MAX_LENGTH = 64;
 export const MCP_PUBLIC_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const DISCLOSURE_SECTION_NAME = 'omnisurge:mcp-disclosure';
 export const DISCLOSURE_SECTION_ORDER = 3120;
+export const MCP_DISCLOSURE_MAX_PROMPT_BYTES = limits.maxMcpDisclosurePromptBytes;
+export const MCP_DISCLOSURE_HEADER_LINE = '# 按需加载的 MCP 服务器';
+export const MCP_DISCLOSURE_INTRO_LINE =
+  '以下 MCP 服务器当前处于按需披露状态，完整工具定义尚未载入以节省上下文：';
+export const MCP_DISCLOSURE_FOOTER_LINE =
+  '需要调用上述能力时，先使用 `mcp_search_tools` 按关键词或服务器检索工具名称与简述，再调用 `mcp_load_tools` 将目标服务器或工具加载到当前会话。';
+
+const DISCLOSURE_SERVER_LINE_PATTERN = /^- ([A-Za-z0-9_-]{1,32})（([1-9]\d*) 个工具）(?:：([^\n]+))?$/u;
+const DISCLOSURE_OMITTED_LINE_PATTERN =
+  /^\.\.\. \(\+([1-9]\d*) more on-demand MCP servers omitted; use mcp_search_tools to browse all\)$/u;
+
+export function isDisclosureServerLine(line: string): boolean {
+  const match = DISCLOSURE_SERVER_LINE_PATTERN.exec(line);
+  if (!match) return false;
+  const count = Number(match[2]);
+  if (!Number.isSafeInteger(count) || count < 1 || count > 0xffff_ffff) {
+    return false;
+  }
+  const purpose = match[3];
+  if (purpose !== undefined) {
+    if (purpose.length > MAX_PURPOSE_CHARS || foldSingleLine(purpose, MAX_PURPOSE_CHARS) !== purpose) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isDisclosureOmittedLine(line: string): boolean {
+  const match = DISCLOSURE_OMITTED_LINE_PATTERN.exec(line);
+  if (!match) return false;
+  const count = Number(match[1]);
+  return Number.isSafeInteger(count) && count >= 1 && count <= 0xffff_ffff;
+}
 
 const RESERVED_RUN_CODE = 'run_code';
 const DEFAULT_SEARCH_LIMIT = 20;
@@ -274,23 +308,55 @@ export function renderDisclosureSection(input: {
 }): string {
   const { evaluation, purposesByServer } = input;
   if (evaluation.unreadable !== undefined || !evaluation.summary.active) return '';
-  const lines: string[] = [
-    '# 按需加载的 MCP 服务器',
-    '以下 MCP 服务器当前处于按需披露状态，完整工具定义尚未载入以节省上下文：',
+  const headerLines: string[] = [
+    MCP_DISCLOSURE_HEADER_LINE,
+    MCP_DISCLOSURE_INTRO_LINE,
   ];
+  const serverLines: string[] = [];
   for (const serverName of evaluation.summary.hiddenServers) {
     const bucket = evaluation.byServer.get(serverName);
     const count = bucket?.tools.length ?? 0;
+    if (count <= 0) continue;
     const rawPurpose = purposesByServer?.[serverName];
     const purpose = foldSingleLine(rawPurpose, MAX_PURPOSE_CHARS);
     const line =
       purpose.length > 0
         ? `- ${serverName}（${count} 个工具）：${purpose}`
         : `- ${serverName}（${count} 个工具）`;
-    lines.push(line);
+    serverLines.push(line);
   }
-  lines.push('需要调用上述能力时，先使用 `mcp_search_tools` 按关键词或服务器检索工具名称与简述，再调用 `mcp_load_tools` 将目标服务器或工具加载到当前会话。');
-  return lines.join('\n');
+  const lineBytes = serverLines.map((line) => Buffer.byteLength(line, 'utf8'));
+  let allServerBytes = 0;
+  for (const b of lineBytes) allServerBytes += 1 + b;
+  const headerBytes =
+    Buffer.byteLength(MCP_DISCLOSURE_HEADER_LINE, 'utf8') +
+    1 +
+    Buffer.byteLength(MCP_DISCLOSURE_INTRO_LINE, 'utf8');
+  const footerBytes = Buffer.byteLength(MCP_DISCLOSURE_FOOTER_LINE, 'utf8');
+  if (headerBytes + allServerBytes + 1 + footerBytes <= MCP_DISCLOSURE_MAX_PROMPT_BYTES) {
+    return [...headerLines, ...serverLines, MCP_DISCLOSURE_FOOTER_LINE].join('\n');
+  }
+  let bestKeep = -1;
+  let keptServerBytes = 0;
+  for (let keep = 0; keep < serverLines.length; keep += 1) {
+    const omitted = serverLines.length - keep;
+    const omittedBytes = Buffer.byteLength(
+      `... (+${omitted} more on-demand MCP servers omitted; use mcp_search_tools to browse all)`,
+      'utf8',
+    );
+    if (headerBytes + keptServerBytes + 1 + omittedBytes + 1 + footerBytes <= MCP_DISCLOSURE_MAX_PROMPT_BYTES) {
+      bestKeep = keep;
+    } else {
+      break;
+    }
+    keptServerBytes += 1 + lineBytes[keep];
+  }
+  if (bestKeep >= 0) {
+    const omitted = serverLines.length - bestKeep;
+    const omittedLine = `... (+${omitted} more on-demand MCP servers omitted; use mcp_search_tools to browse all)`;
+    return [...headerLines, ...serverLines.slice(0, bestKeep), omittedLine, MCP_DISCLOSURE_FOOTER_LINE].join('\n');
+  }
+  return [...headerLines, MCP_DISCLOSURE_FOOTER_LINE].join('\n');
 }
 
 function sameSortedList(left: readonly string[], right: readonly string[]): boolean {

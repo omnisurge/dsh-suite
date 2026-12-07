@@ -235,6 +235,40 @@ export function effectiveEffortIndex(
   return Math.floor((levels.length - 1) / 2);
 }
 
+export type ChibiPace = 'idle' | 'slow' | 'medium' | 'fast';
+
+function isOffEffortId(id: string | undefined): boolean {
+  const normalized = id?.trim().toLowerCase();
+  return normalized === 'off' || normalized === 'none';
+}
+
+/**
+ * 思考强度档位 → 大肥鱼奔跑节奏：
+ * - `off` / `none` 原地静止（idle，定格站立帧 F0）；
+ * - 其余激活档位按区间均匀分摊为 slow / medium / fast 三档跑速，不硬编码模型档位列表。
+ */
+export function chibiPaceForEffort(
+  levels: readonly EffortLevel[],
+  index: number,
+): ChibiPace {
+  if (levels.length === 0) return 'idle';
+  const clamped = clampIndex(index, levels.length);
+  if (isOffEffortId(levels[clamped]?.id)) return 'idle';
+
+  const activeIndices: number[] = [];
+  for (let i = 0; i < levels.length; i += 1) {
+    if (!isOffEffortId(levels[i]?.id)) activeIndices.push(i);
+  }
+  const activeCount = activeIndices.length;
+  if (activeCount <= 1) return 'medium';
+  const activePos = activeIndices.indexOf(clamped);
+  if (activePos < 0) return 'idle';
+  const ratio = activePos / (activeCount - 1);
+  if (ratio < 1 / 3) return 'slow';
+  if (ratio <= 2 / 3) return 'medium';
+  return 'fast';
+}
+
 /** 指针横向位置 → 连续档位值（不做吸附，吸附在释放时）。 */
 export function rawFromClientX(
   bounds: { left: number; width: number },
@@ -247,6 +281,16 @@ export function rawFromClientX(
 
 /** Cordis service name provided by `effort-slider` for sibling plugins to extend the model seat. */
 export const EFFORT_SEAT_SERVICE = 'omnisurgeEffortSeat';
+
+/** Capability overview descriptor for the Thinking Effort surface (ADR-151 D3). */
+export const EFFORT_SLIDER_CAPABILITY = Object.freeze({
+  id: 'effort-slider',
+  order: 80,
+  titleKey: 'capEffortTitle',
+  entryKey: 'capEffortEntry',
+  badgeKey: 'capBadgeReady',
+  tone: 'ok',
+});
 
 export interface EffortSeatSelection {
   readonly provider: string;
@@ -317,9 +361,38 @@ export interface ModelSelectInterceptor {
   readonly intercept: (args: ModelSelectInterceptArgs) => Promise<ModelSelectInterceptOutcome>;
 }
 
+/** Built-in effort slider thumb skin identifiers. */
+export const DEFAULT_EFFORT_THUMB_SKIN_ID = 'chibi';
+export const CLASSIC_EFFORT_THUMB_SKIN_ID = 'classic';
+
+/** Live slider state passed to a custom effort thumb skin renderer. */
+export interface EffortThumbRenderProps {
+  readonly pace: ChibiPace;
+  readonly dragging: boolean;
+  readonly isTop: boolean;
+  readonly progress: number;
+  readonly effortId: string;
+}
+
+/** Pluggable effort slider character / thumb skin descriptor. */
+export interface EffortThumbSkin {
+  readonly id: string;
+  readonly label: string | { readonly zh: string; readonly en: string };
+  /** Lower values appear first in the switcher; registration order breaks ties. */
+  readonly priority?: number;
+  /** Optional class added to `.omnieff-effort` when this skin is active (e.g. `'is-chibi'`). */
+  readonly rootClassName?: string;
+  /** Optional custom React element rendered inside `.omnieff-effort-knob`. */
+  readonly renderThumb?: (props: EffortThumbRenderProps) => unknown;
+}
+
 export interface EffortSeatService {
   readonly registerEffortProvider: (provider: EffortControlProvider) => () => void;
   readonly registerSelectInterceptor: (interceptor: ModelSelectInterceptor) => () => void;
+  readonly registerThumbSkin: (skin: EffortThumbSkin) => () => void;
+  readonly listThumbSkins: () => readonly EffortThumbSkin[];
+  readonly getActiveThumbSkinId: () => string;
+  readonly setActiveThumbSkinId: (skinId: string) => void;
 }
 
 export interface EffortSeatRegistry {
@@ -333,6 +406,10 @@ export interface EffortSeatRegistry {
   readonly runSelectInterceptors: (
     args: ModelSelectInterceptArgs,
   ) => Promise<ModelSelectInterceptOutcome>;
+  readonly listThumbSkins: () => readonly EffortThumbSkin[];
+  readonly getActiveThumbSkinId: () => string;
+  readonly setActiveThumbSkinId: (skinId: string) => void;
+  readonly resolveThumbSkin: (preferredId?: string) => EffortThumbSkin | null;
   readonly clear: () => void;
 }
 
@@ -340,10 +417,13 @@ export interface EffortSeatRegistry {
  * Create a context-scoped `omnisurgeEffortSeat` registry owned by one `apply(ctx)` instance.
  * Multiple Cordis Contexts and HMR reloads stay completely isolated with zero global state.
  */
-export function createEffortSeatRegistry(): EffortSeatRegistry {
+export function createEffortSeatRegistry(initialActiveSkinId = DEFAULT_EFFORT_THUMB_SKIN_ID): EffortSeatRegistry {
   let revision = 0;
   let disposed = false;
   let nextOrder = 0;
+  let activeSkinId = typeof initialActiveSkinId === 'string' && initialActiveSkinId.trim()
+    ? initialActiveSkinId.trim()
+    : DEFAULT_EFFORT_THUMB_SKIN_ID;
   const listeners = new Set<() => void>();
   const effortProviders = new Map<
     string,
@@ -352,6 +432,10 @@ export function createEffortSeatRegistry(): EffortSeatRegistry {
   const selectInterceptors = new Map<
     string,
     { readonly interceptor: ModelSelectInterceptor; readonly order: number }
+  >();
+  const thumbSkins = new Map<
+    string,
+    Array<{ readonly skin: EffortThumbSkin; readonly order: number }>
   >();
 
   const notify = (): void => {
@@ -363,6 +447,28 @@ export function createEffortSeatRegistry(): EffortSeatRegistry {
         // Isolate subscriber render errors.
       }
     }
+  };
+
+  const listThumbSkins = (): readonly EffortThumbSkin[] => {
+    if (disposed || thumbSkins.size === 0) return [];
+    const activeEntries: Array<{ readonly skin: EffortThumbSkin; readonly order: number }> = [];
+    for (const stack of thumbSkins.values()) {
+      const top = stack[stack.length - 1];
+      if (top) activeEntries.push(top);
+    }
+    return activeEntries
+      .sort((a, b) => (a.skin.priority ?? 0) - (b.skin.priority ?? 0) || a.order - b.order)
+      .map((entry) => entry.skin);
+  };
+
+  const getActiveThumbSkinId = (): string => activeSkinId;
+
+  const setActiveThumbSkinId = (skinId: string): void => {
+    if (disposed || typeof skinId !== 'string') return;
+    const trimmed = skinId.trim();
+    if (!trimmed || trimmed === activeSkinId) return;
+    activeSkinId = trimmed;
+    notify();
   };
 
   const service: EffortSeatService = {
@@ -441,6 +547,40 @@ export function createEffortSeatRegistry(): EffortSeatRegistry {
         }
       };
     },
+
+    registerThumbSkin(skin) {
+      if (disposed || !skin || typeof skin.id !== 'string' || !skin.id.trim()) {
+        return () => undefined;
+      }
+      const normalizedId = skin.id.trim();
+      const normalizedSkin: EffortThumbSkin = normalizedId === skin.id ? skin : { ...skin, id: normalizedId };
+      const entry = { skin: normalizedSkin, order: nextOrder++ };
+      const stack = thumbSkins.get(normalizedId);
+      if (stack) {
+        stack.push(entry);
+      } else {
+        thumbSkins.set(normalizedId, [entry]);
+      }
+      notify();
+      let cleaned = false;
+      return () => {
+        if (cleaned) return;
+        cleaned = true;
+        const currentStack = thumbSkins.get(normalizedId);
+        if (!currentStack) return;
+        const idx = currentStack.indexOf(entry);
+        if (idx < 0) return;
+        currentStack.splice(idx, 1);
+        if (currentStack.length === 0) {
+          thumbSkins.delete(normalizedId);
+        }
+        notify();
+      };
+    },
+
+    listThumbSkins,
+    getActiveThumbSkinId,
+    setActiveThumbSkinId,
   };
 
   return {
@@ -490,6 +630,19 @@ export function createEffortSeatRegistry(): EffortSeatRegistry {
       }
       return { handled: false };
     },
+    listThumbSkins,
+    getActiveThumbSkinId,
+    setActiveThumbSkinId,
+    resolveThumbSkin(preferredId) {
+      if (disposed || thumbSkins.size === 0) return null;
+      const targetId = typeof preferredId === 'string' && preferredId.trim()
+        ? preferredId.trim()
+        : activeSkinId;
+      const stack = thumbSkins.get(targetId);
+      const matched = stack && stack.length > 0 ? stack[stack.length - 1] : undefined;
+      if (matched) return matched.skin;
+      return listThumbSkins()[0] ?? null;
+    },
     clear() {
       disposed = true;
       for (const entry of effortProviders.values()) {
@@ -503,6 +656,7 @@ export function createEffortSeatRegistry(): EffortSeatRegistry {
       }
       effortProviders.clear();
       selectInterceptors.clear();
+      thumbSkins.clear();
       notify();
       listeners.clear();
     },

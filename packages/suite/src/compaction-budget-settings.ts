@@ -25,8 +25,6 @@ export function parseBudgetPolicy(config: unknown): ResolvedBudgetPolicy {
   if (config === null || typeof config !== 'object' || Array.isArray(config)) fail();
   const input = config as Record<string, unknown>;
   if (![Object.prototype, null].includes(Object.getPrototypeOf(input))) fail();
-  const allowed = ['enabled', 'checkpointTokens', 'safetyTokens', 'timeoutMs', 'idleTimeoutMs', 'adaptiveBudget', 'fallbackProvider', 'fallbackModel', 'compactionReasoningEffort'];
-  if (Reflect.ownKeys(input).some(key => typeof key !== 'string' || !allowed.includes(key))) fail();
   if (input.enabled !== undefined && typeof input.enabled !== 'boolean') fail();
   const defaults = {
     checkpointTokens: 2048,
@@ -107,9 +105,10 @@ const VOLATILE_WRITE = Symbol.for('cosmokit.volatile.write');
 /** Capture all live references synchronously before any operation can await. No cached policy. */
 export function snapshotBudgetPolicy(config: unknown): ResolvedBudgetPolicy {
   if (config === null || typeof config !== 'object' || Array.isArray(config)) return parseBudgetPolicy(config);
+  if (![Object.prototype, null].includes(Object.getPrototypeOf(config))) return parseBudgetPolicy(config);
   const plain: Record<string, unknown> = {};
-  for (const key of Reflect.ownKeys(config)) {
-    if (typeof key !== 'string') throw new Error('COMPACTION_BUDGET_CONFIG');
+  for (const key of ['enabled', ...FIELDS] as const) {
+    if (!Object.hasOwn(config, key)) continue;
     const raw = Reflect.get(config, key);
     plain[key] = raw !== null && typeof raw === 'object' && VOLATILE_WRITE in raw
       ? (raw as { get(): unknown }).get() : raw;

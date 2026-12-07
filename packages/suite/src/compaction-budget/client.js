@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ActionGroup, Banner, Button, ConfigPage, Disclosure, Field, NumberInput, Select, StatusLine, Switch, injectStyles, latestRefresh, registerSettingsPluginCard, showToast, watchCatalog } from '@omnisurge/dsh-ui';
 import { withTimeout } from '../remote-timeout.js';
 import { assertRemoteEnvelope } from '../shared/client-remote.js';
+import { registerCapabilityOnContext } from '../suite/capability-overview.js';
 
 const NS = 'omnisurge-compaction-budget';
 const CORE_FIELDS = ['checkpointTokens', 'safetyTokens', 'timeoutMs'];
@@ -617,6 +618,7 @@ function BudgetPage({ t, budgetForm: form, mirror, schema, refresh, owner }) {
 
 export function applyCompactionBudgetCard(ctx) {
   ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'summary settings locale');
+  ctx.effect(() => registerCapabilityOnContext(ctx, { id: 'compaction-budget', order: 90, titleKey: 'capBudgetTitle', entryKey: 'capBudgetEntry' }), 'summary settings capability');
   ctx.effect(() => { injectStyles(); }, 'summary settings controls');
   const readSuiteDev = () => {
     try {

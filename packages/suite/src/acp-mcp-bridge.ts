@@ -6,13 +6,16 @@ import { projectToolSchema } from '@deepseek-ai/dsh-tools';
 import { ToolExecutionPipeline, executeToolBatch } from '@deepseek-ai/dsh-tools/pipeline';
 import type { AcpMcpServerEntry } from './acp-protocol.js';
 import {
-  ACP_MCP_BRIDGE_ALLOWED_BUILTINS,
   type AcpBridgeMcpServerInfo,
   type AcpMcpBridgeSettings,
 } from './acp-types.js';
 import { parseMcpToolName } from './mcp-disclosure.js';
+import { resolveImageMediaType, resolveImageMediaTypeFromBase64 } from './mime-sniff.js';
 
 const BRIDGE_SERVER_NAME = 'omnisurge-dsh-bridge';
+const BRIDGE_UI_SERVER_NAME = 'omnisurge-dsh-ui';
+const BRIDGE_HOST_SERVER_NAME = 'omnisurge-dsh-host';
+const BRIDGE_DOWNSTREAM_SERVER_NAME = 'omnisurge-dsh-downstream';
 const BRIDGE_PROTOCOL_VERSION = '2025-03-26';
 const BRIDGE_MAX_BODY_BYTES = 1024 * 1024;
 const BRIDGE_DEFAULT_CALL_TIMEOUT_MS = 60_000;
@@ -20,7 +23,88 @@ const BRIDGE_LEAD_DEFAULT_CALL_TIMEOUT_MS = 300_000;
 const BRIDGE_CALL_TIMEOUT_GRACE_MS = 15_000;
 const BRIDGE_MAX_CALL_TIMEOUT_MS = 3_660_000;
 
-const ALLOWED_BUILTIN_SET = new Set<string>(ACP_MCP_BRIDGE_ALLOWED_BUILTINS);
+type BridgeEndpointScope = 'all' | 'ui' | 'host' | 'downstream';
+type BridgeMode = 'worker' | 'lead';
+
+interface BridgeEndpointSpec {
+  readonly scope: BridgeEndpointScope;
+  readonly serverName: string;
+}
+
+const BRIDGE_ENDPOINTS: Readonly<Record<string, BridgeEndpointSpec>> = {
+  '/mcp': { scope: 'all', serverName: BRIDGE_SERVER_NAME },
+  '/mcp/ui': { scope: 'ui', serverName: BRIDGE_UI_SERVER_NAME },
+  '/mcp/host': { scope: 'host', serverName: BRIDGE_HOST_SERVER_NAME },
+  '/mcp/downstream': { scope: 'downstream', serverName: BRIDGE_DOWNSTREAM_SERVER_NAME },
+};
+
+/**
+ * Single source of truth for MCP `initialize.instructions` across Lead and Worker bridges.
+ * Aligns guidance with the actual mode (worker vs lead) and runtime team-mode gate so agents
+ * are never prompted to call tools denied by bridge policy.
+ */
+export function buildBridgeInstructions(
+  scope: BridgeEndpointScope,
+  mode: BridgeMode,
+  teamEnabled: boolean,
+): string {
+  if (mode === 'worker') {
+    const teamClause = teamEnabled
+      ? ' Use team_task_* to coordinate shared tasks with the Lead agent.'
+      : '';
+    return (
+      'Omnisurge DSH worker bridge exposing permitted DSH and downstream MCP tools for delegated tasks. ' +
+      'Prefer your own native tools for local workspace file edits, search, and shell commands; ' +
+      'use bridged tools such as environment_notes_read, document_parse, and downstream mcp__* tools directly by name.' +
+      teamClause
+    );
+  }
+  if (scope === 'ui') {
+    const taskClause = teamEnabled ? 'todo_write / team_task_*' : 'todo_write';
+    return (
+      'DSH native interactive UI, visual design, and collaboration tools. ' +
+      'Whenever presenting UI prototypes, motion/sprite comparisons, HTML previews, or visual design iterations to the user, ' +
+      'call omnidesign_open directly instead of replying with raw file links, and use omnidesign_update to refresh the existing canvas in-place. ' +
+      `Use present for direct visual/file delivery, ask_user_question for structured user choices, and ${taskClause} for task tracking.`
+    );
+  }
+  if (scope === 'host') {
+    return (
+      'DSH host runtime capabilities: sandbox-bypassing file reads (read / read_image for ~/.dsh/skills/** or paths outside your local sandbox), ' +
+      'subagent orchestration (subagent, subagent_fork, list_agents, wait_agent, send_message), OCR/document parsing, SSH, web search, and host terminals.'
+    );
+  }
+  if (scope === 'downstream') {
+    return (
+      'External downstream MCP tools mounted inside DSH (named mcp__<server>__<tool>). ' +
+      'Invoke directly by name; progressive mcp_search_tools and mcp_load_tools are not used.'
+    );
+  }
+  const coordClause = teamEnabled ? 'subagent / team_task_*' : 'subagent';
+  return (
+    'Omnisurge DSH bridge exposing native UI, host, and downstream MCP tools. ' +
+    'Whenever presenting UI prototypes, motion/sprite previews, HTML mockups, or visual design iterations to the user, ' +
+    'call omnidesign_open directly instead of replying with raw file links, and use omnidesign_update to iterate in-place on the same canvas. ' +
+    `Use present for direct visual/file delivery, read for DSH skill or sandbox-bypass reads, and ${coordClause} for multi-agent coordination.`
+  );
+}
+
+const UI_BRIDGE_EXACT = new Set<string>([
+  'present',
+  'ask_user_question',
+  'todo_write',
+  'get_goal',
+  'create_goal',
+  'update_goal',
+  'remember_environment',
+  'environment_notes_read',
+  'environment_note_delete',
+]);
+
+const UI_BRIDGE_PREFIXES = [
+  'omnidesign_',
+  'team_task_',
+] as const;
 
 const HARD_DENIED_EXACT = new Set<string>([
   'request_secret',
@@ -45,6 +129,20 @@ const LEAD_HARD_DENIED_EXACT = new Set<string>([
   'suite_component',
   'mcp_search_tools',
   'mcp_load_tools',
+]);
+
+/**
+ * Local workspace file/search built-ins that every external ACP coding agent already provides
+ * natively. Trimming them from the Lead host bridge shrinks MCP tool-schema overhead and avoids
+ * tool-path confusion while preserving `read`, `read_image`, `bash`, `job_*` (paired with bridged
+ * `bash` background jobs), and all DSH-exclusive tools.
+ */
+const LEAD_REDUNDANT_LOCAL_TOOLS = new Set<string>([
+  'write',
+  'edit',
+  'glob',
+  'grep',
+  'working_directory',
 ]);
 
 interface ToolDefLike {
@@ -78,8 +176,23 @@ export interface AcpMcpBridgeHandle {
   readonly port: number;
   readonly policyFingerprint: string;
   readonly mcpServerEntry: AcpMcpServerEntry;
+  readonly mcpServerEntries: readonly AcpMcpServerEntry[];
   setTurnActive(active: boolean): void;
   close(): Promise<void>;
+}
+
+/** Classify a permitted bridge tool into its logical MCP server group. */
+export function classifyBridgeToolScope(
+  toolName: string,
+  knownServers?: readonly string[],
+): Exclude<BridgeEndpointScope, 'all'> {
+  if (parseMcpPublicServerName(toolName, knownServers)) {
+    return 'downstream';
+  }
+  if (UI_BRIDGE_EXACT.has(toolName) || UI_BRIDGE_PREFIXES.some((prefix) => toolName.startsWith(prefix))) {
+    return 'ui';
+  }
+  return 'host';
 }
 
 /** Options for creating a loopback HTTP MCP bridge bound to one ACP worker or lead connection. */
@@ -120,6 +233,7 @@ export function isHardDeniedLeadBridgeTool(toolName: string): boolean {
 /** Decide whether a tool is permitted on the Lead session bridge for the current team mode state. */
 export function isToolAllowedInLeadBridge(toolName: string, teamModeEnabled: boolean): boolean {
   if (isHardDeniedLeadBridgeTool(toolName)) return false;
+  if (LEAD_REDUNDANT_LOCAL_TOOLS.has(toolName)) return false;
   if (toolName.toLowerCase().startsWith('team_task') && !teamModeEnabled) {
     return false;
   }
@@ -129,24 +243,6 @@ export function isToolAllowedInLeadBridge(toolName: string, teamModeEnabled: boo
 /** Extract the MCP server name from a public tool name (`mcp__<server>__<tool>`). */
 export function parseMcpPublicServerName(toolName: string, knownServers?: readonly string[]): string | null {
   return parseMcpToolName(toolName, knownServers)?.serverName ?? null;
-}
-
-function hasDisallowedKnownServerPrefixConflict(
-  toolName: string,
-  matchedServer: string,
-  allowedServers: readonly string[],
-  knownServers?: readonly string[],
-): boolean {
-  if (!Array.isArray(knownServers) || knownServers.length === 0) return false;
-  for (const candidate of knownServers) {
-    if (typeof candidate !== 'string' || !candidate || candidate === matchedServer) continue;
-    if (allowedServers.includes(candidate)) continue;
-    const prefix = `mcp__${candidate}__`;
-    if (toolName.startsWith(prefix) && toolName.length > prefix.length) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /** Decide whether a tool name is permitted under the unified bridge policy. */
@@ -257,7 +353,8 @@ async function resolveAllowedBridgeToolMap(
         if (ok) allowed.set(def.name, def);
       }
       // Expose all mounted MCP servers in both Lead and unified worker modes so progressive disclosure does not hide them.
-      for (const def of tools.definitions()) {
+      const globalDefs = resolvedToolSet || agent ? tools.definitions() : scopedDefs;
+      for (const def of globalDefs) {
         if (!def || typeof def.name !== 'string' || allowed.has(def.name)) continue;
         if (!parseMcpPublicServerName(def.name, knownServers)) continue;
         const ok = mode === 'lead'
@@ -339,7 +436,8 @@ async function formatContentBlocks(
       out.push({ type: 'text', text: redact(rec.text) });
     } else if (rec?.type === 'image') {
       if (typeof rec.data === 'string' && rec.data.length > 0 && typeof rec.mimeType === 'string' && rec.mimeType.length > 0) {
-        out.push({ type: 'image', data: rec.data, mimeType: rec.mimeType });
+        const mimeType = resolveImageMediaTypeFromBase64(rec.data, rec.mimeType);
+        out.push({ type: 'image', data: rec.data, mimeType });
         continue;
       }
       const attRec = rec.attachment && typeof rec.attachment === 'object' && !Array.isArray(rec.attachment)
@@ -348,8 +446,9 @@ async function formatContentBlocks(
       if (attRec && typeof attachments?.readImage === 'function') {
         try {
           const stored = await attachments.readImage(attRec, signal);
-          const mimeType = stored.ref?.mediaType
-            ?? (typeof attRec.mediaType === 'string' && attRec.mediaType ? attRec.mediaType : 'image/png');
+          const declaredMediaType = stored.ref?.mediaType
+            ?? (typeof attRec.mediaType === 'string' ? attRec.mediaType : undefined);
+          const mimeType = resolveImageMediaType(stored.data, declaredMediaType);
           const data = Buffer.from(stored.data).toString('base64');
           out.push({ type: 'image', data, mimeType });
           continue;
@@ -446,10 +545,122 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
   let boundPort = 0;
   let closePromise: Promise<void> | null = null;
   const openSockets = new Set<Socket>();
-  const inFlightControllers = new Set<AbortController>();
+  const inFlightCallControllers = new Set<AbortController>();
+  const inFlightDiscoveryControllers = new Set<AbortController>();
+  const BRIDGE_TOOL_MAP_CACHE_TTL_MS = 2_000;
+  let cacheEpoch = 0;
+  let toolMapCache: {
+    readonly key: string;
+    readonly expiresAt: number;
+    readonly map: Map<string, ToolDefLike>;
+  } | null = null;
+  let inFlightToolMap: {
+    readonly key: string;
+    readonly epoch: number;
+    readonly controller: AbortController;
+    readonly waiters: Set<AbortSignal>;
+    readonly promise: Promise<Map<string, ToolDefLike>>;
+  } | null = null;
 
-  const abortAllInFlight = (reason: string): void => {
-    for (const controller of inFlightControllers) {
+  const attachDiscoveryWaiter = (
+    tracked: NonNullable<typeof inFlightToolMap>,
+    signal: AbortSignal,
+  ): Promise<Map<string, ToolDefLike>> => {
+    if (signal.aborted) {
+      return Promise.reject(signal.reason ?? new Error('Discovery request aborted.'));
+    }
+    tracked.waiters.add(signal);
+    return new Promise<Map<string, ToolDefLike>>((resolve, reject) => {
+      const onAbort = () => {
+        tracked.waiters.delete(signal);
+        if (tracked.waiters.size === 0 && !tracked.controller.signal.aborted) {
+          tracked.controller.abort(new Error('All tools/list waiters disconnected.'));
+          if (inFlightToolMap === tracked) {
+            inFlightToolMap = null;
+          }
+        }
+        reject(signal.reason ?? new Error('Discovery request aborted.'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      tracked.promise.then(
+        (map) => {
+          signal.removeEventListener('abort', onAbort);
+          tracked.waiters.delete(signal);
+          resolve(map);
+        },
+        (err) => {
+          signal.removeEventListener('abort', onAbort);
+          tracked.waiters.delete(signal);
+          reject(err);
+        },
+      );
+    });
+  };
+
+  const resolveCachedToolMap = async (
+    bridgeMode: 'worker' | 'lead',
+    teamEnabled: boolean,
+    knownServers: readonly string[] | undefined,
+    signal: AbortSignal,
+    forceRefresh = false,
+  ): Promise<Map<string, ToolDefLike>> => {
+    const cacheKey = `${bridgeMode}\0${teamEnabled ? '1' : '0'}\0${(knownServers ?? []).join('\u001f')}`;
+    const myEpoch = cacheEpoch;
+    const now = Date.now();
+    if (!forceRefresh && toolMapCache && toolMapCache.key === cacheKey && toolMapCache.expiresAt > now) {
+      return toolMapCache.map;
+    }
+    if (!forceRefresh && inFlightToolMap && inFlightToolMap.key === cacheKey && inFlightToolMap.epoch === myEpoch) {
+      return attachDiscoveryWaiter(inFlightToolMap, signal);
+    }
+    if (signal.aborted) {
+      return Promise.reject(signal.reason ?? new Error('Discovery request aborted.'));
+    }
+    const effectiveController = !forceRefresh ? new AbortController() : null;
+    if (effectiveController) {
+      inFlightDiscoveryControllers.add(effectiveController);
+    }
+    const resolvePromise = resolveAllowedBridgeToolMap(
+      options.ctx,
+      options.agent,
+      policy,
+      effectiveController ? effectiveController.signal : signal,
+      knownServers,
+      bridgeMode,
+      teamEnabled,
+    ).then((map) => {
+      const effectiveSignal = effectiveController ? effectiveController.signal : signal;
+      if (!effectiveSignal.aborted && !closed && cacheEpoch === myEpoch) {
+        toolMapCache = {
+          key: cacheKey,
+          expiresAt: Date.now() + BRIDGE_TOOL_MAP_CACHE_TTL_MS,
+          map,
+        };
+      }
+      return map;
+    });
+    if (effectiveController) {
+      const tracked = {
+        key: cacheKey,
+        epoch: myEpoch,
+        controller: effectiveController,
+        waiters: new Set<AbortSignal>(),
+        promise: resolvePromise,
+      };
+      inFlightToolMap = tracked;
+      resolvePromise.finally(() => {
+        inFlightDiscoveryControllers.delete(effectiveController);
+        if (inFlightToolMap === tracked) {
+          inFlightToolMap = null;
+        }
+      }).catch(() => undefined);
+      return attachDiscoveryWaiter(tracked, signal);
+    }
+    return resolvePromise;
+  };
+
+  const abortControllers = (controllers: Set<AbortController>, reason: string): void => {
+    for (const controller of controllers) {
       controller.abort(new Error(reason));
     }
   };
@@ -471,15 +682,7 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
     const bridgeMode = options.mode === 'lead' ? 'lead' : 'worker';
     const teamEnabled = options.isTeamModeEnabled?.() === true;
     const knownServers = options.knownMcpServers?.();
-    const allowedMap = await resolveAllowedBridgeToolMap(
-      options.ctx,
-      options.agent,
-      policy,
-      signal,
-      knownServers,
-      bridgeMode,
-      teamEnabled,
-    );
+    const allowedMap = await resolveCachedToolMap(bridgeMode, teamEnabled, knownServers, signal, true);
     const def = allowedMap.get(toolName);
     if (!def) {
       return {
@@ -567,7 +770,8 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
         return;
       }
       const pathname = (req.url ?? '').split('?')[0];
-      if (pathname !== '/mcp') {
+      const endpoint = Object.hasOwn(BRIDGE_ENDPOINTS, pathname) ? BRIDGE_ENDPOINTS[pathname] : undefined;
+      if (!endpoint) {
         sendJson(res, 404, { error: 'Not found.' });
         return;
       }
@@ -625,13 +829,16 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
       }
 
       if (rpc.method === 'initialize') {
+        const bridgeMode: BridgeMode = options.mode === 'lead' ? 'lead' : 'worker';
+        const teamEnabled = options.isTeamModeEnabled?.() === true;
         sendJson(res, 200, {
           jsonrpc: '2.0',
           id,
           result: {
             protocolVersion: BRIDGE_PROTOCOL_VERSION,
             capabilities: { tools: {} },
-            serverInfo: { name: BRIDGE_SERVER_NAME, version: '1.0.0' },
+            serverInfo: { name: endpoint.serverName, version: '1.0.0' },
+            instructions: buildBridgeInstructions(endpoint.scope, bridgeMode, teamEnabled),
           },
         });
         return;
@@ -649,20 +856,21 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
         try {
           const bridgeMode = options.mode === 'lead' ? 'lead' : 'worker';
           const teamEnabled = options.isTeamModeEnabled?.() === true;
-          const allowedMap = await resolveAllowedBridgeToolMap(
-            options.ctx,
-            options.agent,
-            policy,
-            listController.signal,
-            options.knownMcpServers?.(),
+          const knownServers = options.knownMcpServers?.();
+          const allowedMap = await resolveCachedToolMap(
             bridgeMode,
             teamEnabled,
+            knownServers,
+            listController.signal,
+            false,
           );
-          const toolsList = [...allowedMap.values()].map((def) => ({
-            name: def.name,
-            description: typeof def.description === 'string' ? redactAll(def.description) : '',
-            inputSchema: toMcpInputSchema(def),
-          }));
+          const toolsList = [...allowedMap.values()]
+            .filter((def) => endpoint.scope === 'all' || classifyBridgeToolScope(def.name, knownServers) === endpoint.scope)
+            .map((def) => ({
+              name: def.name,
+              description: typeof def.description === 'string' ? redactAll(def.description) : '',
+              inputSchema: toMcpInputSchema(def),
+            }));
           sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools: toolsList } });
         } finally {
           res.removeListener('close', onListClose);
@@ -682,10 +890,12 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
         const toolName = typeof params?.name === 'string' ? params.name.trim() : '';
         const bridgeMode = options.mode === 'lead' ? 'lead' : 'worker';
         const teamEnabled = options.isTeamModeEnabled?.() === true;
+        const knownServers = options.knownMcpServers?.();
         const permitted = bridgeMode === 'lead'
           ? isToolAllowedInLeadBridge(toolName, teamEnabled)
-          : isToolAllowedByBridgePolicy(toolName, policy, options.knownMcpServers?.(), teamEnabled);
-        if (!toolName || !permitted) {
+          : isToolAllowedByBridgePolicy(toolName, policy, knownServers, teamEnabled);
+        const scopeMatches = endpoint.scope === 'all' || classifyBridgeToolScope(toolName, knownServers) === endpoint.scope;
+        if (!toolName || !permitted || !scopeMatches) {
           sendJson(res, 200, {
             jsonrpc: '2.0',
             id,
@@ -706,7 +916,7 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
 
         const effectiveCallTimeoutMs = resolveEffectiveCallTimeoutMs(explicitCallTimeoutMs, bridgeMode, toolArgs);
         const callController = new AbortController();
-        inFlightControllers.add(callController);
+        inFlightCallControllers.add(callController);
         const timer = setTimeout(() => {
           callController.abort(new Error(`Bridge tool call "${toolName}" timed out after ${effectiveCallTimeoutMs}ms.`));
         }, effectiveCallTimeoutMs);
@@ -739,7 +949,7 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
         } finally {
           clearTimeout(timer);
           res.removeListener('close', onSocketClose);
-          inFlightControllers.delete(callController);
+          inFlightCallControllers.delete(callController);
         }
         return;
       }
@@ -787,12 +997,33 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
   boundPort = addr.port;
   const url = `http://127.0.0.1:${boundPort}/mcp`;
 
+  const authHeaders = [{ name: 'Authorization', value: `Bearer ${token}` }] as const;
   const mcpServerEntry: AcpMcpServerEntry = {
     type: 'http',
     name: BRIDGE_SERVER_NAME,
     url,
-    headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+    headers: [...authHeaders],
   };
+  const mcpServerEntries: readonly AcpMcpServerEntry[] = [
+    {
+      type: 'http',
+      name: BRIDGE_UI_SERVER_NAME,
+      url: `http://127.0.0.1:${boundPort}/mcp/ui`,
+      headers: [...authHeaders],
+    },
+    {
+      type: 'http',
+      name: BRIDGE_HOST_SERVER_NAME,
+      url: `http://127.0.0.1:${boundPort}/mcp/host`,
+      headers: [...authHeaders],
+    },
+    {
+      type: 'http',
+      name: BRIDGE_DOWNSTREAM_SERVER_NAME,
+      url: `http://127.0.0.1:${boundPort}/mcp/downstream`,
+      headers: [...authHeaders],
+    },
+  ];
 
   return {
     token,
@@ -800,17 +1031,25 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
     port: boundPort,
     policyFingerprint,
     mcpServerEntry,
+    mcpServerEntries,
     setTurnActive(active: boolean) {
       turnActive = active;
+      cacheEpoch += 1;
+      toolMapCache = null;
+      inFlightToolMap = null;
       if (!active) {
-        abortAllInFlight('ACP turn is no longer active.');
+        abortControllers(inFlightCallControllers, 'ACP turn is no longer active.');
       }
     },
     close() {
       if (closePromise) return closePromise;
       closed = true;
       turnActive = false;
-      abortAllInFlight('ACP MCP bridge closed.');
+      cacheEpoch += 1;
+      toolMapCache = null;
+      inFlightToolMap = null;
+      abortControllers(inFlightCallControllers, 'ACP MCP bridge closed.');
+      abortControllers(inFlightDiscoveryControllers, 'ACP MCP bridge closed.');
       closePromise = new Promise<void>((resolveClose) => {
         server.close(() => resolveClose());
         server.closeAllConnections?.();

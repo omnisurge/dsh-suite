@@ -19,6 +19,7 @@
   },
   {
     "id": "login-gateway",
+    "internal": true,
     "source": "packages/suite/src/clients/login-gateway",
     "rowId": "omnisurge-login-gateway",
     "display": {
@@ -29,15 +30,74 @@
     "export": "./login-gateway"
   },
   {
+    "id": "skills-mcp",
+    "source": "packages/suite/src/tools",
+    "rowId": "omnisurge-skills-mcp",
+    "display": {
+      "en": "Skills & MCP",
+      "zh": "技能与 MCP"
+    },
+    "runtime": {
+      "service": "omnisurgeSkillsMcp",
+      "versionField": "version",
+      "dispatch": null
+    },
+    "export": "./skills-mcp"
+  },
+  {
     "id": "agent-teams",
-    "source": "packages/suite/src/clients/agent-teams",
+    "source": "packages/suite/src/teams",
     "rowId": "omnisurge-agent-teams",
     "display": {
       "en": "Agent Teams & environment",
       "zh": "Agent Teams 与环境"
     },
-    "runtime": null,
+    "runtime": {
+      "service": "omnisurgeAgentTeams",
+      "versionField": "version",
+      "dispatch": null
+    },
     "export": "./agent-teams"
+  },
+  {
+    "id": "secret-input",
+    "source": "packages/suite/src/secret-input",
+    "rowId": "omnisurge-secret-input",
+    "display": {"en": "Secret input", "zh": "密文安全输入"},
+    "runtime": {"service": "omnisurgeSecretInput", "versionField": "version", "dispatch": null},
+    "export": "./secret-input"
+  },
+  {
+    "id": "ssh",
+    "source": "packages/suite/src/ssh",
+    "rowId": "omnisurge-ssh",
+    "display": {"en": "SSH connections", "zh": "SSH 服务器连接"},
+    "runtime": {"service": "omnisurgeSsh", "versionField": "version", "dispatch": null},
+    "export": "./ssh"
+  },
+  {
+    "id": "acp",
+    "source": "packages/suite/src/acp",
+    "rowId": "omnisurge-acp",
+    "display": {"en": "External coding agents (ACP)", "zh": "外部编码代理（ACP）"},
+    "runtime": {"service": "omnisurgeAcp", "versionField": "version", "dispatch": null},
+    "export": "./acp"
+  },
+  {
+    "id": "multimodal",
+    "source": "packages/suite/src/ocr",
+    "rowId": "omnisurge-multimodal",
+    "display": {"en": "Multimodal (OCR & Document Parse)", "zh": "多模态能力（手写识别 · 文档解析）"},
+    "runtime": {"service": "omnisurgeMultimodal", "versionField": "version", "dispatch": null},
+    "export": "./multimodal"
+  },
+  {
+    "id": "effort-slider",
+    "source": "packages/suite/src/effort-slider",
+    "rowId": "omnisurge-effort-slider",
+    "display": {"en": "Effort slider", "zh": "思考强度滑块"},
+    "runtime": {"service": "omnisurgeEffortSlider", "versionField": "version", "dispatch": null},
+    "export": "./effort-slider"
   },
   {
     "id": "compaction-budget",

@@ -3,6 +3,7 @@ import { ACP_HANDOFF_NODE_KIND, ACP_LEAD_PROVIDER, ACP_SETTINGS_CARD_ID, ACP_SET
 import { EFFORT_SEAT_SERVICE } from '../effort-slider/shared.js';
 import { fillTemplate } from '../shared/client-copy.js';
 import { unwrapRemoteResult } from '../shared/client-remote.js';
+import { registerCapabilityOnContext } from '../suite/capability-overview.js';
 import { createAcpConversationDefinition, createAcpHandoffConversationDefinition } from './event-projection.js';
 import {
   AcpLeadHandoffNode,
@@ -89,14 +90,31 @@ export function createAcpLiveStore() {
       emit();
     },
     markStreamUnavailable() {
-      if (!state.loaded) {
-        state = { ...state, loaded: true };
+      if (!state.loaded || state.runsById.size > 0) {
+        state = { ...state, loaded: true, runsById: new Map() };
+        emit();
+      }
+    },
+    markLeadLoaded() {
+      if (!state.leadLoaded) {
+        state = { ...state, leadLoaded: true };
         emit();
       }
     },
     markLeadStreamUnavailable() {
-      if (!state.leadLoaded) {
-        state = { ...state, leadLoaded: true };
+      if (
+        !state.leadLoaded ||
+        state.leadBySessionId.size > 0 ||
+        state.drawerRequest !== null ||
+        state.remoteReady
+      ) {
+        state = {
+          ...state,
+          leadLoaded: true,
+          remoteReady: false,
+          leadBySessionId: new Map(),
+          drawerRequest: null,
+        };
         emit();
       }
     },
@@ -206,7 +224,7 @@ export function createAcpLiveStore() {
           nextLeadMap.set(view.sessionId, view);
         }
       }
-      state = { ...state, leadLoaded: true, leadBySessionId: nextLeadMap };
+      state = { ...state, leadLoaded: true, remoteReady: true, leadBySessionId: nextLeadMap };
       emit();
     },
     upsertLeadView(view) {
@@ -266,6 +284,7 @@ export function applyAcpClient(ctx) {
     injectStyles();
   }, 'omnisurge acp styles');
   ctx.effect(() => ctx.locale.register(ACP_LOCALE_NS, { en, zh }), 'omnisurge acp locale');
+  ctx.effect(() => registerCapabilityOnContext(ctx, { id: 'acp', order: 30, titleKey: 'capAcpTitle', entryKey: 'capAcpEntry', badgeKey: 'capBadgeReady', tone: 'ok' }), 'omnisurge acp capability');
 
   const t = ctx.locale.bind(ACP_LOCALE_NS);
   const liveStore = createAcpLiveStore();
@@ -450,10 +469,10 @@ export function applyAcpClient(ctx) {
     }, 1500);
     fallbackTimer.unref?.();
 
-    const scope = ctx.inject(['remote', 'remote.omnisurgeSuiteDev'], (inner) => {
+    const scope = ctx.inject(['remote', 'remote.omnisurgeAcp'], (inner) => {
       clearTimeout(fallbackTimer);
       fallbackTimer = null;
-      remoteNamespace = inner.remote?.omnisurgeSuiteDev ?? null;
+      remoteNamespace = inner.remote?.omnisurgeAcp ?? null;
       liveStore.setRemoteReady(Boolean(remoteNamespace));
 
       let disposed = false;
@@ -494,9 +513,10 @@ export function applyAcpClient(ctx) {
               liveStore.applyFrame(frame);
             }
           } catch {
-            liveStore.markStreamUnavailable();
+            // Reconnect gracefully after Host disable or transient run stream errors.
           }
           if (!disposed && !controller.signal.aborted) {
+            liveStore.markStreamUnavailable();
             await sleep(backoffMs, controller.signal);
             backoffMs = Math.min(5000, Math.round(backoffMs * 1.5));
           }
@@ -508,7 +528,7 @@ export function applyAcpClient(ctx) {
         while (!disposed && !controller.signal.aborted) {
           const remote = remoteNamespace;
           if (!remote || typeof remote.followAcpLeadStates !== 'function') {
-            liveStore.markLeadStreamUnavailable();
+            liveStore.markLeadLoaded();
             await sleep(leadBackoffMs, controller.signal);
             leadBackoffMs = Math.min(5000, Math.round(leadBackoffMs * 1.5));
             continue;
@@ -518,13 +538,16 @@ export function applyAcpClient(ctx) {
             leadBackoffMs = 400;
             for await (const frame of stream) {
               if (disposed || controller.signal.aborted) break;
+              const wasReady = liveStore.getSnapshot().remoteReady;
               liveStore.applyLeadFrame(frame);
+              if (!wasReady) void syncCatalogAppearance();
             }
           } catch {
-            // Reconnect gracefully after transient lead stream errors.
-            liveStore.markLeadStreamUnavailable();
+            // Reconnect gracefully after Host disable or transient lead stream errors.
           }
           if (!disposed && !controller.signal.aborted) {
+            cancelActiveConfirm();
+            liveStore.markLeadStreamUnavailable();
             await sleep(leadBackoffMs, controller.signal);
             leadBackoffMs = Math.min(5000, Math.round(leadBackoffMs * 1.5));
           }
@@ -539,7 +562,8 @@ export function applyAcpClient(ctx) {
         disposed = true;
         cancelActiveConfirm();
         remoteNamespace = null;
-        liveStore.setRemoteReady(false);
+        liveStore.markStreamUnavailable();
+        liveStore.markLeadStreamUnavailable();
         controller.abort();
       };
     });
@@ -550,7 +574,8 @@ export function applyAcpClient(ctx) {
       }
       cancelActiveConfirm();
       remoteNamespace = null;
-      liveStore.setRemoteReady(false);
+      liveStore.markStreamUnavailable();
+      liveStore.markLeadStreamUnavailable();
       void scope.dispose();
     };
   }, 'omnisurge acp live stream');
@@ -569,10 +594,11 @@ export function applyAcpClient(ctx) {
       liveStore.setEnhancedEffortMounted(true);
       const unregEffort = seat.registerEffortProvider({
         id: 'omnisurge-acp-lead',
-        matches: ({ current }) => current?.provider === ACP_LEAD_PROVIDER,
+        matches: ({ current }) => liveStore.getSnapshot().remoteReady && current?.provider === ACP_LEAD_PROVIDER,
         subscribe: (listener) => liveStore.subscribe(listener),
         getControl: ({ sessionId, current }) => {
           const snap = liveStore.getSnapshot();
+          if (!snap.remoteReady) return null;
           const lead = sessionId ? snap.leadBySessionId.get(String(sessionId)) : undefined;
           const resolvedAgentId = (lead?.active && lead.agentId) ? lead.agentId : (current?.model || '');
           const catalogMatch = resolvedAgentId
@@ -605,6 +631,19 @@ export function applyAcpClient(ctx) {
       const unregSelect = seat.registerSelectInterceptor({
         id: 'omnisurge-acp-lead',
         intercept: async ({ sessionId, current, next, hasHistory, sessionRunning, surface, dismissMenu }) => {
+          const snap = liveStore.getSnapshot();
+          if (!snap.remoteReady) {
+            if (next.provider === ACP_LEAD_PROVIDER) {
+              return {
+                handled: true,
+                ok: false,
+                error: 'ACP_LEAD_UNAVAILABLE',
+                reloadDirectory: false,
+                closeMenu: false,
+              };
+            }
+            return { handled: false };
+          }
           if (next.provider === ACP_LEAD_PROVIDER) {
             const sameAgent = current?.provider === ACP_LEAD_PROVIDER && current.model === next.model;
             if (sameAgent) {
@@ -637,9 +676,9 @@ export function applyAcpClient(ctx) {
               notified: Boolean(actRes.notified),
             };
           }
-          const isCurrentlyLead = current?.provider === ACP_LEAD_PROVIDER || Boolean(liveStore.getSnapshot().leadBySessionId.get(String(sessionId))?.active);
+          const isCurrentlyLead = current?.provider === ACP_LEAD_PROVIDER || Boolean(snap.leadBySessionId.get(String(sessionId))?.active);
           if (isCurrentlyLead) {
-            const lead = liveStore.getSnapshot().leadBySessionId.get(String(sessionId));
+            const lead = snap.leadBySessionId.get(String(sessionId));
             const needsConfirm = needsAcpLeadRestoreConfirm(lead, hasHistory, sessionRunning);
             if (needsConfirm && surface !== 'official') dismissMenu?.();
             const res = await requestRestoreNative({

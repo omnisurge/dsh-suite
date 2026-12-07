@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -24,6 +24,30 @@
     "./types": {
       "types": "./lib/types.d.ts",
       "default": "./lib/types.js"
+    },
+    "./skills-mcp": {
+      "types": "./lib/skills-mcp.d.ts",
+      "default": "./lib/skills-mcp.js"
+    },
+    "./secret-input": {
+      "types": "./lib/secret-input.d.ts",
+      "default": "./lib/secret-input.js"
+    },
+    "./ssh": {
+      "types": "./lib/ssh.d.ts",
+      "default": "./lib/ssh.js"
+    },
+    "./acp": {
+      "types": "./lib/acp.d.ts",
+      "default": "./lib/acp.js"
+    },
+    "./multimodal": {
+      "types": "./lib/multimodal.d.ts",
+      "default": "./lib/multimodal.js"
+    },
+    "./effort-slider": {
+      "types": "./lib/effort-slider.d.ts",
+      "default": "./lib/effort-slider.js"
     },
     "./searxng": {
       "types": "./lib/searxng.d.ts",
@@ -82,6 +106,8 @@
     "ATTRIBUTION-effort-slider.md",
     "components",
     "cordis.patch.yml",
+    "lib/acp.d.ts",
+    "lib/acp.js",
     "lib/acp-lead-service.d.ts",
     "lib/acp-lead-service.js",
     "lib/acp-mcp-bridge.d.ts",
@@ -94,6 +120,8 @@
     "lib/acp-protocol.js",
     "lib/acp-service.d.ts",
     "lib/acp-service.js",
+    "lib/acp-shared.d.ts",
+    "lib/acp-shared.js",
     "lib/acp-store.d.ts",
     "lib/acp-store.js",
     "lib/acp-tools.d.ts",
@@ -143,6 +171,8 @@
     "lib/development.js",
     "lib/dsh-home.d.ts",
     "lib/dsh-home.js",
+    "lib/effort-slider.d.ts",
+    "lib/effort-slider.js",
     "lib/environment-notes-types.d.ts",
     "lib/environment-notes-types.js",
     "lib/environment-notes.d.ts",
@@ -180,6 +210,10 @@
     "lib/mcp-purpose.js",
     "lib/mcp-servers.d.ts",
     "lib/mcp-servers.js",
+    "lib/mime-sniff.d.ts",
+    "lib/mime-sniff.js",
+    "lib/multimodal.d.ts",
+    "lib/multimodal.js",
     "lib/ocr-baidu.d.ts",
     "lib/ocr-baidu.js",
     "lib/ocr-contract.d.ts",
@@ -206,6 +240,8 @@
     "lib/runtime-guard.js",
     "lib/searxng.d.ts",
     "lib/searxng.js",
+    "lib/secret-input.d.ts",
+    "lib/secret-input.js",
     "lib/secret-input-service.d.ts",
     "lib/secret-input-service.js",
     "lib/secret-input-tool.d.ts",
@@ -220,6 +256,10 @@
     "lib/skills-local.js",
     "lib/skills-manage.d.ts",
     "lib/skills-manage.js",
+    "lib/skills-mcp.d.ts",
+    "lib/skills-mcp.js",
+    "lib/ssh.d.ts",
+    "lib/ssh.js",
     "lib/ssh-prompt.d.ts",
     "lib/ssh-prompt.js",
     "lib/ssh-service.d.ts",
@@ -281,7 +321,7 @@
         "win32",
         "linux"
       ],
-      "note": "Suite 0.5.3 stable release (zero-drift promotion from 0.5.3-6) targets macOS DSH 0.2.2-rc.5; macOS isolated loopback native GUI G5 (verify:gui), check:promote equivalence, and release gate receipts are recorded in docs/evidence/release-0.5.3.md. Windows/Linux G6b remain unverified; NAS execution is frozen by ADR-048. Earlier 0.5.3-6, 0.5.2, 0.5.1, 0.5.0, 0.4.0 and rc.3 results are historical only."
+      "note": "Suite 0.5.4 stable targets macOS DSH 0.2.2-rc.5; macOS isolated loopback native GUI G5 (verify:gui), deployed read-only upgrade probe, and full release gate receipts are recorded in docs/evidence/release-0.5.4.md. Windows/Linux G6b remain unverified; NAS execution is frozen by ADR-048. Earlier 0.5.4-3, 0.5.4-2, 0.5.4-1, 0.5.3, 0.5.2, 0.5.1, 0.5.0, 0.4.0 and rc.3 results are historical only."
     }
   },
   "dependencies": {

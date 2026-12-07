@@ -1,7 +1,8 @@
 import {execFile} from 'node:child_process';
-import {mkdtemp,readFile,rm,stat} from 'node:fs/promises';
+import {mkdtemp,open,readFile,rm,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {extname,join} from 'node:path';
+import {sniffBinaryMediaType,sniffImageMediaType} from './mime-sniff.js';
 import {OcrRefusal,ocrAbortRefusal,ocrTimeoutRefusal,raceOcrTimeout,throwIfOcrAborted} from './ocr-contract.js';
 
 /** One page as the adapters see it: raster bytes and the facts the caller may show. */
@@ -97,14 +98,47 @@ async function detect(_file:string,deps:RasterDeps):Promise<'pymupdf'|'sips'|nul
  return null;
 }
 
+async function readFileHead(path:string,maxBytes=16,signal?:AbortSignal):Promise<Uint8Array>{
+ throwIfOcrAborted(signal);
+ let handle:Awaited<ReturnType<typeof open>>|undefined;
+ try{
+  handle=await open(path,'r');
+  throwIfOcrAborted(signal);
+  const buffer=Buffer.alloc(maxBytes);
+  const {bytesRead}=await handle.read(buffer,0,maxBytes,0);
+  return new Uint8Array(buffer.subarray(0,bytesRead));
+ }catch(error){
+  if(error instanceof OcrRefusal)throw error;
+  if((error as Error|undefined)?.name==='AbortError'||signal?.aborted)throw ocrAbortRefusal();
+  throw new OcrRefusal('PDF_UNREADABLE','the file cannot be read');
+ }finally{
+  await handle?.close().catch(()=>{});
+ }
+}
+
+function resolveRasterImageMediaType(bytes:Uint8Array,path:string):'image/png'|'image/jpeg'{
+ const sniffed=sniffImageMediaType(bytes);
+ if(sniffed==='image/png'||sniffed==='image/jpeg')return sniffed;
+ return IMAGE_TYPES[extname(path).toLowerCase()]??'image/png';
+}
+
 /** Reads the source's shape without rendering anything: kind, byte size, page count. */
 export async function inspectSource(path:string,deps:RasterDeps={}):Promise<RasterSource>{
  throwIfOcrAborted(deps.signal);
  const info=await stat(path).catch(error=>{throwIfOcrAborted(deps.signal);throw error instanceof OcrRefusal?error:new OcrRefusal('PDF_UNREADABLE','the file cannot be read');});
+ if(!info.isFile())throw new OcrRefusal('PDF_UNREADABLE','the file cannot be read');
+ const head=await readFileHead(path,16,deps.signal);
+ const sniffed=sniffBinaryMediaType(head);
+ if(sniffed==='image/png'||sniffed==='image/jpeg')return {kind:'image',path,pages:1,bytes:info.size};
  const extension=extname(path).toLowerCase();
- const mediaType=IMAGE_TYPES[extension];
- if(mediaType!==undefined)return {kind:'image',path,pages:1,bytes:info.size};
- if(extension!=='.pdf')throw new OcrRefusal('PDF_UNREADABLE','only PDF and PNG/JPEG inputs are supported');
+ if(sniffed!==null&&sniffed!=='application/pdf'){
+  throw new OcrRefusal('PDF_UNREADABLE','only PDF and PNG/JPEG inputs are supported');
+ }
+ if(sniffed===null){
+  const mediaType=IMAGE_TYPES[extension];
+  if(mediaType!==undefined)return {kind:'image',path,pages:1,bytes:info.size};
+  if(extension!=='.pdf')throw new OcrRefusal('PDF_UNREADABLE','only PDF and PNG/JPEG inputs are supported');
+ }
  if(await detect(path,deps)==='pymupdf'){
   const {stdout}=await runRaster(deps,'python3',[...PY_COUNT,path],'the PDF could not be opened');
   const pages=Number.parseInt(stdout.trim(),10);
@@ -140,8 +174,8 @@ export async function rasterizePage(source:RasterSource,page:number,deps:RasterD
  if(!Number.isInteger(page)||page<1||page>source.pages)throw new OcrRefusal('PDF_PAGE_OUT_OF_RANGE','page '+String(page)+' is outside 1..'+source.pages);
  if(source.kind==='image'){
   if(page!==1)throw new OcrRefusal('PDF_PAGE_OUT_OF_RANGE','an image has a single page');
-  const mediaType=IMAGE_TYPES[extname(source.path).toLowerCase()];
-  return {bytes:await readImageBytes(source.path,deps.signal),mediaType:mediaType??'image/png',page,width:0,height:0};
+  const bytes=await readImageBytes(source.path,deps.signal);
+  return {bytes,mediaType:resolveRasterImageMediaType(bytes,source.path),page,width:0,height:0};
  }
  const tool=await detect(source.path,deps);
  if(tool===null)throw new OcrRefusal('PDF_RASTERIZER_MISSING','no rasterizer on this machine can open a PDF');
@@ -172,7 +206,8 @@ export async function renderRegion(source:RasterSource,page:number,box?:{x0:numb
   // Returning the whole image while silently ignoring a crop box would be a lie: the caller would look at a
   // full page and believe it saw the crop (review 0.2.2-5 #8).
   if(box!==undefined)throw new OcrRefusal('OCR_CROP_UNSUPPORTED','cropping an image is not supported; pass a PDF page instead');
-  return {bytes:await readImageBytes(source.path,deps.signal),mediaType:IMAGE_TYPES[extname(source.path).toLowerCase()]??'image/png',page,width:0,height:0};
+  const bytes=await readImageBytes(source.path,deps.signal);
+  return {bytes,mediaType:resolveRasterImageMediaType(bytes,source.path),page,width:0,height:0};
  }
  throwIfOcrAborted(deps.signal);
  const directory=await (deps.createTemp??(async prefix=>mkdtemp(join(tmpdir(),prefix))))('ocr-render-');

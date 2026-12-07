@@ -4,23 +4,24 @@ import {TYPERT_REMOTE as REMOTE} from '../lib/typert.remote-client.js';
 import {developmentReadiness} from './src/readiness.js';
 import {apply as applySearchClient, inject as SEARCH_CLIENT_INJECT} from './src/search/client.js';
 import {applyToolsPanel} from './src/tools/client.js';
-import {applySecretInputClient} from './src/secret-input/client.js';
+import {applySecretInputClient, SECRET_INPUT_CAPABILITY} from './src/secret-input/client.js';
 import {applyAcpClient} from './src/acp/client.js';
 import {apply as applyTeamsCard, inject as TEAMS_CARD_INJECT} from './src/teams/client.js';
 import {applyCompactionBudgetCard, BUDGET_CARD_INJECT} from './src/compaction-budget/client.js';
 import {apply as applyOcrCard, inject as OCR_CARD_INJECT} from './src/ocr/client.js';
 import {apply as applyEffortSlider, inject as EFFORT_SLIDER_INJECT} from './src/effort-slider/client/index.tsx';
+import {EFFORT_SLIDER_CAPABILITY} from './src/effort-slider/shared.ts';
 import {registerSuiteApprovalComposer} from './src/shared/approval-composer.js';
 import * as SEARCH_FLOW from './src/search/client-flow.js';
 import {fillTemplate} from './src/shared/client-copy.js';
 import {unwrapRemoteResult} from './src/shared/client-remote.js';
 import {DiagnosticDisclosure} from './src/shared/DiagnosticDisclosure.js';
-import {buildCapabilityOverview} from './src/suite/capability-overview.js';
+import {CAPABILITY_REGISTRY_SERVICE, buildCapabilityOverview, createCapabilityRegistry, registerCapabilityOnContext} from './src/suite/capability-overview.js';
 import {formatSuiteDiagnostics} from './src/suite/diagnostics-redact.js';
 import {createSuiteTransport,isSuiteReloadDisconnect} from './src/suite/upgrade-flow.js';
 import {UpgradeAnnouncer} from './src/ambient.ts';
 import {PUBLIC_SUITE_REPOSITORY,SUITE_UPDATE_TOKEN_REF} from './src/types.ts';
-import {boundedRemoteCall,CLIENT_CHECK_TIMEOUT_MS,CLIENT_UPGRADE_TIMEOUT_MS} from './src/remote-timeout.js';
+import {boundedRemoteCall,CLIENT_CHECK_TIMEOUT_MS,CLIENT_READ_TIMEOUT_MS,CLIENT_UPGRADE_TIMEOUT_MS,withTimeout} from './src/remote-timeout.js';
 import {en,zh} from './src/suite/locale.js';
 import {convergeUpgradeReceipt} from './src/upgrade-receipt.mjs';
 import {VERIFIED_RUNTIMES,bootReleaseVersion,runtimeNoticeKey,runtimeVerdict} from './src/runtime-guard.ts';
@@ -188,6 +189,11 @@ export default {
     // Two independent contributions, each guarded: a failure in one surface must be reported, never
     // silently delete the other. That is exactly how the management switch used to disappear.
     const guard=(label,run)=>{try{return run();}catch(issue){console.error('[suite] '+label+' failed: '+String((issue&&issue.message)??issue));return undefined;}};
+    // ADR-151 D2/D3: shared context-scoped capability registry provided before any feature contribution mounts.
+    const capabilityRegistry=createCapabilityRegistry();
+    const hasCapabilityProvider=typeof rootCtx.provide==='function';
+    if(hasCapabilityProvider)rootCtx.provide(CAPABILITY_REGISTRY_SERVICE,capabilityRegistry.service);
+    rootCtx.effect(()=>()=>capabilityRegistry.clear(),'omnisurge: capability registry');
     // Independent ownership: the carried module's settings card is registered by its own effect, at the
     // top level of apply. Nothing about the token sheet, the remote mount or the Suite page below can
     // suppress it, and removing this line removes exactly one contribution.
@@ -200,11 +206,99 @@ export default {
     // ADR-104: optional parameter editing is independent of the Suite management surface.
     guard('budget settings card',()=>rootCtx.effect(()=>{const contribution=rootCtx.inject(BUDGET_CARD_INJECT,inner=>{applyCompactionBudgetCard(inner);});return()=>contribution.dispose();},'omnisurge: budget card contribution'));
     guard('ocr settings card',()=>rootCtx.effect(()=>{const contribution=rootCtx.inject(OCR_CARD_INJECT,inner=>{applyOcrCard(inner);});return()=>contribution.dispose();},'omnisurge: ocr card contribution'));
-    // ADR-088: shadow the official conversation.input.model seat at priority -100. The official
-    // ui-model-selection plugin stays loaded: it owns modelDirectories and /model; our component only
-    // replaces the composer seat. The slot's priority ladder is the seat competition, so disabling this
-    // contribution restores the official selector without touching official rows.
-    guard('effort slider seat',()=>rootCtx.inject(EFFORT_SLIDER_INJECT,inner=>{applyEffortSlider(inner);}));
+    // ADR-088 / ADR-151: shadow the official conversation.input.model seat at priority -100 only while
+    // `omnisurge-effort-slider` Host stream is active. The official ui-model-selection plugin stays loaded:
+    // it owns modelDirectories and /model; disposing the child scope tears down the seat & `omnisurgeEffortSeat`
+    // immediately when the Host row is disabled under a persistent Client proxy, and remounts cleanly on re-enable.
+    guard('effort slider seat',()=>rootCtx.effect(()=>{
+     const EFFORT_SLIDER_BACKOFF_MS=[250,500,1000,2000];
+     let disposed=false,remoteNamespace=null,streamAbort=null,activeStreamHandle=null,retryTimer=null,seatScope=null,retryAttempt=0;
+     const disposeSeat=()=>{
+      const scope=seatScope;
+      if(!scope)return;
+      seatScope=null;
+      try{if(typeof scope==='function')scope();else scope.dispose?.();}catch(issue){console.error('[suite] effort slider seat dispose failed: '+String((issue&&issue.message)??issue));}
+     };
+     const mountSeat=()=>{
+      if(disposed||seatScope)return;
+      seatScope=guard('effort slider seat mount',()=>rootCtx.inject(EFFORT_SLIDER_INJECT,inner=>{applyEffortSlider(inner);}))??null;
+     };
+     const stopStream=()=>{
+      if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null;}
+      if(streamAbort){streamAbort.abort();streamAbort=null;}
+      if(activeStreamHandle){
+       try{activeStreamHandle.dispose?.();}catch{/* Ignore stream dispose failures */}
+       activeStreamHandle=null;
+      }
+     };
+     const scheduleReconnect=()=>{
+      if(disposed||!remoteNamespace||typeof remoteNamespace.followEffortSliderState!=='function'||retryTimer!==null)return;
+      const delay=EFFORT_SLIDER_BACKOFF_MS[Math.min(retryAttempt,EFFORT_SLIDER_BACKOFF_MS.length-1)];
+      retryAttempt+=1;
+      retryTimer=setTimeout(()=>{
+       retryTimer=null;
+       if(!disposed&&remoteNamespace)startStream();
+      },delay);
+     };
+     const startStream=()=>{
+      stopStream();
+      if(disposed||!remoteNamespace||typeof remoteNamespace.followEffortSliderState!=='function')return;
+      const ctrl=new AbortController();
+      streamAbort=ctrl;
+      let stream;
+      try{
+       stream=remoteNamespace.followEffortSliderState(ctrl.signal);
+       activeStreamHandle=stream;
+      }catch{
+       disposeSeat();
+       scheduleReconnect();
+       return;
+      }
+      (async()=>{
+       try{
+        for await(const frame of stream){
+         if(disposed||ctrl.signal.aborted||streamAbort!==ctrl)return;
+         if(frame&&frame.active===true){retryAttempt=0;mountSeat();}
+         else disposeSeat();
+        }
+       }catch{
+        // Stream disconnected or Host row disabled; dispose seat and retry while mounted.
+       }finally{
+        if(activeStreamHandle===stream){
+         try{stream.dispose?.();}catch{/* Ignore stream cleanup errors */}
+         activeStreamHandle=null;
+        }
+        if(streamAbort===ctrl){
+         disposeSeat();
+         streamAbort=null;
+         if(!disposed&&remoteNamespace)scheduleReconnect();
+        }
+       }
+      })();
+     };
+     const innerDisposer=rootCtx.inject(['remote','remote.omnisurgeEffortSlider'],inner=>{
+      remoteNamespace=inner.remote.omnisurgeEffortSlider??null;
+      retryAttempt=0;
+      startStream();
+      const stopReset=typeof rootCtx.on==='function'?rootCtx.on('connection/reset',()=>{
+       if(!disposed&&remoteNamespace){retryAttempt=0;startStream();}
+      }):undefined;
+      return ()=>{
+       stopReset?.();
+       remoteNamespace=null;
+       stopStream();
+       disposeSeat();
+      };
+     });
+     return ()=>{
+      disposed=true;
+      stopStream();
+      disposeSeat();
+      if(typeof innerDisposer==='function')innerDisposer();
+      else innerDisposer?.dispose?.();
+     };
+    },'omnisurge: effort slider remote stream'));
+    guard('effort slider capability',()=>rootCtx.effect(()=>registerCapabilityOnContext(rootCtx,EFFORT_SLIDER_CAPABILITY),'omnisurge: effort slider capability'));
     // ADR-129 / ADR-132: root-owned unified 2B approval composer (`remember_environment` + SSH write tools).
     // Lives on root Suite apply so `remember_environment` keeps its card even when `omnisurge-agent-teams` is disabled.
     guard('suite approval composer',()=>rootCtx.effect(()=>registerSuiteApprovalComposer(rootCtx),'omnisurge: suite approval composer'));
@@ -225,6 +319,7 @@ export default {
     guard('skills-mcp panel',()=>rootCtx.inject(['slots','locale','remote'],ctx=>applyToolsPanel(ctx,{mountError:()=>remoteState.mountError})));
     // ADR-136: isolated in-conversation secret input right-sidebar panel, dock recovery, and row indicator.
     guard('secret-input panel',()=>rootCtx.inject(['slots','locale','remote','sidebarRight','sidebarRightTabs'],ctx=>applySecretInputClient(ctx,{mountError:()=>remoteState.mountError})));
+    guard('secret-input capability',()=>rootCtx.effect(()=>registerCapabilityOnContext(rootCtx,SECRET_INPUT_CAPABILITY),'omnisurge: secret-input capability'));
     // ADR-138: external ACP delegation settings card, live run stream, and inline conversation task cards.
     guard('acp delegation client',()=>rootCtx.inject(['slots','locale','remote'],ctx=>applyAcpClient(ctx)));
     // The management surface is registered synchronously at the top level of apply. The Remote handle only
@@ -236,10 +331,14 @@ export default {
       // handle therefore lives in its own scoped inject, while the page itself stays registered whether or
       // not the Host side is reachable -- gating the whole surface on the namespace is what once removed
       // the developer switch, and reading it undeclared is what the page reported as a connection failure.
-      const wire={namespace:null,form:null,credentials:null};
+      const wire={namespace:null,multimodal:null,form:null,credentials:null};
       ctx.inject(NAMESPACE_INJECT,inner=>{
        wire.namespace=inner.remote.omnisurgeSuiteDev;
        return ()=>{wire.namespace=null;};
+      });
+      ctx.inject(['remote','remote.omnisurgeMultimodal'],inner=>{
+       wire.multimodal=inner.remote.omnisurgeMultimodal??null;
+       return ()=>{wire.multimodal=null;};
       });
       ctx.inject(['remote','remote.credentials'],inner=>{
        wire.credentials=inner.remote.credentials??null;
@@ -559,7 +658,12 @@ export default {
        // Optional capability reads may time out independently of the Suite state and user actions.
        React.useEffect(()=>{
         let stopped=false,inFlight=false;
-        const readOptional=method=>callRead(method).catch(()=>null);
+        const readOptional=async method=>{
+         const ns=wire.multimodal;
+         if(!ns||typeof ns[method]!=='function')return null;
+         try{return unwrapRemoteResult(await withTimeout(()=>ns[method](),CLIENT_READ_TIMEOUT_MS,{code:'SUITE_REMOTE_TIMEOUT',message:'SUITE_REMOTE_TIMEOUT '+method}));}
+         catch{return null;}
+        };
         const readMultimodal=async()=>{
          if(stopped||inFlight)return;
          inFlight=true;
@@ -608,8 +712,9 @@ export default {
        // manager speaks. Anything else is a stale builder and is reported instead of assumed ready.
        const readiness=state?{ready:Boolean(state.hostCapabilities&&state.hostCapabilities.hostStamped&&state.hostCapabilities.hostRemote&&state.hostProtocol===state.managerProtocol)}:null;
        // The collapsed badge and notice share the same capability projection as the expanded list.
+       React.useSyncExternalStore(capabilityRegistry.subscribe,capabilityRegistry.getRevision,capabilityRegistry.getRevision);
        const list=components?.components??[];
-       const capabilityRows=buildCapabilityOverview(list,translate,multimodal);
+       const capabilityRows=buildCapabilityOverview(list,translate,multimodal,hasCapabilityProvider?capabilityRegistry.list():null);
        const attentionRows=capabilityRows.filter(row=>row.needsAction);
        const attention=attentionRows.length;
        const effectWords={covered:['stateCovered','effectCovered','ok'],waiting:['stateWaiting','effectWaiting','muted'],partial:['statePartial','effectPartial','warn'],rejected:['stateRejected','effectRejected','warn'],unconfirmed:['stateEffectUnknown','effectUnconfirmed','warn'],'policy-disabled':['statePolicyDisabled','effectPolicyDisabled','muted'],retired:['stateRetired','effectRetired','muted']};

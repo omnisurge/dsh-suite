@@ -46,22 +46,60 @@ export interface SettingsPluginSlotsLike {
   register(meta: Record<string, unknown>, component: unknown): unknown;
 }
 
+/** Optional Cordis service name for a future unified Suite settings container host (ADR-151 D4). */
+export const SETTINGS_HOST_SERVICE = "omnisurgeSettingsHost";
+
+export interface SettingsCardHost {
+  register(
+    ctx: { slots: SettingsPluginSlotsLike },
+    spec: SettingsPluginCardSpec,
+    component: unknown,
+  ): () => void;
+}
+
+export const officialPluginSlotHost: SettingsCardHost = {
+  register(ctx, spec, component) {
+    return ctx.slots.inject(SETTINGS_PLUGIN_CARD_SLOT, () =>
+      ctx.slots.register(
+        {
+          name: SETTINGS_PLUGIN_CARD_SLOT,
+          id: spec.id,
+          ...(spec.order === undefined ? {} : { order: spec.order }),
+          label: spec.label,
+          ...(spec.locale === undefined ? {} : { locale: spec.locale }),
+          inject: spec.inject,
+        },
+        component,
+      ));
+  },
+};
+
+interface SettingsCardContext {
+  slots: SettingsPluginSlotsLike;
+  get?: (name: string) => unknown;
+  root?: { get?: (name: string) => unknown };
+}
+
+function readSettingsHost(target: { get?: (name: string) => unknown } | undefined): SettingsCardHost | undefined {
+  if (!target || typeof target.get !== "function") return undefined;
+  try {
+    const candidate = target.get(SETTINGS_HOST_SERVICE);
+    return candidate && typeof (candidate as Partial<SettingsCardHost>).register === "function"
+      ? (candidate as SettingsCardHost)
+      : undefined;
+  } catch {
+    // Cordis throws `cannot get property "..." without inject` when a child scope reads an uninjected service.
+    return undefined;
+  }
+}
+
 /** 把一张设置卡注册进设置页插件槽；返回官方 disposer，供 whileServed 绑定命名空间生命周期。 */
 export function registerSettingsPluginCard(
-  ctx: { slots: SettingsPluginSlotsLike },
+  ctx: SettingsCardContext,
   spec: SettingsPluginCardSpec,
   component: unknown,
+  host?: SettingsCardHost,
 ): () => void {
-  return ctx.slots.inject(SETTINGS_PLUGIN_CARD_SLOT, () =>
-    ctx.slots.register(
-      {
-        name: SETTINGS_PLUGIN_CARD_SLOT,
-        id: spec.id,
-        ...(spec.order === undefined ? {} : { order: spec.order }),
-        label: spec.label,
-        ...(spec.locale === undefined ? {} : { locale: spec.locale }),
-        inject: spec.inject,
-      },
-      component,
-    ));
+  const resolvedHost = host ?? readSettingsHost(ctx.root) ?? readSettingsHost(ctx) ?? officialPluginSlotHost;
+  return resolvedHost.register(ctx, spec, component);
 }

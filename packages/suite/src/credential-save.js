@@ -50,6 +50,21 @@ export async function saveCredentialRoles(entries, options = {}) {
   }
   const savedRoles = [];
   for (const entry of pending) {
+    if (typeof options.beforeWrite === 'function') {
+      try {
+        await options.beforeWrite(entry);
+      } catch (error) {
+        return {
+          status: savedRoles.length === 0 ? CREDENTIAL_SAVE_BLOCKED : CREDENTIAL_SAVE_PARTIAL,
+          savedRoles,
+          blockedRoles: savedRoles.length === 0 ? pending.map(item => item.role) : [],
+          failedRole: savedRoles.length === 0 ? null : entry.role,
+          reason: error && error.reason ? String(error.reason) : 'HOST_UNAVAILABLE',
+          code: error && error.code ? String(error.code) : null,
+          hostUnavailable: true,
+        };
+      }
+    }
     try {
       await options.set(entry.ref, entry.value);
       savedRoles.push(entry.role);

@@ -6,6 +6,15 @@ import {createRemoteCaller} from '../shared/client-remote.js';
 import {en,SECRET_LOCALE_NS,zh} from './locale.js';
 import {SecretInputPanel} from './panel.js';
 
+export const SECRET_INPUT_CAPABILITY=Object.freeze({
+ id:'secret-input',
+ order:50,
+ titleKey:'capSecretInputTitle',
+ entryKey:'capSecretInputEntry',
+ badgeKey:'capBadgeReady',
+ tone:'ok',
+});
+
 const h=React.createElement;
 const STREAM_RETRY_MS=500;
 const OPEN_RETRY_DELAYS_MS=[0,16,48,120,250];
@@ -266,7 +275,19 @@ export function applySecretInputClient(ctx){
   publish({visibleSessions:next});
  };
 
+ let surfaces=null;
+ const withdraw=()=>{
+  if(!surfaces)return;
+  reconcileSnapshot([]);
+  for(const sid of store.getSnapshot().visibleSessions)closeSessionSecretTabs(sid);
+  publish({remoteReady:false,visibleSessions:new Set()});
+  for(const stop of surfaces.reverse())stop();
+  surfaces=null;
+  for(const handle of activeToasts)handle.close?.();
+  activeToasts.clear();
+ };
  const stopStream=()=>{
+  withdraw();
   if(retryTimer!==null){
    clearTimeout(retryTimer);
    retryTimer=null;
@@ -308,6 +329,7 @@ export function applySecretInputClient(ctx){
     for await(const frame of stream){
      if(disposed||ctrl.signal.aborted||streamAbort!==ctrl)return;
      if(frame&&frame.type==='snapshot'){
+      if(!surfaces){surfaces=mountSurfaces();publish({remoteReady:true});}
       reconcileSnapshot(frame.requests);
      }
     }
@@ -319,6 +341,7 @@ export function applySecretInputClient(ctx){
      activeStreamHandle=null;
     }
     if(streamAbort===ctrl){
+     withdraw();
      streamAbort=null;
      if(!disposed&&remoteNamespace)scheduleReconnect();
     }
@@ -369,9 +392,8 @@ export function applySecretInputClient(ctx){
 
  // Scoped Remote namespace inject so we never trigger Cordis's undeclared-namespace trap.
  ctx.effect(()=>{
-  const innerDisposer=ctx.inject(['remote','remote.omnisurgeSuiteDev'],inner=>{
-   remoteNamespace=inner.remote.omnisurgeSuiteDev;
-   publish({remoteReady:true});
+  const innerDisposer=ctx.inject(['remote','remote.omnisurgeSecretInput'],inner=>{
+   remoteNamespace=inner.remote.omnisurgeSecretInput;
    startStream();
    const stopReset=typeof ctx.on==='function'?ctx.on('connection/reset',()=>{
     if(!disposed&&remoteNamespace)startStream();
@@ -379,7 +401,6 @@ export function applySecretInputClient(ctx){
    return ()=>{
     stopReset?.();
     remoteNamespace=null;
-    publish({remoteReady:false});
     stopStream();
    };
   });
@@ -389,12 +410,6 @@ export function applySecretInputClient(ctx){
   };
  },'omnisurge: secret input remote stream');
 
- ctx.effect(()=>ctx.sidebarRightTabs.register({
-  id:SECRET_TAB_ID,
-  kind:SECRET_TAB_KIND,
-  priority:'extension',
-  title:()=>tr('tabTitle'),
- }),'omnisurge: secret input right-sidebar tab type');
 
  const submitHandler=async payload=>{
   try{
@@ -569,8 +584,12 @@ export function applySecretInputClient(ctx){
   return h(Badge,{tone:'warn','data-testid':'secret-row-badge-'+sessionId},slotTr('rowBadge'));
  }
 
- ctx.slots.inject('sidebar.right.pane.tab',()=>ctx.slots.register({name:'sidebar.right.pane.tab',key:SECRET_TAB_ID,locale:SECRET_LOCALE_NS,inject:sessionId=>({sessionId})},SecretTabBody));
- ctx.slots.inject('sidebar.right.pane.tab.title',()=>ctx.slots.register({name:'sidebar.right.pane.tab.title',key:SECRET_TAB_ID,locale:SECRET_LOCALE_NS,inject:sessionId=>({sessionId})},SecretTabTitle));
- ctx.slots.inject('conversation.input.dock',()=>ctx.slots.register({name:'conversation.input.dock',id:'omnisurge-secret-dock',order:5,locale:SECRET_LOCALE_NS,inject:sessionId=>({sessionId})},SecretRecoveryDock));
- ctx.slots.inject('sidebar.session.row.trailing',()=>ctx.slots.register({name:'sidebar.session.row.trailing',id:'omnisurge-secret-badge',order:10,locale:SECRET_LOCALE_NS},SecretSessionRowTrailing));
+ function mountSurfaces(){
+  return [ctx.sidebarRightTabs.register({id:SECRET_TAB_ID,kind:SECRET_TAB_KIND,priority:'extension',title:()=>tr('tabTitle')}),
+   ctx.slots.inject('sidebar.right.pane.tab',()=>ctx.slots.register({name:'sidebar.right.pane.tab',key:SECRET_TAB_ID,locale:SECRET_LOCALE_NS,inject:sessionId=>({sessionId})},SecretTabBody)),
+   ctx.slots.inject('sidebar.right.pane.tab.title',()=>ctx.slots.register({name:'sidebar.right.pane.tab.title',key:SECRET_TAB_ID,locale:SECRET_LOCALE_NS,inject:sessionId=>({sessionId})},SecretTabTitle)),
+   ctx.slots.inject('conversation.input.dock',()=>ctx.slots.register({name:'conversation.input.dock',id:'omnisurge-secret-dock',order:5,locale:SECRET_LOCALE_NS,inject:sessionId=>({sessionId})},SecretRecoveryDock)),
+   ctx.slots.inject('sidebar.session.row.trailing',()=>ctx.slots.register({name:'sidebar.session.row.trailing',id:'omnisurge-secret-badge',order:10,locale:SECRET_LOCALE_NS},SecretSessionRowTrailing)),
+  ];
+ }
 }

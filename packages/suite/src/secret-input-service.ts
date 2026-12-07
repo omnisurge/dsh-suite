@@ -875,11 +875,27 @@ export function createSecretInputService(deps: SecretInputServiceDeps): SecretIn
           };
         }
         for (const { ref } of credentialWrites) {
+          if (lifetime.signal.aborted || !pendingRequests.has(requestId)) {
+            return {
+              ok: false,
+              requestId,
+              code: 'SECRET_REQUEST_NOT_FOUND',
+              message: 'This secret input request is no longer active.',
+            };
+          }
           let described: { configured?: boolean; writable?: boolean } | undefined;
           try {
             described = await creds.describe(ref);
           } catch {
             described = undefined;
+          }
+          if (lifetime.signal.aborted || !pendingRequests.has(requestId)) {
+            return {
+              ok: false,
+              requestId,
+              code: 'SECRET_REQUEST_NOT_FOUND',
+              message: 'This secret input request is no longer active.',
+            };
           }
           if (!described || described.writable !== true) {
             return {
@@ -900,10 +916,26 @@ export function createSecretInputService(deps: SecretInputServiceDeps): SecretIn
         }
         record.committing = true;
         for (const { field, ref } of credentialWrites) {
+          if (lifetime.signal.aborted || !pendingRequests.has(requestId)) {
+            return {
+              ok: false,
+              requestId,
+              code: 'SECRET_REQUEST_NOT_FOUND',
+              message: 'This secret input request is no longer active.',
+            };
+          }
           const rawVal = valuesById.get(field.id) ?? '';
           try {
             await creds.set(ref, rawVal);
           } catch {
+            if (lifetime.signal.aborted || !pendingRequests.has(requestId)) {
+              return {
+                ok: false,
+                requestId,
+                code: 'SECRET_REQUEST_NOT_FOUND',
+                message: 'This secret input request is no longer active.',
+              };
+            }
             return {
               ok: false,
               requestId,

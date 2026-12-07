@@ -20,8 +20,8 @@ const installFailureCode=(installed:{code:string|null;diagnostic:string|null}):s
 export interface UpgradeDeps {
  /** Configured release directory, or an empty string when the profile must not self-upgrade. */
  releaseDirectory:()=>string;
- /** The running Suite's own manifest, for its version and its pinned official peers. */
- currentManifest:()=>Promise<{version:string;peers:Record<string,string>}>;
+ /** The running Suite's own manifest, for its version. */
+ currentManifest:()=>Promise<{version:string;peers?:Record<string,string>}>;
  /** Official package transaction for the Suite itself; this module never writes a profile manifest. */
  installSuite:(archivePath:string,signal:AbortSignal)=>Promise<{application:string;changed:boolean;code:string|null;diagnostic:string|null}>;
  /** Owned scratch area for extracting the candidate's component archives before preparation. */
@@ -50,7 +50,7 @@ interface VerifiedComponent {definition:ComponentDefinition;}
 interface VerifiedCandidate {
  version:string;filename:string;directory:string;suitePath:string;suiteSha256:string;suiteBytes:number;components:VerifiedComponent[];verifiedRuntimes:string[];
 }
-interface DiscoveryContext {sourceKey:string|null;currentPeers:Record<string,string>;runtime:string;}
+interface DiscoveryContext {sourceKey:string|null;runtime:string;}
 interface DiscoveryCache extends DiscoveryContext {
  key:string;
  entries:Map<string,{layout:string;archive:string;candidate:VerifiedCandidate}>;
@@ -115,6 +115,81 @@ export function compareVersions(left:string,right:string):number{
  }
  return 0;
 }
+const STRICT_SEMVER=/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/;
+const PARTIAL_SEMVER=/^(0|[1-9]\d*)(?:\.(0|[1-9]\d*|x|X|\*))?(?:\.(0|[1-9]\d*|x|X|\*))?$/;
+const isWild=(value:string|undefined):boolean=>value===undefined||value==='x'||value==='X'||value==='*';
+/** Evaluate a semver peer range against a running x.y.z[-pre] runtime with prerelease inclusion
+ * (matching DSH's own admission semantics). Empty or unparseable ranges fail closed. */
+export function satisfiesPeerRange(runtime:string,range:unknown):boolean{
+ if(!STRICT_SEMVER.test(runtime)||typeof range!=='string')return false;
+ const trimmed=range.trim();
+ if(!trimmed)return false;
+ const clauses=trimmed.split('||');
+ let matched=false;
+ for(const clause of clauses){
+  const rawClause=clause.trim();
+  if(!rawClause)return false;
+  const hyphen=/^(\S+)\s+-\s+(\S+)$/.exec(rawClause);
+  let tokens:string[];
+  if(hyphen){
+   const [,lo,hi]=hyphen;
+   const expandBound=(bound:string,upper:boolean):string|null=>{
+    if(STRICT_SEMVER.test(bound))return (upper?'<=':'>=')+bound;
+    const p=PARTIAL_SEMVER.exec(bound);
+    if(!p)return null;
+    const major=Number(p[1]);
+    if(isWild(p[2])){if(!isWild(p[3]))return null;return upper?`<${major+1}.0.0-0`:`>=${major}.0.0-0`;}
+    const minor=Number(p[2]);
+    if(isWild(p[3]))return upper?`<${major}.${minor+1}.0-0`:`>=${major}.${minor}.0-0`;
+    return (upper?'<=':'>=')+`${major}.${minor}.${Number(p[3])}`;
+   };
+   const loTok=expandBound(lo!,false),hiTok=expandBound(hi!,true);
+   if(!loTok||!hiTok)return false;
+   tokens=[loTok,hiTok];
+  }else{
+   const normalized=rawClause.replace(/(>=|<=|>|<|=|\^|~)\s+/g,'$1');
+   tokens=normalized.split(/\s+/).filter(Boolean);
+  }
+  if(tokens.length===0)return false;
+  let clauseMatches=true;
+  for(const token of tokens){
+   if(token==='*'||token==='x'||token==='X')continue;
+   const match=/^(>=|<=|>|<|=|\^|~)?(.+)$/.exec(token);
+   if(!match)return false;
+   const op=match[1]??'=',target=match[2]!;
+   const parsed=STRICT_SEMVER.exec(target);
+   let ok=false;
+   if(!parsed){
+    const partial=op==='='?PARTIAL_SEMVER.exec(target):null;
+    if(!partial)return false;
+    const major=Number(partial[1]);
+    if(isWild(partial[2])){
+     if(!isWild(partial[3]))return false;
+     ok=compareVersions(runtime,`${major}.0.0-0`)>=0&&compareVersions(runtime,`${major+1}.0.0-0`)<0;
+    }else if(isWild(partial[3])){
+     const minor=Number(partial[2]);
+     ok=compareVersions(runtime,`${major}.${minor}.0-0`)>=0&&compareVersions(runtime,`${major}.${minor+1}.0-0`)<0;
+    }else return false;
+   }else{
+    const cmp=compareVersions(runtime,target);
+    if(op==='=')ok=cmp===0;
+    else if(op==='>=')ok=cmp>=0;
+    else if(op==='>')ok=cmp>0;
+    else if(op==='<=')ok=cmp<=0;
+    else if(op==='<')ok=cmp<0;
+    else if(op==='~')ok=cmp>=0&&compareVersions(runtime,`${Number(parsed[1])}.${Number(parsed[2])+1}.0-0`)<0;
+    else{
+     const major=Number(parsed[1]),minor=Number(parsed[2]),patch=Number(parsed[3]);
+     const upper=major>0?`${major+1}.0.0-0`:minor>0?`0.${minor+1}.0-0`:`0.0.${patch+1}-0`;
+     ok=cmp>=0&&compareVersions(runtime,upper)<0;
+    }
+   }
+   if(!ok)clauseMatches=false;
+  }
+  if(clauseMatches)matched=true;
+ }
+ return matched;
+}
 /** Parse a SHA256SUMS file: one `<64hex>  <filename>` line per artifact, binary-mode markers allowed. */
 export function parseSums(text:string):Map<string,string>{
  const sums=new Map<string,string>();
@@ -142,13 +217,19 @@ export class SuiteUpgrade {
   const directory=github?(this.deps.fetchedDirectory?.()??''):this.deps.releaseDirectory();
   return {source,key,github,directory,probe:this.remoteProbe};
  }
+ private async effectiveCurrentVersion():Promise<string|null>{
+  try{return (await this.deps.currentManifest()).version;}
+  catch(error){this.logger('SUITE_UPGRADE_CURRENT_UNREADABLE',{message:String(error)});}
+  return this.readOnDisk();
+ }
  async status():Promise<UpgradeStatus>{return this.statusCore(null);}
  /** An explicit check refreshes metadata; status/receipts never start a request. */
  async check():Promise<UpgradeStatus>{
   if((await this.mode())!=='release')return this.statusCore(null);
   const {github,directory}=this.channel();
   if(!github||!directory)return this.statusCore(null);
-  const currentVersion=(await this.deps.currentManifest()).version;
+  const currentVersion=await this.effectiveCurrentVersion();
+  if(currentVersion===null)return this.statusCore(null);
   if(this.deps.probeRelease){
    const probe=await this.deps.probeRelease({currentVersion,runtimeVersion:this.deps.runtimeVersion?.()??''});
    if(probe.sourceKey===this.channel().key)this.remoteProbe=probe;
@@ -221,7 +302,7 @@ export class SuiteUpgrade {
   if(mode!=='release')return {...base,latest:null,refusals:[{directory,code:'UPGRADE_SOURCE_MODE',diagnostic:'this Host reports a linked source tree, so release candidates are not installable from here'}],canUpgrade:false};
   if(!directory&&github)return {...base,latest:null,refusals:[],canUpgrade:false};
   if(!isAbsolute(directory))return {...base,latest:null,refusals:[{directory,code:'UPGRADE_DIRECTORY_INVALID',diagnostic:'the release directory must be an absolute path'}],canUpgrade:false};
-  const context=currentManifest?{sourceKey:key,currentPeers:currentManifest.peers,runtime:this.deps.runtimeVersion?.()??''}:undefined;
+  const context={sourceKey:key,runtime:this.deps.runtimeVersion?.()??''};
   const {candidates,refusals}=await this.discover(directory,effectiveVersion,github,source,context);
   if(probe?.state==='refused')refusals.push({directory,code:probe.code,diagnostic:probe.diagnostic});
   if(fetchRefusal!==null)refusals.push(fetchRefusal);
@@ -249,7 +330,7 @@ export class SuiteUpgrade {
  private async discover(directory:string,currentVersion:string,github:boolean,source?:UpdateSource,context?:DiscoveryContext){
   let cache:DiscoveryCache|undefined;
   if(context){
-   const key=JSON.stringify([directory,github,context.sourceKey,currentVersion,context.runtime,Object.entries(context.currentPeers).sort()]);
+   const key=JSON.stringify([directory,github,context.sourceKey,currentVersion,context.runtime]);
    cache=this.discoveryCache?.key===key?this.discoveryCache:{...context,key,entries:new Map()};
    this.discoveryCache=cache;
   }
@@ -334,22 +415,19 @@ export class SuiteUpgrade {
   if(typeof manifest.version!=='string')throw Error('UPGRADE_SUITE_VERSION_MISSING');
   if(stable&&manifest.version.includes('-'))return null;
   if(compareVersions(manifest.version,currentVersion)<=0)throw Error('UPGRADE_NOT_NEWER');
-  const currentPeers=cache?.currentPeers??(await this.deps.currentManifest()).peers;
-  const currentDshPins=[...new Set(Object.entries(currentPeers).filter(([name])=>name.startsWith('@deepseek-ai/dsh')).map(([,pin])=>pin))];
-  const defaultDshPin=currentDshPins.length===1?currentDshPins[0]:undefined;
-  for(const [name,pin] of Object.entries(manifest.peerDependencies??{})){
-   if(!name.startsWith('@deepseek-ai/dsh'))continue;
-   const expectedPin=Object.prototype.hasOwnProperty.call(currentPeers,name)?currentPeers[name]:defaultDshPin;
-   if(expectedPin!==pin)throw Error('UPGRADE_RUNTIME_MISMATCH: '+name+' '+String(pin)+' != '+String(expectedPin));
-  }
   // ADR-040: a candidate states the runtimes it was actually exercised on, and installing it on any other
   // release is refused here, per candidate. `engines.dsh` deliberately stays the loader's wide admission:
   // narrowing it would stop the row from loading after a DSH update and take this very page's upgrade path
   // with it, which is the dead end this gate exists to avoid.
   // A candidate that carries the field but no readable entry is *not* silently downgraded to the legacy
   // `targetDsh`: "the format is not understood" must never read as "there is a declaration" (ADR-040 D3).
+  const runtime=(cache?.runtime??this.deps.runtimeVersion?.()??'').trim();
   const acceptedRuntimes=verifiedRuntimes(manifest.omnisurge?.verifiedRuntimes,record?.targetDsh);
-  assertVerifiedRuntime(acceptedRuntimes,cache?.runtime??this.deps.runtimeVersion?.()??'');
+  assertVerifiedRuntime(acceptedRuntimes,runtime);
+  for(const [name,pin] of Object.entries(manifest.peerDependencies??{})){
+   if(!name.startsWith('@deepseek-ai/dsh'))continue;
+   if(!satisfiesPeerRange(runtime,pin))throw Error('UPGRADE_RUNTIME_MISMATCH: '+name+' '+String(pin)+' does not admit '+runtime);
+  }
   const componentBytes=files.get('package/components/manifest.json');
   if(!componentBytes)throw Error('UPGRADE_COMPONENTS_MISSING');
   let declaredComponents;
@@ -369,7 +447,9 @@ export class SuiteUpgrade {
   * It returns the facts the check produced (identity, digest, size); the fetcher records those, and the
   * install path re-runs this same check on the same bytes. */
  async inspect(directory:string):Promise<ReleaseInspection>{
-  const candidate=await this.verify(directory,(await this.deps.currentManifest()).version);
+  const current=await this.effectiveCurrentVersion();
+  if(current===null)throw Error('UPGRADE_CURRENT_UNREADABLE');
+  const candidate=await this.verify(directory,current);
   return {version:candidate.version,filename:candidate.filename,suiteSha256:candidate.suiteSha256,suiteBytes:candidate.suiteBytes,verifiedRuntimes:candidate.verifiedRuntimes};
  }
  /** One authorized batch: every declared component through the canonical core, then the Suite itself.
@@ -424,7 +504,8 @@ export class SuiteUpgrade {
    if((await this.mode())!=='release')return finish('UPGRADE_SOURCE_MODE_REFUSED');
    const {directory,source,github,key,probe}=this.channel();
    if(!isAbsolute(directory))return finish('UPGRADE_DIRECTORY_INVALID');
-   const current=(await this.deps.currentManifest()).version;
+   const current=await this.effectiveCurrentVersion();
+   if(current===null)return finish('UPGRADE_CURRENT_UNREADABLE');
    const discover=async()=>(await this.discover(directory,current,github,source)).candidates[0];
    let candidate=await discover();
    const remote=this.unstaged(probe,candidate,current);

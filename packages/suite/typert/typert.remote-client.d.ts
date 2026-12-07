@@ -12,259 +12,292 @@ import type { McpDisclosureConfigInput, McpDisclosureSnapshot, McpDisclosureWrit
 import type { OcrCapabilities, OcrImageAttachment, OcrRecognizeResult, OcrRenderResult } from '@omnisurge/dsh-suite/ocr-types'
 import type { SetupCheck, SetupInspection } from '@omnisurge/dsh-suite/searxng'
 import type { SshConnectionDraft, SshConnectionsCatalog, SshDeleteResult, SshSaveMode, SshSaveResult, SshTestInput, SshTestResult, SshTrustHostKeyInput } from '@omnisurge/dsh-suite/ssh-types'
-import type { CompactionBasicApplyResult, CompactionBasicStatus, CompactionModelCatalog, ComponentSetStatus, DevelopmentStatus, HealRecord, LimitModeStatus, McpProbeResult, McpPurposeSnapshot, McpPurposeWriteResult, McpServerCatalog, McpServerDraft, McpServerMutation, PtcSdkDedupStatus, SecretInspectRefResponse, SecretRejectRequest, SecretRejectResponse, SecretRequestsStreamFrame, SecretSubmitRequest, SecretSubmitResponse, SetupExpectedConfiguration, SetupSettingsOwner, SkillCacheRefreshBridgeStatus, SkillDocument, SkillDraft, SkillMutation, SkillsCatalog, SkillScope, TeamModeStatus, UpgradeResult, UpgradeStatus } from '@omnisurge/dsh-suite/types'
+import type { CompactionBasicApplyResult, CompactionBasicStatus, CompactionModelCatalog, ComponentSetStatus, DevelopmentStatus, EffortSliderStateFrame, HealRecord, HostLivenessFrame, LimitModeStatus, McpProbeResult, McpPurposeSnapshot, McpPurposeWriteResult, McpServerCatalog, McpServerDraft, McpServerMutation, PtcSdkDedupStatus, SecretInspectRefResponse, SecretRejectRequest, SecretRejectResponse, SecretRequestsStreamFrame, SecretSubmitRequest, SecretSubmitResponse, SetupExpectedConfiguration, SetupSettingsOwner, SkillCacheRefreshBridgeStatus, SkillDocument, SkillDraft, SkillMutation, SkillsCatalog, SkillScope, TeamModeStatus, UpgradeResult, UpgradeStatus } from '@omnisurge/dsh-suite/types'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
-  interface TypertRemoteNamespace$6f6d6e69737572676553656172786e675365747570 {
-    check: (signal?: AbortSignal) => Promise<RemoteResult<SetupCheck>>
-    checkSaved: (expected: SetupExpectedConfiguration, signal?: AbortSignal) => Promise<RemoteResult<SetupCheck>>
-    inspect: (signal?: AbortSignal) => Promise<RemoteResult<SetupInspection>>
-    settingsOwner: () => Promise<RemoteResult<SetupSettingsOwner>>
-  }
-  interface TypertRemoteNamespace$6f6d6e6973757267655375697465446576 {
+  interface TypertRemoteNamespace$6f6d6e697375726765416370 {
     acpAgentsCatalog: () => Promise<RemoteResult<AcpAgentsCatalog>>
     activateAcpLead: (request: AcpLeadActivateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
-    addMcpServer: (draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
-    applyCompactionSmallWindowPreset: () => Promise<RemoteResult<CompactionBasicApplyResult>>
-    applyEnvironmentNotesMigration: (decisions: EnvironmentNoteMigrationDecision[]) => Promise<RemoteResult<EnvironmentNoteMigrationResult>>
-    build: (expectedEpoch: number) => Promise<RemoteResult<DevelopmentStatus>>
     cancelAcpRun: (request: AcpCancelRunRequest) => Promise<RemoteResult<AcpCancelRunResult>>
-    checkRelease: (runtimeVersion?: string) => Promise<RemoteResult<UpgradeStatus>>
-    componentsStatus: () => Promise<RemoteResult<ComponentSetStatus>>
-    createSkill: (draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
     decideAcpLeadPermission: (request: AcpLeadPermissionDecisionRequest) => Promise<RemoteResult<AcpLeadPermissionDecisionResult>>
     decideAcpPermission: (request: AcpDecidePermissionRequest) => Promise<RemoteResult<AcpDecidePermissionResult>>
     deleteAcpAgent: (request: AcpAgentDeleteRequest) => Promise<RemoteResult<AcpAgentDeleteResult>>
+    followAcpLeadStates: (signal?: AbortSignal) => RemoteStreamHandle<AcpLeadStreamFrame, never>
+    followAcpRuns: (signal?: AbortSignal) => RemoteStreamHandle<AcpRunsStreamFrame, never>
+    inspectAcpCredentialRef: (request: AcpInspectCredentialRefRequest) => Promise<RemoteResult<AcpInspectCredentialRefResult>>
+    listAcpLeadStates: () => Promise<RemoteResult<AcpLeadSessionView[]>>
+    probeAcpAgent: (request: AcpProbeAgentRequest) => Promise<RemoteResult<AcpProbeAgentResult>>
+    restoreAcpLeadNative: (request: AcpLeadRestoreRequest) => Promise<RemoteResult<AcpLeadSessionView>>
+    saveAcpAgent: (request: AcpAgentSaveRequest) => Promise<RemoteResult<AcpAgentSaveResult>>
+    updateAcpLeadConfig: (request: AcpLeadConfigUpdateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
+    updateAcpSettings: (request: AcpSettingsUpdateRequest) => Promise<RemoteResult<AcpSettingsUpdateResult>>
+  }
+  interface TypertRemoteNamespace$6f6d6e6973757267654167656e745465616d73 {
+    applyEnvironmentNotesMigration: (decisions: EnvironmentNoteMigrationDecision[]) => Promise<RemoteResult<EnvironmentNoteMigrationResult>>
     deleteEnvironmentNoteEntry: (id: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
-    deleteSshConnection: (connectionId: string) => Promise<RemoteResult<SshDeleteResult>>
+    environmentNotes: () => Promise<RemoteResult<EnvironmentNotesStatePayload>>
+    limitModeStatus: () => Promise<RemoteResult<LimitModeStatus>>
+    previewEnvironmentNotesMigration: () => Promise<RemoteResult<EnvironmentNoteMigrationPreview>>
+    saveEnvironmentNotes: (text: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
+    saveTeamModeDefault: (enabled: boolean) => Promise<RemoteResult<TeamModeStatus>>
+    teamModeStatus: () => Promise<RemoteResult<TeamModeStatus>>
+    upsertEnvironmentNoteEntry: (draft: EnvironmentNoteDraft) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
+  }
+  interface TypertRemoteNamespace$6f6d6e6973757267654566666f7274536c69646572 {
+    followEffortSliderState: (signal?: AbortSignal) => RemoteStreamHandle<EffortSliderStateFrame, never>
+  }
+  interface TypertRemoteNamespace$6f6d6e6973757267654d756c74696d6f64616c {
     documentParse: (input: DocumentParseRequest, signal?: AbortSignal) => Promise<RemoteResult<DocumentParseResult>>
     documentParseCapabilities: () => Promise<RemoteResult<DocumentParseCapabilities>>
     documentParseSetEnabled: (enabled: boolean) => Promise<RemoteResult<DocumentParseCapabilities>>
-    environmentNotes: () => Promise<RemoteResult<EnvironmentNotesStatePayload>>
-    followAcpLeadStates: (signal?: AbortSignal) => RemoteStreamHandle<AcpLeadStreamFrame, never>
-    followAcpRuns: (signal?: AbortSignal) => RemoteStreamHandle<AcpRunsStreamFrame, never>
-    followSecretRequests: (signal?: AbortSignal) => RemoteStreamHandle<SecretRequestsStreamFrame, never>
-    healAcknowledge: (entryId: string) => Promise<RemoteResult<{ acknowledged: boolean; }>>
-    healScan: () => Promise<RemoteResult<HealRecord[]>>
-    inspectAcpCredentialRef: (request: AcpInspectCredentialRefRequest) => Promise<RemoteResult<AcpInspectCredentialRefResult>>
-    inspectSecretCredentialRef: (ref: string) => Promise<RemoteResult<SecretInspectRefResponse>>
-    limitModeStatus: () => Promise<RemoteResult<LimitModeStatus>>
-    listAcpLeadStates: () => Promise<RemoteResult<AcpLeadSessionView[]>>
-    listMcpServers: () => Promise<RemoteResult<McpServerCatalog>>
-    listSkills: (options: { cwd?: string; }) => Promise<RemoteResult<SkillsCatalog>>
-    listSshConnections: () => Promise<RemoteResult<SshConnectionsCatalog>>
+    followMultimodalState: (signal?: AbortSignal) => RemoteStreamHandle<{ readonly active: boolean; }, never>
     ocrCapabilities: () => Promise<RemoteResult<OcrCapabilities>>
     ocrRecentImages: () => Promise<RemoteResult<{ attachment: OcrImageAttachment; label: string; }[]>>
     ocrRecognize: (input: { path?: string; attachment?: OcrImageAttachment; mode: 'accurate' | 'handwriting' | 'both'; provider?: string; page?: number; pages?: string; reconcile?: boolean; }, signal?: AbortSignal) => Promise<RemoteResult<OcrRecognizeResult>>
     ocrRender: (input: { path: string; page: number; box?: { x0: number; y0: number; x1: number; y1: number; }; dpi?: number; polygon?: { x: number; y: number; }[]; sourceDpi?: number; outputDirectory?: string; }, signal?: AbortSignal) => Promise<RemoteResult<OcrRenderResult>>
     ocrSetEnabled: (enabled: boolean) => Promise<RemoteResult<OcrCapabilities>>
     ocrSetProvider: (provider: string) => Promise<RemoteResult<OcrCapabilities>>
-    previewEnvironmentNotesMigration: () => Promise<RemoteResult<EnvironmentNoteMigrationPreview>>
-    probeAcpAgent: (request: AcpProbeAgentRequest) => Promise<RemoteResult<AcpProbeAgentResult>>
+  }
+  interface TypertRemoteNamespace$6f6d6e69737572676553656172786e675365747570 {
+    check: (signal?: AbortSignal) => Promise<RemoteResult<SetupCheck>>
+    checkSaved: (expected: SetupExpectedConfiguration, signal?: AbortSignal) => Promise<RemoteResult<SetupCheck>>
+    inspect: (signal?: AbortSignal) => Promise<RemoteResult<SetupInspection>>
+    settingsOwner: () => Promise<RemoteResult<SetupSettingsOwner>>
+  }
+  interface TypertRemoteNamespace$6f6d6e697375726765536563726574496e707574 {
+    followSecretRequests: (signal?: AbortSignal) => RemoteStreamHandle<SecretRequestsStreamFrame, never>
+    inspectSecretCredentialRef: (ref: string) => Promise<RemoteResult<SecretInspectRefResponse>>
+    rejectSecretRequest: (request: SecretRejectRequest) => Promise<RemoteResult<SecretRejectResponse>>
+    submitSecretRequest: (request: SecretSubmitRequest) => Promise<RemoteResult<SecretSubmitResponse>>
+  }
+  interface TypertRemoteNamespace$6f6d6e697375726765536b696c6c734d6370 {
+    addMcpServer: (draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
+    createSkill: (draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
+    followSkillsMcpState: (signal?: AbortSignal) => RemoteStreamHandle<HostLivenessFrame, never>
+    listMcpServers: () => Promise<RemoteResult<McpServerCatalog>>
+    listSkills: (options: { cwd?: string; }) => Promise<RemoteResult<SkillsCatalog>>
     probeMcpServer: (rowId: string) => Promise<RemoteResult<McpProbeResult>>
-    ptcSdkDedupStatus: () => Promise<RemoteResult<PtcSdkDedupStatus>>
-    readCompactionBasicStatus: () => Promise<RemoteResult<CompactionBasicStatus>>
-    readCompactionModelCatalog: () => Promise<RemoteResult<CompactionModelCatalog>>
     readMcpDisclosure: () => Promise<RemoteResult<McpDisclosureSnapshot>>
     readMcpPurposes: () => Promise<RemoteResult<McpPurposeSnapshot>>
     readSkill: (name: string, scope?: SkillScope) => Promise<RemoteResult<SkillDocument>>
-    rejectSecretRequest: (request: SecretRejectRequest) => Promise<RemoteResult<SecretRejectResponse>>
     removeMcpServer: (rowId: string) => Promise<RemoteResult<McpServerMutation>>
     removeSkill: (name: string, scope?: SkillScope) => Promise<RemoteResult<SkillMutation>>
-    restoreAcpLeadNative: (request: AcpLeadRestoreRequest) => Promise<RemoteResult<AcpLeadSessionView>>
-    saveAcpAgent: (request: AcpAgentSaveRequest) => Promise<RemoteResult<AcpAgentSaveResult>>
-    saveEnvironmentNotes: (text: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
-    saveSshConnection: (draft: SshConnectionDraft, mode?: SshSaveMode) => Promise<RemoteResult<SshSaveResult>>
-    saveTeamModeDefault: (enabled: boolean) => Promise<RemoteResult<TeamModeStatus>>
     setMcpDisclosureConfig: (input: McpDisclosureConfigInput) => Promise<RemoteResult<McpDisclosureWriteResult>>
     setMcpRouting: (input: { routing: boolean; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
     setMcpServerDisclosure: (serverName: string, policy: McpServerDisclosurePolicy, revision: number) => Promise<RemoteResult<McpDisclosureWriteResult>>
     setMcpServerEnabled: (rowId: string, enabled: boolean) => Promise<RemoteResult<McpServerMutation>>
-    setPtcSdkDedup: (enabled: boolean) => Promise<RemoteResult<PtcSdkDedupStatus>>
-    setSkillCacheBridge: (enabled: boolean) => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
-    setSshAgentAccess: (connectionId: string, enabled: boolean) => Promise<RemoteResult<SshSaveResult>>
-    skillCacheBridgeStatus: () => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
-    status: () => Promise<RemoteResult<DevelopmentStatus>>
-    submitSecretRequest: (request: SecretSubmitRequest) => Promise<RemoteResult<SecretSubmitResponse>>
-    teamModeStatus: () => Promise<RemoteResult<TeamModeStatus>>
-    testSshConnection: (input: SshTestInput, signal?: AbortSignal) => Promise<RemoteResult<SshTestResult>>
-    trustSshHostKey: (input: SshTrustHostKeyInput) => Promise<RemoteResult<SshSaveResult>>
-    updateAcpLeadConfig: (request: AcpLeadConfigUpdateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
-    updateAcpSettings: (request: AcpSettingsUpdateRequest) => Promise<RemoteResult<AcpSettingsUpdateResult>>
     updateMcpServer: (rowId: string, draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
     updateSkill: (name: string, draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
-    upgradeStatus: (runtimeVersion?: string) => Promise<RemoteResult<UpgradeStatus>>
-    upgradeSuite: (expectedVersion: string, runtimeVersion?: string, signal?: AbortSignal) => Promise<RemoteResult<UpgradeResult>>
-    upsertEnvironmentNoteEntry: (draft: EnvironmentNoteDraft) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     writeMcpPurpose: (input: { rowId: string; purpose: string; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
   }
+  interface TypertRemoteNamespace$6f6d6e697375726765537368 {
+    deleteSshConnection: (connectionId: string) => Promise<RemoteResult<SshDeleteResult>>
+    followSshState: (signal?: AbortSignal) => RemoteStreamHandle<HostLivenessFrame, never>
+    listSshConnections: () => Promise<RemoteResult<SshConnectionsCatalog>>
+    saveSshConnection: (draft: SshConnectionDraft, mode?: SshSaveMode) => Promise<RemoteResult<SshSaveResult>>
+    setSshAgentAccess: (connectionId: string, enabled: boolean) => Promise<RemoteResult<SshSaveResult>>
+    testSshConnection: (input: SshTestInput, signal?: AbortSignal) => Promise<RemoteResult<SshTestResult>>
+    trustSshHostKey: (input: SshTrustHostKeyInput) => Promise<RemoteResult<SshSaveResult>>
+  }
+  interface TypertRemoteNamespace$6f6d6e6973757267655375697465446576 {
+    applyCompactionSmallWindowPreset: () => Promise<RemoteResult<CompactionBasicApplyResult>>
+    build: (expectedEpoch: number) => Promise<RemoteResult<DevelopmentStatus>>
+    checkRelease: (runtimeVersion?: string) => Promise<RemoteResult<UpgradeStatus>>
+    componentsStatus: () => Promise<RemoteResult<ComponentSetStatus>>
+    healAcknowledge: (entryId: string) => Promise<RemoteResult<{ acknowledged: boolean; }>>
+    healScan: () => Promise<RemoteResult<HealRecord[]>>
+    ptcSdkDedupStatus: () => Promise<RemoteResult<PtcSdkDedupStatus>>
+    readCompactionBasicStatus: () => Promise<RemoteResult<CompactionBasicStatus>>
+    readCompactionModelCatalog: () => Promise<RemoteResult<CompactionModelCatalog>>
+    setPtcSdkDedup: (enabled: boolean) => Promise<RemoteResult<PtcSdkDedupStatus>>
+    setSkillCacheBridge: (enabled: boolean) => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
+    skillCacheBridgeStatus: () => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
+    status: () => Promise<RemoteResult<DevelopmentStatus>>
+    upgradeStatus: (runtimeVersion?: string) => Promise<RemoteResult<UpgradeStatus>>
+    upgradeSuite: (expectedVersion: string, runtimeVersion?: string, signal?: AbortSignal) => Promise<RemoteResult<UpgradeResult>>
+  }
   interface TypertRemoteMap {
+    'omnisurgeAcp/acpAgentsCatalog': () => Promise<RemoteResult<AcpAgentsCatalog>>
+    'omnisurgeAcp/activateAcpLead': (request: AcpLeadActivateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
+    'omnisurgeAcp/cancelAcpRun': (request: AcpCancelRunRequest) => Promise<RemoteResult<AcpCancelRunResult>>
+    'omnisurgeAcp/decideAcpLeadPermission': (request: AcpLeadPermissionDecisionRequest) => Promise<RemoteResult<AcpLeadPermissionDecisionResult>>
+    'omnisurgeAcp/decideAcpPermission': (request: AcpDecidePermissionRequest) => Promise<RemoteResult<AcpDecidePermissionResult>>
+    'omnisurgeAcp/deleteAcpAgent': (request: AcpAgentDeleteRequest) => Promise<RemoteResult<AcpAgentDeleteResult>>
+    'omnisurgeAcp/followAcpLeadStates': (signal?: AbortSignal) => RemoteStreamHandle<AcpLeadStreamFrame, never>
+    'omnisurgeAcp/followAcpRuns': (signal?: AbortSignal) => RemoteStreamHandle<AcpRunsStreamFrame, never>
+    'omnisurgeAcp/inspectAcpCredentialRef': (request: AcpInspectCredentialRefRequest) => Promise<RemoteResult<AcpInspectCredentialRefResult>>
+    'omnisurgeAcp/listAcpLeadStates': () => Promise<RemoteResult<AcpLeadSessionView[]>>
+    'omnisurgeAcp/probeAcpAgent': (request: AcpProbeAgentRequest) => Promise<RemoteResult<AcpProbeAgentResult>>
+    'omnisurgeAcp/restoreAcpLeadNative': (request: AcpLeadRestoreRequest) => Promise<RemoteResult<AcpLeadSessionView>>
+    'omnisurgeAcp/saveAcpAgent': (request: AcpAgentSaveRequest) => Promise<RemoteResult<AcpAgentSaveResult>>
+    'omnisurgeAcp/updateAcpLeadConfig': (request: AcpLeadConfigUpdateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
+    'omnisurgeAcp/updateAcpSettings': (request: AcpSettingsUpdateRequest) => Promise<RemoteResult<AcpSettingsUpdateResult>>
+    'omnisurgeAgentTeams/applyEnvironmentNotesMigration': (decisions: EnvironmentNoteMigrationDecision[]) => Promise<RemoteResult<EnvironmentNoteMigrationResult>>
+    'omnisurgeAgentTeams/deleteEnvironmentNoteEntry': (id: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
+    'omnisurgeAgentTeams/environmentNotes': () => Promise<RemoteResult<EnvironmentNotesStatePayload>>
+    'omnisurgeAgentTeams/limitModeStatus': () => Promise<RemoteResult<LimitModeStatus>>
+    'omnisurgeAgentTeams/previewEnvironmentNotesMigration': () => Promise<RemoteResult<EnvironmentNoteMigrationPreview>>
+    'omnisurgeAgentTeams/saveEnvironmentNotes': (text: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
+    'omnisurgeAgentTeams/saveTeamModeDefault': (enabled: boolean) => Promise<RemoteResult<TeamModeStatus>>
+    'omnisurgeAgentTeams/teamModeStatus': () => Promise<RemoteResult<TeamModeStatus>>
+    'omnisurgeAgentTeams/upsertEnvironmentNoteEntry': (draft: EnvironmentNoteDraft) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
+    'omnisurgeEffortSlider/followEffortSliderState': (signal?: AbortSignal) => RemoteStreamHandle<EffortSliderStateFrame, never>
+    'omnisurgeMultimodal/documentParse': (input: DocumentParseRequest, signal?: AbortSignal) => Promise<RemoteResult<DocumentParseResult>>
+    'omnisurgeMultimodal/documentParseCapabilities': () => Promise<RemoteResult<DocumentParseCapabilities>>
+    'omnisurgeMultimodal/documentParseSetEnabled': (enabled: boolean) => Promise<RemoteResult<DocumentParseCapabilities>>
+    'omnisurgeMultimodal/followMultimodalState': (signal?: AbortSignal) => RemoteStreamHandle<{ readonly active: boolean; }, never>
+    'omnisurgeMultimodal/ocrCapabilities': () => Promise<RemoteResult<OcrCapabilities>>
+    'omnisurgeMultimodal/ocrRecentImages': () => Promise<RemoteResult<{ attachment: OcrImageAttachment; label: string; }[]>>
+    'omnisurgeMultimodal/ocrRecognize': (input: { path?: string; attachment?: OcrImageAttachment; mode: 'accurate' | 'handwriting' | 'both'; provider?: string; page?: number; pages?: string; reconcile?: boolean; }, signal?: AbortSignal) => Promise<RemoteResult<OcrRecognizeResult>>
+    'omnisurgeMultimodal/ocrRender': (input: { path: string; page: number; box?: { x0: number; y0: number; x1: number; y1: number; }; dpi?: number; polygon?: { x: number; y: number; }[]; sourceDpi?: number; outputDirectory?: string; }, signal?: AbortSignal) => Promise<RemoteResult<OcrRenderResult>>
+    'omnisurgeMultimodal/ocrSetEnabled': (enabled: boolean) => Promise<RemoteResult<OcrCapabilities>>
+    'omnisurgeMultimodal/ocrSetProvider': (provider: string) => Promise<RemoteResult<OcrCapabilities>>
     'omnisurgeSearxngSetup/check': (signal?: AbortSignal) => Promise<RemoteResult<SetupCheck>>
     'omnisurgeSearxngSetup/checkSaved': (expected: SetupExpectedConfiguration, signal?: AbortSignal) => Promise<RemoteResult<SetupCheck>>
     'omnisurgeSearxngSetup/inspect': (signal?: AbortSignal) => Promise<RemoteResult<SetupInspection>>
     'omnisurgeSearxngSetup/settingsOwner': () => Promise<RemoteResult<SetupSettingsOwner>>
-    'omnisurgeSuiteDev/acpAgentsCatalog': () => Promise<RemoteResult<AcpAgentsCatalog>>
-    'omnisurgeSuiteDev/activateAcpLead': (request: AcpLeadActivateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
-    'omnisurgeSuiteDev/addMcpServer': (draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
+    'omnisurgeSecretInput/followSecretRequests': (signal?: AbortSignal) => RemoteStreamHandle<SecretRequestsStreamFrame, never>
+    'omnisurgeSecretInput/inspectSecretCredentialRef': (ref: string) => Promise<RemoteResult<SecretInspectRefResponse>>
+    'omnisurgeSecretInput/rejectSecretRequest': (request: SecretRejectRequest) => Promise<RemoteResult<SecretRejectResponse>>
+    'omnisurgeSecretInput/submitSecretRequest': (request: SecretSubmitRequest) => Promise<RemoteResult<SecretSubmitResponse>>
+    'omnisurgeSkillsMcp/addMcpServer': (draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
+    'omnisurgeSkillsMcp/createSkill': (draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
+    'omnisurgeSkillsMcp/followSkillsMcpState': (signal?: AbortSignal) => RemoteStreamHandle<HostLivenessFrame, never>
+    'omnisurgeSkillsMcp/listMcpServers': () => Promise<RemoteResult<McpServerCatalog>>
+    'omnisurgeSkillsMcp/listSkills': (options: { cwd?: string; }) => Promise<RemoteResult<SkillsCatalog>>
+    'omnisurgeSkillsMcp/probeMcpServer': (rowId: string) => Promise<RemoteResult<McpProbeResult>>
+    'omnisurgeSkillsMcp/readMcpDisclosure': () => Promise<RemoteResult<McpDisclosureSnapshot>>
+    'omnisurgeSkillsMcp/readMcpPurposes': () => Promise<RemoteResult<McpPurposeSnapshot>>
+    'omnisurgeSkillsMcp/readSkill': (name: string, scope?: SkillScope) => Promise<RemoteResult<SkillDocument>>
+    'omnisurgeSkillsMcp/removeMcpServer': (rowId: string) => Promise<RemoteResult<McpServerMutation>>
+    'omnisurgeSkillsMcp/removeSkill': (name: string, scope?: SkillScope) => Promise<RemoteResult<SkillMutation>>
+    'omnisurgeSkillsMcp/setMcpDisclosureConfig': (input: McpDisclosureConfigInput) => Promise<RemoteResult<McpDisclosureWriteResult>>
+    'omnisurgeSkillsMcp/setMcpRouting': (input: { routing: boolean; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
+    'omnisurgeSkillsMcp/setMcpServerDisclosure': (serverName: string, policy: McpServerDisclosurePolicy, revision: number) => Promise<RemoteResult<McpDisclosureWriteResult>>
+    'omnisurgeSkillsMcp/setMcpServerEnabled': (rowId: string, enabled: boolean) => Promise<RemoteResult<McpServerMutation>>
+    'omnisurgeSkillsMcp/updateMcpServer': (rowId: string, draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
+    'omnisurgeSkillsMcp/updateSkill': (name: string, draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
+    'omnisurgeSkillsMcp/writeMcpPurpose': (input: { rowId: string; purpose: string; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
+    'omnisurgeSsh/deleteSshConnection': (connectionId: string) => Promise<RemoteResult<SshDeleteResult>>
+    'omnisurgeSsh/followSshState': (signal?: AbortSignal) => RemoteStreamHandle<HostLivenessFrame, never>
+    'omnisurgeSsh/listSshConnections': () => Promise<RemoteResult<SshConnectionsCatalog>>
+    'omnisurgeSsh/saveSshConnection': (draft: SshConnectionDraft, mode?: SshSaveMode) => Promise<RemoteResult<SshSaveResult>>
+    'omnisurgeSsh/setSshAgentAccess': (connectionId: string, enabled: boolean) => Promise<RemoteResult<SshSaveResult>>
+    'omnisurgeSsh/testSshConnection': (input: SshTestInput, signal?: AbortSignal) => Promise<RemoteResult<SshTestResult>>
+    'omnisurgeSsh/trustSshHostKey': (input: SshTrustHostKeyInput) => Promise<RemoteResult<SshSaveResult>>
     'omnisurgeSuiteDev/applyCompactionSmallWindowPreset': () => Promise<RemoteResult<CompactionBasicApplyResult>>
-    'omnisurgeSuiteDev/applyEnvironmentNotesMigration': (decisions: EnvironmentNoteMigrationDecision[]) => Promise<RemoteResult<EnvironmentNoteMigrationResult>>
     'omnisurgeSuiteDev/build': (expectedEpoch: number) => Promise<RemoteResult<DevelopmentStatus>>
-    'omnisurgeSuiteDev/cancelAcpRun': (request: AcpCancelRunRequest) => Promise<RemoteResult<AcpCancelRunResult>>
     'omnisurgeSuiteDev/checkRelease': (runtimeVersion?: string) => Promise<RemoteResult<UpgradeStatus>>
     'omnisurgeSuiteDev/componentsStatus': () => Promise<RemoteResult<ComponentSetStatus>>
-    'omnisurgeSuiteDev/createSkill': (draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
-    'omnisurgeSuiteDev/decideAcpLeadPermission': (request: AcpLeadPermissionDecisionRequest) => Promise<RemoteResult<AcpLeadPermissionDecisionResult>>
-    'omnisurgeSuiteDev/decideAcpPermission': (request: AcpDecidePermissionRequest) => Promise<RemoteResult<AcpDecidePermissionResult>>
-    'omnisurgeSuiteDev/deleteAcpAgent': (request: AcpAgentDeleteRequest) => Promise<RemoteResult<AcpAgentDeleteResult>>
-    'omnisurgeSuiteDev/deleteEnvironmentNoteEntry': (id: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
-    'omnisurgeSuiteDev/deleteSshConnection': (connectionId: string) => Promise<RemoteResult<SshDeleteResult>>
-    'omnisurgeSuiteDev/documentParse': (input: DocumentParseRequest, signal?: AbortSignal) => Promise<RemoteResult<DocumentParseResult>>
-    'omnisurgeSuiteDev/documentParseCapabilities': () => Promise<RemoteResult<DocumentParseCapabilities>>
-    'omnisurgeSuiteDev/documentParseSetEnabled': (enabled: boolean) => Promise<RemoteResult<DocumentParseCapabilities>>
-    'omnisurgeSuiteDev/environmentNotes': () => Promise<RemoteResult<EnvironmentNotesStatePayload>>
-    'omnisurgeSuiteDev/followAcpLeadStates': (signal?: AbortSignal) => RemoteStreamHandle<AcpLeadStreamFrame, never>
-    'omnisurgeSuiteDev/followAcpRuns': (signal?: AbortSignal) => RemoteStreamHandle<AcpRunsStreamFrame, never>
-    'omnisurgeSuiteDev/followSecretRequests': (signal?: AbortSignal) => RemoteStreamHandle<SecretRequestsStreamFrame, never>
     'omnisurgeSuiteDev/healAcknowledge': (entryId: string) => Promise<RemoteResult<{ acknowledged: boolean; }>>
     'omnisurgeSuiteDev/healScan': () => Promise<RemoteResult<HealRecord[]>>
-    'omnisurgeSuiteDev/inspectAcpCredentialRef': (request: AcpInspectCredentialRefRequest) => Promise<RemoteResult<AcpInspectCredentialRefResult>>
-    'omnisurgeSuiteDev/inspectSecretCredentialRef': (ref: string) => Promise<RemoteResult<SecretInspectRefResponse>>
-    'omnisurgeSuiteDev/limitModeStatus': () => Promise<RemoteResult<LimitModeStatus>>
-    'omnisurgeSuiteDev/listAcpLeadStates': () => Promise<RemoteResult<AcpLeadSessionView[]>>
-    'omnisurgeSuiteDev/listMcpServers': () => Promise<RemoteResult<McpServerCatalog>>
-    'omnisurgeSuiteDev/listSkills': (options: { cwd?: string; }) => Promise<RemoteResult<SkillsCatalog>>
-    'omnisurgeSuiteDev/listSshConnections': () => Promise<RemoteResult<SshConnectionsCatalog>>
-    'omnisurgeSuiteDev/ocrCapabilities': () => Promise<RemoteResult<OcrCapabilities>>
-    'omnisurgeSuiteDev/ocrRecentImages': () => Promise<RemoteResult<{ attachment: OcrImageAttachment; label: string; }[]>>
-    'omnisurgeSuiteDev/ocrRecognize': (input: { path?: string; attachment?: OcrImageAttachment; mode: 'accurate' | 'handwriting' | 'both'; provider?: string; page?: number; pages?: string; reconcile?: boolean; }, signal?: AbortSignal) => Promise<RemoteResult<OcrRecognizeResult>>
-    'omnisurgeSuiteDev/ocrRender': (input: { path: string; page: number; box?: { x0: number; y0: number; x1: number; y1: number; }; dpi?: number; polygon?: { x: number; y: number; }[]; sourceDpi?: number; outputDirectory?: string; }, signal?: AbortSignal) => Promise<RemoteResult<OcrRenderResult>>
-    'omnisurgeSuiteDev/ocrSetEnabled': (enabled: boolean) => Promise<RemoteResult<OcrCapabilities>>
-    'omnisurgeSuiteDev/ocrSetProvider': (provider: string) => Promise<RemoteResult<OcrCapabilities>>
-    'omnisurgeSuiteDev/previewEnvironmentNotesMigration': () => Promise<RemoteResult<EnvironmentNoteMigrationPreview>>
-    'omnisurgeSuiteDev/probeAcpAgent': (request: AcpProbeAgentRequest) => Promise<RemoteResult<AcpProbeAgentResult>>
-    'omnisurgeSuiteDev/probeMcpServer': (rowId: string) => Promise<RemoteResult<McpProbeResult>>
     'omnisurgeSuiteDev/ptcSdkDedupStatus': () => Promise<RemoteResult<PtcSdkDedupStatus>>
     'omnisurgeSuiteDev/readCompactionBasicStatus': () => Promise<RemoteResult<CompactionBasicStatus>>
     'omnisurgeSuiteDev/readCompactionModelCatalog': () => Promise<RemoteResult<CompactionModelCatalog>>
-    'omnisurgeSuiteDev/readMcpDisclosure': () => Promise<RemoteResult<McpDisclosureSnapshot>>
-    'omnisurgeSuiteDev/readMcpPurposes': () => Promise<RemoteResult<McpPurposeSnapshot>>
-    'omnisurgeSuiteDev/readSkill': (name: string, scope?: SkillScope) => Promise<RemoteResult<SkillDocument>>
-    'omnisurgeSuiteDev/rejectSecretRequest': (request: SecretRejectRequest) => Promise<RemoteResult<SecretRejectResponse>>
-    'omnisurgeSuiteDev/removeMcpServer': (rowId: string) => Promise<RemoteResult<McpServerMutation>>
-    'omnisurgeSuiteDev/removeSkill': (name: string, scope?: SkillScope) => Promise<RemoteResult<SkillMutation>>
-    'omnisurgeSuiteDev/restoreAcpLeadNative': (request: AcpLeadRestoreRequest) => Promise<RemoteResult<AcpLeadSessionView>>
-    'omnisurgeSuiteDev/saveAcpAgent': (request: AcpAgentSaveRequest) => Promise<RemoteResult<AcpAgentSaveResult>>
-    'omnisurgeSuiteDev/saveEnvironmentNotes': (text: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
-    'omnisurgeSuiteDev/saveSshConnection': (draft: SshConnectionDraft, mode?: SshSaveMode) => Promise<RemoteResult<SshSaveResult>>
-    'omnisurgeSuiteDev/saveTeamModeDefault': (enabled: boolean) => Promise<RemoteResult<TeamModeStatus>>
-    'omnisurgeSuiteDev/setMcpDisclosureConfig': (input: McpDisclosureConfigInput) => Promise<RemoteResult<McpDisclosureWriteResult>>
-    'omnisurgeSuiteDev/setMcpRouting': (input: { routing: boolean; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
-    'omnisurgeSuiteDev/setMcpServerDisclosure': (serverName: string, policy: McpServerDisclosurePolicy, revision: number) => Promise<RemoteResult<McpDisclosureWriteResult>>
-    'omnisurgeSuiteDev/setMcpServerEnabled': (rowId: string, enabled: boolean) => Promise<RemoteResult<McpServerMutation>>
     'omnisurgeSuiteDev/setPtcSdkDedup': (enabled: boolean) => Promise<RemoteResult<PtcSdkDedupStatus>>
     'omnisurgeSuiteDev/setSkillCacheBridge': (enabled: boolean) => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
-    'omnisurgeSuiteDev/setSshAgentAccess': (connectionId: string, enabled: boolean) => Promise<RemoteResult<SshSaveResult>>
     'omnisurgeSuiteDev/skillCacheBridgeStatus': () => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
     'omnisurgeSuiteDev/status': () => Promise<RemoteResult<DevelopmentStatus>>
-    'omnisurgeSuiteDev/submitSecretRequest': (request: SecretSubmitRequest) => Promise<RemoteResult<SecretSubmitResponse>>
-    'omnisurgeSuiteDev/teamModeStatus': () => Promise<RemoteResult<TeamModeStatus>>
-    'omnisurgeSuiteDev/testSshConnection': (input: SshTestInput, signal?: AbortSignal) => Promise<RemoteResult<SshTestResult>>
-    'omnisurgeSuiteDev/trustSshHostKey': (input: SshTrustHostKeyInput) => Promise<RemoteResult<SshSaveResult>>
-    'omnisurgeSuiteDev/updateAcpLeadConfig': (request: AcpLeadConfigUpdateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
-    'omnisurgeSuiteDev/updateAcpSettings': (request: AcpSettingsUpdateRequest) => Promise<RemoteResult<AcpSettingsUpdateResult>>
-    'omnisurgeSuiteDev/updateMcpServer': (rowId: string, draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
-    'omnisurgeSuiteDev/updateSkill': (name: string, draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
     'omnisurgeSuiteDev/upgradeStatus': (runtimeVersion?: string) => Promise<RemoteResult<UpgradeStatus>>
     'omnisurgeSuiteDev/upgradeSuite': (expectedVersion: string, runtimeVersion?: string, signal?: AbortSignal) => Promise<RemoteResult<UpgradeResult>>
-    'omnisurgeSuiteDev/upsertEnvironmentNoteEntry': (draft: EnvironmentNoteDraft) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
-    'omnisurgeSuiteDev/writeMcpPurpose': (input: { rowId: string; purpose: string; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
   }
   interface TypertRemoteNamespaceMap {
+    'omnisurgeAcp': TypertRemoteNamespace$6f6d6e697375726765416370
+    'omnisurgeAgentTeams': TypertRemoteNamespace$6f6d6e6973757267654167656e745465616d73
+    'omnisurgeEffortSlider': TypertRemoteNamespace$6f6d6e6973757267654566666f7274536c69646572
+    'omnisurgeMultimodal': TypertRemoteNamespace$6f6d6e6973757267654d756c74696d6f64616c
     'omnisurgeSearxngSetup': TypertRemoteNamespace$6f6d6e69737572676553656172786e675365747570
+    'omnisurgeSecretInput': TypertRemoteNamespace$6f6d6e697375726765536563726574496e707574
+    'omnisurgeSkillsMcp': TypertRemoteNamespace$6f6d6e697375726765536b696c6c734d6370
+    'omnisurgeSsh': TypertRemoteNamespace$6f6d6e697375726765537368
     'omnisurgeSuiteDev': TypertRemoteNamespace$6f6d6e6973757267655375697465446576
   }
 }
 
 export declare const TYPERT_REMOTE: TypertRemoteInfo<{
+  readonly 'omnisurgeAcp/acpAgentsCatalog': TypertRemoteMethod<{  }, AcpAgentsCatalog>
+  readonly 'omnisurgeAcp/activateAcpLead': TypertRemoteMethod<{ readonly 'request': AcpLeadActivateRequest }, AcpLeadSessionView>
+  readonly 'omnisurgeAcp/cancelAcpRun': TypertRemoteMethod<{ readonly 'request': AcpCancelRunRequest }, AcpCancelRunResult>
+  readonly 'omnisurgeAcp/decideAcpLeadPermission': TypertRemoteMethod<{ readonly 'request': AcpLeadPermissionDecisionRequest }, AcpLeadPermissionDecisionResult>
+  readonly 'omnisurgeAcp/decideAcpPermission': TypertRemoteMethod<{ readonly 'request': AcpDecidePermissionRequest }, AcpDecidePermissionResult>
+  readonly 'omnisurgeAcp/deleteAcpAgent': TypertRemoteMethod<{ readonly 'request': AcpAgentDeleteRequest }, AcpAgentDeleteResult>
+  readonly 'omnisurgeAcp/followAcpLeadStates': TypertRemoteMethod<{  }, AcpLeadStreamFrame, 'stream'>
+  readonly 'omnisurgeAcp/followAcpRuns': TypertRemoteMethod<{  }, AcpRunsStreamFrame, 'stream'>
+  readonly 'omnisurgeAcp/inspectAcpCredentialRef': TypertRemoteMethod<{ readonly 'request': AcpInspectCredentialRefRequest }, AcpInspectCredentialRefResult>
+  readonly 'omnisurgeAcp/listAcpLeadStates': TypertRemoteMethod<{  }, AcpLeadSessionView[]>
+  readonly 'omnisurgeAcp/probeAcpAgent': TypertRemoteMethod<{ readonly 'request': AcpProbeAgentRequest }, AcpProbeAgentResult>
+  readonly 'omnisurgeAcp/restoreAcpLeadNative': TypertRemoteMethod<{ readonly 'request': AcpLeadRestoreRequest }, AcpLeadSessionView>
+  readonly 'omnisurgeAcp/saveAcpAgent': TypertRemoteMethod<{ readonly 'request': AcpAgentSaveRequest }, AcpAgentSaveResult>
+  readonly 'omnisurgeAcp/updateAcpLeadConfig': TypertRemoteMethod<{ readonly 'request': AcpLeadConfigUpdateRequest }, AcpLeadSessionView>
+  readonly 'omnisurgeAcp/updateAcpSettings': TypertRemoteMethod<{ readonly 'request': AcpSettingsUpdateRequest }, AcpSettingsUpdateResult>
+  readonly 'omnisurgeAgentTeams/applyEnvironmentNotesMigration': TypertRemoteMethod<{ readonly 'decisions': EnvironmentNoteMigrationDecision[] }, EnvironmentNoteMigrationResult>
+  readonly 'omnisurgeAgentTeams/deleteEnvironmentNoteEntry': TypertRemoteMethod<{ readonly 'id': string }, EnvironmentNotesStatePayload>
+  readonly 'omnisurgeAgentTeams/environmentNotes': TypertRemoteMethod<{  }, EnvironmentNotesStatePayload>
+  readonly 'omnisurgeAgentTeams/limitModeStatus': TypertRemoteMethod<{  }, LimitModeStatus>
+  readonly 'omnisurgeAgentTeams/previewEnvironmentNotesMigration': TypertRemoteMethod<{  }, EnvironmentNoteMigrationPreview>
+  readonly 'omnisurgeAgentTeams/saveEnvironmentNotes': TypertRemoteMethod<{ readonly 'text': string }, EnvironmentNotesStatePayload>
+  readonly 'omnisurgeAgentTeams/saveTeamModeDefault': TypertRemoteMethod<{ readonly 'enabled': boolean }, TeamModeStatus>
+  readonly 'omnisurgeAgentTeams/teamModeStatus': TypertRemoteMethod<{  }, TeamModeStatus>
+  readonly 'omnisurgeAgentTeams/upsertEnvironmentNoteEntry': TypertRemoteMethod<{ readonly 'draft': EnvironmentNoteDraft }, EnvironmentNotesStatePayload>
+  readonly 'omnisurgeEffortSlider/followEffortSliderState': TypertRemoteMethod<{  }, EffortSliderStateFrame, 'stream'>
+  readonly 'omnisurgeMultimodal/documentParse': TypertRemoteMethod<{ readonly 'input': DocumentParseRequest }, DocumentParseResult>
+  readonly 'omnisurgeMultimodal/documentParseCapabilities': TypertRemoteMethod<{  }, DocumentParseCapabilities>
+  readonly 'omnisurgeMultimodal/documentParseSetEnabled': TypertRemoteMethod<{ readonly 'enabled': boolean }, DocumentParseCapabilities>
+  readonly 'omnisurgeMultimodal/followMultimodalState': TypertRemoteMethod<{  }, { readonly active: boolean; }, 'stream'>
+  readonly 'omnisurgeMultimodal/ocrCapabilities': TypertRemoteMethod<{  }, OcrCapabilities>
+  readonly 'omnisurgeMultimodal/ocrRecentImages': TypertRemoteMethod<{  }, { attachment: OcrImageAttachment; label: string; }[]>
+  readonly 'omnisurgeMultimodal/ocrRecognize': TypertRemoteMethod<{ readonly 'input': { path?: string; attachment?: OcrImageAttachment; mode: 'accurate' | 'handwriting' | 'both'; provider?: string; page?: number; pages?: string; reconcile?: boolean; } }, OcrRecognizeResult>
+  readonly 'omnisurgeMultimodal/ocrRender': TypertRemoteMethod<{ readonly 'input': { path: string; page: number; box?: { x0: number; y0: number; x1: number; y1: number; }; dpi?: number; polygon?: { x: number; y: number; }[]; sourceDpi?: number; outputDirectory?: string; } }, OcrRenderResult>
+  readonly 'omnisurgeMultimodal/ocrSetEnabled': TypertRemoteMethod<{ readonly 'enabled': boolean }, OcrCapabilities>
+  readonly 'omnisurgeMultimodal/ocrSetProvider': TypertRemoteMethod<{ readonly 'provider': string }, OcrCapabilities>
   readonly 'omnisurgeSearxngSetup/check': TypertRemoteMethod<{  }, SetupCheck>
   readonly 'omnisurgeSearxngSetup/checkSaved': TypertRemoteMethod<{ readonly 'expected': SetupExpectedConfiguration }, SetupCheck>
   readonly 'omnisurgeSearxngSetup/inspect': TypertRemoteMethod<{  }, SetupInspection>
   readonly 'omnisurgeSearxngSetup/settingsOwner': TypertRemoteMethod<{  }, SetupSettingsOwner>
-  readonly 'omnisurgeSuiteDev/acpAgentsCatalog': TypertRemoteMethod<{  }, AcpAgentsCatalog>
-  readonly 'omnisurgeSuiteDev/activateAcpLead': TypertRemoteMethod<{ readonly 'request': AcpLeadActivateRequest }, AcpLeadSessionView>
-  readonly 'omnisurgeSuiteDev/addMcpServer': TypertRemoteMethod<{ readonly 'draft': McpServerDraft }, McpServerMutation>
+  readonly 'omnisurgeSecretInput/followSecretRequests': TypertRemoteMethod<{  }, SecretRequestsStreamFrame, 'stream'>
+  readonly 'omnisurgeSecretInput/inspectSecretCredentialRef': TypertRemoteMethod<{ readonly 'ref': string }, SecretInspectRefResponse>
+  readonly 'omnisurgeSecretInput/rejectSecretRequest': TypertRemoteMethod<{ readonly 'request': SecretRejectRequest }, SecretRejectResponse>
+  readonly 'omnisurgeSecretInput/submitSecretRequest': TypertRemoteMethod<{ readonly 'request': SecretSubmitRequest }, SecretSubmitResponse>
+  readonly 'omnisurgeSkillsMcp/addMcpServer': TypertRemoteMethod<{ readonly 'draft': McpServerDraft }, McpServerMutation>
+  readonly 'omnisurgeSkillsMcp/createSkill': TypertRemoteMethod<{ readonly 'draft': SkillDraft }, SkillMutation>
+  readonly 'omnisurgeSkillsMcp/followSkillsMcpState': TypertRemoteMethod<{  }, HostLivenessFrame, 'stream'>
+  readonly 'omnisurgeSkillsMcp/listMcpServers': TypertRemoteMethod<{  }, McpServerCatalog>
+  readonly 'omnisurgeSkillsMcp/listSkills': TypertRemoteMethod<{ readonly 'options': { cwd?: string; } }, SkillsCatalog>
+  readonly 'omnisurgeSkillsMcp/probeMcpServer': TypertRemoteMethod<{ readonly 'rowId': string }, McpProbeResult>
+  readonly 'omnisurgeSkillsMcp/readMcpDisclosure': TypertRemoteMethod<{  }, McpDisclosureSnapshot>
+  readonly 'omnisurgeSkillsMcp/readMcpPurposes': TypertRemoteMethod<{  }, McpPurposeSnapshot>
+  readonly 'omnisurgeSkillsMcp/readSkill': TypertRemoteMethod<{ readonly 'name': string; readonly 'scope'?: SkillScope }, SkillDocument>
+  readonly 'omnisurgeSkillsMcp/removeMcpServer': TypertRemoteMethod<{ readonly 'rowId': string }, McpServerMutation>
+  readonly 'omnisurgeSkillsMcp/removeSkill': TypertRemoteMethod<{ readonly 'name': string; readonly 'scope'?: SkillScope }, SkillMutation>
+  readonly 'omnisurgeSkillsMcp/setMcpDisclosureConfig': TypertRemoteMethod<{ readonly 'input': McpDisclosureConfigInput }, McpDisclosureWriteResult>
+  readonly 'omnisurgeSkillsMcp/setMcpRouting': TypertRemoteMethod<{ readonly 'input': { routing: boolean; expectedRevision: number; } }, McpPurposeWriteResult>
+  readonly 'omnisurgeSkillsMcp/setMcpServerDisclosure': TypertRemoteMethod<{ readonly 'serverName': string; readonly 'policy': McpServerDisclosurePolicy; readonly 'revision': number }, McpDisclosureWriteResult>
+  readonly 'omnisurgeSkillsMcp/setMcpServerEnabled': TypertRemoteMethod<{ readonly 'rowId': string; readonly 'enabled': boolean }, McpServerMutation>
+  readonly 'omnisurgeSkillsMcp/updateMcpServer': TypertRemoteMethod<{ readonly 'rowId': string; readonly 'draft': McpServerDraft }, McpServerMutation>
+  readonly 'omnisurgeSkillsMcp/updateSkill': TypertRemoteMethod<{ readonly 'name': string; readonly 'draft': SkillDraft }, SkillMutation>
+  readonly 'omnisurgeSkillsMcp/writeMcpPurpose': TypertRemoteMethod<{ readonly 'input': { rowId: string; purpose: string; expectedRevision: number; } }, McpPurposeWriteResult>
+  readonly 'omnisurgeSsh/deleteSshConnection': TypertRemoteMethod<{ readonly 'connectionId': string }, SshDeleteResult>
+  readonly 'omnisurgeSsh/followSshState': TypertRemoteMethod<{  }, HostLivenessFrame, 'stream'>
+  readonly 'omnisurgeSsh/listSshConnections': TypertRemoteMethod<{  }, SshConnectionsCatalog>
+  readonly 'omnisurgeSsh/saveSshConnection': TypertRemoteMethod<{ readonly 'draft': SshConnectionDraft; readonly 'mode'?: SshSaveMode }, SshSaveResult>
+  readonly 'omnisurgeSsh/setSshAgentAccess': TypertRemoteMethod<{ readonly 'connectionId': string; readonly 'enabled': boolean }, SshSaveResult>
+  readonly 'omnisurgeSsh/testSshConnection': TypertRemoteMethod<{ readonly 'input': SshTestInput }, SshTestResult>
+  readonly 'omnisurgeSsh/trustSshHostKey': TypertRemoteMethod<{ readonly 'input': SshTrustHostKeyInput }, SshSaveResult>
   readonly 'omnisurgeSuiteDev/applyCompactionSmallWindowPreset': TypertRemoteMethod<{  }, CompactionBasicApplyResult>
-  readonly 'omnisurgeSuiteDev/applyEnvironmentNotesMigration': TypertRemoteMethod<{ readonly 'decisions': EnvironmentNoteMigrationDecision[] }, EnvironmentNoteMigrationResult>
   readonly 'omnisurgeSuiteDev/build': TypertRemoteMethod<{ readonly 'expectedEpoch': number }, DevelopmentStatus>
-  readonly 'omnisurgeSuiteDev/cancelAcpRun': TypertRemoteMethod<{ readonly 'request': AcpCancelRunRequest }, AcpCancelRunResult>
   readonly 'omnisurgeSuiteDev/checkRelease': TypertRemoteMethod<{ readonly 'runtimeVersion'?: string }, UpgradeStatus>
   readonly 'omnisurgeSuiteDev/componentsStatus': TypertRemoteMethod<{  }, ComponentSetStatus>
-  readonly 'omnisurgeSuiteDev/createSkill': TypertRemoteMethod<{ readonly 'draft': SkillDraft }, SkillMutation>
-  readonly 'omnisurgeSuiteDev/decideAcpLeadPermission': TypertRemoteMethod<{ readonly 'request': AcpLeadPermissionDecisionRequest }, AcpLeadPermissionDecisionResult>
-  readonly 'omnisurgeSuiteDev/decideAcpPermission': TypertRemoteMethod<{ readonly 'request': AcpDecidePermissionRequest }, AcpDecidePermissionResult>
-  readonly 'omnisurgeSuiteDev/deleteAcpAgent': TypertRemoteMethod<{ readonly 'request': AcpAgentDeleteRequest }, AcpAgentDeleteResult>
-  readonly 'omnisurgeSuiteDev/deleteEnvironmentNoteEntry': TypertRemoteMethod<{ readonly 'id': string }, EnvironmentNotesStatePayload>
-  readonly 'omnisurgeSuiteDev/deleteSshConnection': TypertRemoteMethod<{ readonly 'connectionId': string }, SshDeleteResult>
-  readonly 'omnisurgeSuiteDev/documentParse': TypertRemoteMethod<{ readonly 'input': DocumentParseRequest }, DocumentParseResult>
-  readonly 'omnisurgeSuiteDev/documentParseCapabilities': TypertRemoteMethod<{  }, DocumentParseCapabilities>
-  readonly 'omnisurgeSuiteDev/documentParseSetEnabled': TypertRemoteMethod<{ readonly 'enabled': boolean }, DocumentParseCapabilities>
-  readonly 'omnisurgeSuiteDev/environmentNotes': TypertRemoteMethod<{  }, EnvironmentNotesStatePayload>
-  readonly 'omnisurgeSuiteDev/followAcpLeadStates': TypertRemoteMethod<{  }, AcpLeadStreamFrame, 'stream'>
-  readonly 'omnisurgeSuiteDev/followAcpRuns': TypertRemoteMethod<{  }, AcpRunsStreamFrame, 'stream'>
-  readonly 'omnisurgeSuiteDev/followSecretRequests': TypertRemoteMethod<{  }, SecretRequestsStreamFrame, 'stream'>
   readonly 'omnisurgeSuiteDev/healAcknowledge': TypertRemoteMethod<{ readonly 'entryId': string }, { acknowledged: boolean; }>
   readonly 'omnisurgeSuiteDev/healScan': TypertRemoteMethod<{  }, HealRecord[]>
-  readonly 'omnisurgeSuiteDev/inspectAcpCredentialRef': TypertRemoteMethod<{ readonly 'request': AcpInspectCredentialRefRequest }, AcpInspectCredentialRefResult>
-  readonly 'omnisurgeSuiteDev/inspectSecretCredentialRef': TypertRemoteMethod<{ readonly 'ref': string }, SecretInspectRefResponse>
-  readonly 'omnisurgeSuiteDev/limitModeStatus': TypertRemoteMethod<{  }, LimitModeStatus>
-  readonly 'omnisurgeSuiteDev/listAcpLeadStates': TypertRemoteMethod<{  }, AcpLeadSessionView[]>
-  readonly 'omnisurgeSuiteDev/listMcpServers': TypertRemoteMethod<{  }, McpServerCatalog>
-  readonly 'omnisurgeSuiteDev/listSkills': TypertRemoteMethod<{ readonly 'options': { cwd?: string; } }, SkillsCatalog>
-  readonly 'omnisurgeSuiteDev/listSshConnections': TypertRemoteMethod<{  }, SshConnectionsCatalog>
-  readonly 'omnisurgeSuiteDev/ocrCapabilities': TypertRemoteMethod<{  }, OcrCapabilities>
-  readonly 'omnisurgeSuiteDev/ocrRecentImages': TypertRemoteMethod<{  }, { attachment: OcrImageAttachment; label: string; }[]>
-  readonly 'omnisurgeSuiteDev/ocrRecognize': TypertRemoteMethod<{ readonly 'input': { path?: string; attachment?: OcrImageAttachment; mode: 'accurate' | 'handwriting' | 'both'; provider?: string; page?: number; pages?: string; reconcile?: boolean; } }, OcrRecognizeResult>
-  readonly 'omnisurgeSuiteDev/ocrRender': TypertRemoteMethod<{ readonly 'input': { path: string; page: number; box?: { x0: number; y0: number; x1: number; y1: number; }; dpi?: number; polygon?: { x: number; y: number; }[]; sourceDpi?: number; outputDirectory?: string; } }, OcrRenderResult>
-  readonly 'omnisurgeSuiteDev/ocrSetEnabled': TypertRemoteMethod<{ readonly 'enabled': boolean }, OcrCapabilities>
-  readonly 'omnisurgeSuiteDev/ocrSetProvider': TypertRemoteMethod<{ readonly 'provider': string }, OcrCapabilities>
-  readonly 'omnisurgeSuiteDev/previewEnvironmentNotesMigration': TypertRemoteMethod<{  }, EnvironmentNoteMigrationPreview>
-  readonly 'omnisurgeSuiteDev/probeAcpAgent': TypertRemoteMethod<{ readonly 'request': AcpProbeAgentRequest }, AcpProbeAgentResult>
-  readonly 'omnisurgeSuiteDev/probeMcpServer': TypertRemoteMethod<{ readonly 'rowId': string }, McpProbeResult>
   readonly 'omnisurgeSuiteDev/ptcSdkDedupStatus': TypertRemoteMethod<{  }, PtcSdkDedupStatus>
   readonly 'omnisurgeSuiteDev/readCompactionBasicStatus': TypertRemoteMethod<{  }, CompactionBasicStatus>
   readonly 'omnisurgeSuiteDev/readCompactionModelCatalog': TypertRemoteMethod<{  }, CompactionModelCatalog>
-  readonly 'omnisurgeSuiteDev/readMcpDisclosure': TypertRemoteMethod<{  }, McpDisclosureSnapshot>
-  readonly 'omnisurgeSuiteDev/readMcpPurposes': TypertRemoteMethod<{  }, McpPurposeSnapshot>
-  readonly 'omnisurgeSuiteDev/readSkill': TypertRemoteMethod<{ readonly 'name': string; readonly 'scope'?: SkillScope }, SkillDocument>
-  readonly 'omnisurgeSuiteDev/rejectSecretRequest': TypertRemoteMethod<{ readonly 'request': SecretRejectRequest }, SecretRejectResponse>
-  readonly 'omnisurgeSuiteDev/removeMcpServer': TypertRemoteMethod<{ readonly 'rowId': string }, McpServerMutation>
-  readonly 'omnisurgeSuiteDev/removeSkill': TypertRemoteMethod<{ readonly 'name': string; readonly 'scope'?: SkillScope }, SkillMutation>
-  readonly 'omnisurgeSuiteDev/restoreAcpLeadNative': TypertRemoteMethod<{ readonly 'request': AcpLeadRestoreRequest }, AcpLeadSessionView>
-  readonly 'omnisurgeSuiteDev/saveAcpAgent': TypertRemoteMethod<{ readonly 'request': AcpAgentSaveRequest }, AcpAgentSaveResult>
-  readonly 'omnisurgeSuiteDev/saveEnvironmentNotes': TypertRemoteMethod<{ readonly 'text': string }, EnvironmentNotesStatePayload>
-  readonly 'omnisurgeSuiteDev/saveSshConnection': TypertRemoteMethod<{ readonly 'draft': SshConnectionDraft; readonly 'mode'?: SshSaveMode }, SshSaveResult>
-  readonly 'omnisurgeSuiteDev/saveTeamModeDefault': TypertRemoteMethod<{ readonly 'enabled': boolean }, TeamModeStatus>
-  readonly 'omnisurgeSuiteDev/setMcpDisclosureConfig': TypertRemoteMethod<{ readonly 'input': McpDisclosureConfigInput }, McpDisclosureWriteResult>
-  readonly 'omnisurgeSuiteDev/setMcpRouting': TypertRemoteMethod<{ readonly 'input': { routing: boolean; expectedRevision: number; } }, McpPurposeWriteResult>
-  readonly 'omnisurgeSuiteDev/setMcpServerDisclosure': TypertRemoteMethod<{ readonly 'serverName': string; readonly 'policy': McpServerDisclosurePolicy; readonly 'revision': number }, McpDisclosureWriteResult>
-  readonly 'omnisurgeSuiteDev/setMcpServerEnabled': TypertRemoteMethod<{ readonly 'rowId': string; readonly 'enabled': boolean }, McpServerMutation>
   readonly 'omnisurgeSuiteDev/setPtcSdkDedup': TypertRemoteMethod<{ readonly 'enabled': boolean }, PtcSdkDedupStatus>
   readonly 'omnisurgeSuiteDev/setSkillCacheBridge': TypertRemoteMethod<{ readonly 'enabled': boolean }, SkillCacheRefreshBridgeStatus>
-  readonly 'omnisurgeSuiteDev/setSshAgentAccess': TypertRemoteMethod<{ readonly 'connectionId': string; readonly 'enabled': boolean }, SshSaveResult>
   readonly 'omnisurgeSuiteDev/skillCacheBridgeStatus': TypertRemoteMethod<{  }, SkillCacheRefreshBridgeStatus>
   readonly 'omnisurgeSuiteDev/status': TypertRemoteMethod<{  }, DevelopmentStatus>
-  readonly 'omnisurgeSuiteDev/submitSecretRequest': TypertRemoteMethod<{ readonly 'request': SecretSubmitRequest }, SecretSubmitResponse>
-  readonly 'omnisurgeSuiteDev/teamModeStatus': TypertRemoteMethod<{  }, TeamModeStatus>
-  readonly 'omnisurgeSuiteDev/testSshConnection': TypertRemoteMethod<{ readonly 'input': SshTestInput }, SshTestResult>
-  readonly 'omnisurgeSuiteDev/trustSshHostKey': TypertRemoteMethod<{ readonly 'input': SshTrustHostKeyInput }, SshSaveResult>
-  readonly 'omnisurgeSuiteDev/updateAcpLeadConfig': TypertRemoteMethod<{ readonly 'request': AcpLeadConfigUpdateRequest }, AcpLeadSessionView>
-  readonly 'omnisurgeSuiteDev/updateAcpSettings': TypertRemoteMethod<{ readonly 'request': AcpSettingsUpdateRequest }, AcpSettingsUpdateResult>
-  readonly 'omnisurgeSuiteDev/updateMcpServer': TypertRemoteMethod<{ readonly 'rowId': string; readonly 'draft': McpServerDraft }, McpServerMutation>
-  readonly 'omnisurgeSuiteDev/updateSkill': TypertRemoteMethod<{ readonly 'name': string; readonly 'draft': SkillDraft }, SkillMutation>
   readonly 'omnisurgeSuiteDev/upgradeStatus': TypertRemoteMethod<{ readonly 'runtimeVersion'?: string }, UpgradeStatus>
   readonly 'omnisurgeSuiteDev/upgradeSuite': TypertRemoteMethod<{ readonly 'expectedVersion': string; readonly 'runtimeVersion'?: string }, UpgradeResult>
-  readonly 'omnisurgeSuiteDev/upsertEnvironmentNoteEntry': TypertRemoteMethod<{ readonly 'draft': EnvironmentNoteDraft }, EnvironmentNotesStatePayload>
-  readonly 'omnisurgeSuiteDev/writeMcpPurpose': TypertRemoteMethod<{ readonly 'input': { rowId: string; purpose: string; expectedRevision: number; } }, McpPurposeWriteResult>
 }>
 export default TYPERT_REMOTE
 //# sourceMappingURL=typert.remote-client.d.ts.map

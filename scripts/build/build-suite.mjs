@@ -104,7 +104,7 @@ export async function buildSuite(root,state,env,signal){
   if(/__OMNISURGE_[A-Z_]+__/.test(stampedComponent))throw Error('UNSTAMPED_COMPONENT_BUNDLE: the Suite-side module bundle still carries a build placeholder');
   await writeFile(join(lib,'searxng.js'),stampedComponent);
   // ADR-102: module-owned read-only effect probes advertise the bytes loaded, not the package on disk.
-  for(const name of ['compaction-budget.js','compaction-guard.js']){
+  for(const name of ['compaction-budget.js','compaction-guard.js','secret-input.js','ssh.js','acp.js','multimodal.js','effort-slider.js','skills-mcp.js','agent-teams.js']){
    const output=stamp(await readFile(join(lib,name),'utf8'));
    if(/__OMNISURGE_[A-Z_]+__/.test(output))throw Error('UNSTAMPED_COMPONENT_BUNDLE: '+name);
    await writeFile(join(lib,name),output);
@@ -113,7 +113,7 @@ export async function buildSuite(root,state,env,signal){
   // build time (the profile loader resolves only '@deepseek-ai/*'), cordis/schemastery stay external like
   // every other plugin module. The tsc per-file outputs under lib/clients are removed afterwards and only
   // the declarations stay: the published generation stays flat and no unbundled copy can be imported.
-  await Promise.all([['dual','mcp-dual'],['login-gateway','login-gateway'],['oauth','mcp-oauth'],['agent-teams','agent-teams']].map(async([directory,file])=>{
+  await Promise.all([['dual','mcp-dual'],['login-gateway','login-gateway'],['oauth','mcp-oauth']].map(async([directory,file])=>{
    const carried=await esbuild({entryPoints:[join(business,'src/clients',directory,'index.ts')],bundle:true,write:false,format:'esm',platform:'node',target:'node22',legalComments:'none',logLevel:'silent',external:['@deepseek-ai/*','node:*']});
    await writeFile(join(lib,file+'.js'),carried.outputFiles[0].text);
   }));
@@ -124,7 +124,7 @@ export async function buildSuite(root,state,env,signal){
   // cannot be published: the bundles above are the artifacts, and the checked-in declaration templates are
   // copied beside them under the names the export map points at.
   await rm(join(lib,'clients'),{recursive:true,force:true});
-  for(const file of ['mcp-dual','mcp-oauth','login-gateway','agent-teams']){
+  for(const file of ['mcp-dual','mcp-oauth','login-gateway']){
    await writeFile(join(lib,file+'.d.ts'),await readFile(join(business,'src/clients',file+'.public.d.ts')));
   }
   // Prove the running capabilities on the completed staging generation, before anything is published:

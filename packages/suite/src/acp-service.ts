@@ -17,6 +17,7 @@ import {
 import { getBuiltInAcpPreset, resolveAcpBinary } from './acp-presets.js';
 import { AcpClientConnection, AcpProtocolError, acpConfigKind, redactAcpSecrets, type AcpInitializeResult, type AcpLaunchEnvironment, type AcpMcpServerEntry, type AcpPromptResult } from './acp-protocol.js';
 import { computeBridgePolicyFingerprint, createAcpMcpBridge, inspectAvailableBridgeCapabilities, type AcpMcpBridgeHandle } from './acp-mcp-bridge.js';
+import { asObject, isAgentTeamEnabled, pushBoundedStep, redactPermissionEvaluation } from './acp-shared.js';
 import { AcpAgentStore, AcpProbeCacheStore, AcpStoreError, computeAcpAgentFingerprint, validateAcpConfigOptions, type AcpPersistedProbeEntry } from './acp-store.js';
 import {
   ACP_AGENT_ID_RE,
@@ -274,11 +275,6 @@ interface InternalRunState {
   durableTimer: ReturnType<typeof setTimeout> | null;
   turnPromise: Promise<AcpRunSnapshot> | null;
   readonly waiters: Set<(snapshot: AcpRunSnapshot) => void>;
-}
-
-function asObject(val: unknown): Record<string, unknown> | null {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return null;
-  return val as Record<string, unknown>;
 }
 
 export function extractSessionId(session: unknown): string {
@@ -774,15 +770,7 @@ export function createAcpService(deps: AcpServiceDeps) {
   }
 
   function pushStep(run: InternalRunState, step: AcpStepEntry): void {
-    const idx = run.steps.findIndex((s) => s.id === step.id);
-    if (idx >= 0) {
-      run.steps[idx] = step;
-    } else {
-      run.steps.push(step);
-      if (run.steps.length > ACP_MAX_STEPS) {
-        run.steps.splice(0, run.steps.length - ACP_MAX_STEPS);
-      }
-    }
+    pushBoundedStep(run.steps, step, ACP_MAX_STEPS);
   }
 
   function warmKeyOf(parentSessionId: string, agentId: string, acpSessionId: string): string {
@@ -1403,15 +1391,7 @@ export function createAcpService(deps: AcpServiceDeps) {
         leadAgentAutoApproveWorkspace: settings.leadAgentAutoApproveWorkspace,
         params,
       });
-      const evalResult = {
-        ...rawEval,
-        title: redact(rawEval.title),
-        detail: redact(rawEval.detail),
-        auditText: redact(rawEval.auditText),
-        ...(rawEval.targetPath ? { targetPath: redact(rawEval.targetPath) } : {}),
-        ...(rawEval.commandLine ? { commandLine: redact(rawEval.commandLine) } : {}),
-        ...(rawEval.hardguardReason ? { hardguardReason: redact(rawEval.hardguardReason) } : {}),
-      };
+      const evalResult = redactPermissionEvaluation(rawEval, redact);
 
       const stepId = `perm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -1771,15 +1751,7 @@ export function createAcpService(deps: AcpServiceDeps) {
               agent: run.parentAgent,
               policy: bridgePolicy,
               ...(deps.knownMcpServers ? { knownMcpServers: deps.knownMcpServers } : {}),
-              isTeamModeEnabled: () => {
-                const teamsSvc = deps.ctx.get('agentTeams' as never) as { isEnabled?: (caller: unknown) => boolean } | undefined;
-                if (!teamsSvc || typeof teamsSvc.isEnabled !== 'function' || !run.parentAgent) return true;
-                try {
-                  return teamsSvc.isEnabled(run.parentAgent) === true;
-                } catch {
-                  return false;
-                }
-              },
+              isTeamModeEnabled: () => isAgentTeamEnabled(deps.ctx, run.parentAgent, true),
               redact: connRedact,
               isTurnActive: () =>
                 !disposed &&

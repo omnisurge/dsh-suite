@@ -19,8 +19,11 @@ import type {
 } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import {
+  chibiPaceForEffort,
   clampIndex,
+  CLASSIC_EFFORT_THUMB_SKIN_ID,
   chatRouteSnapshotCanReplace,
+  DEFAULT_EFFORT_THUMB_SKIN_ID,
   EFFORT_SEAT_SERVICE,
   createEffortSeatRegistry,
   effectiveEffortIndex,
@@ -34,6 +37,7 @@ import {
   type EffortSeatControlSnapshot,
   type EffortSeatRegistry,
   type EffortSeatSelection,
+  type EffortThumbSkin,
 } from '../shared.js'
 import { remoteSelectAccepted, tryDirectoryFor, unwrapCatalog, type CatalogGroup } from '../directory-bind.js'
 import { injectStyles, showConfirm, showToast, Switch, type ConfirmHandle } from '@omnisurge/dsh-ui'
@@ -112,6 +116,9 @@ export const en = {
   'team.saveFailedShort': 'Save failed',
   'catalog.unavailable': 'The model list is unavailable',
   'model.channelUnavailable': 'The model channel is unavailable',
+  'skin.chibi': 'Fish',
+  'skin.classic': 'Classic',
+  'skin.switchAriaLabel': 'Switch slider character, current: {name}',
 } as const
 
 export const zh = {
@@ -172,6 +179,9 @@ export const zh = {
   'team.saveFailedShort': '保存失败',
   'catalog.unavailable': '模型清单不可用',
   'model.channelUnavailable': '模型通道不可用',
+  'skin.chibi': '大肥鱼',
+  'skin.classic': '经典光点',
+  'skin.switchAriaLabel': '切换滑块形象，当前：{name}',
 } as const
 
 export type EffortSliderCopyKey = keyof typeof zh
@@ -317,31 +327,66 @@ function stripReasoning(state: ModelDirectoryState): ModelDirectoryState {
   }
 }
 
-/** chibi（大肥鱼，素材复用自 dsh-reasoning-effort/HanaAyane，MIT）默认开启。 */
+/** Built-in slider thumb skins (`chibi` 大肥鱼 Rev 7 default + `classic` orb) and localStorage persistence. */
 const CHIBI_KEY = 'dsh-effort-slider.chibi-thumb'
+const THUMB_SKIN_KEY = 'dsh-effort-slider.thumb-skin'
 
-function readChibiPreference(): boolean {
+const BUILTIN_THUMB_SKINS: readonly EffortThumbSkin[] = [
+  {
+    id: DEFAULT_EFFORT_THUMB_SKIN_ID,
+    label: { zh: zh['skin.chibi'], en: en['skin.chibi'] },
+    priority: -100,
+    rootClassName: 'is-chibi',
+  },
+  {
+    id: CLASSIC_EFFORT_THUMB_SKIN_ID,
+    label: { zh: zh['skin.classic'], en: en['skin.classic'] },
+    priority: 0,
+  },
+]
+
+function readThumbSkinPreference(): string {
   try {
-    return window.localStorage.getItem(CHIBI_KEY) !== 'false'
+    const saved = window.localStorage.getItem(THUMB_SKIN_KEY)
+    if (saved && saved.trim()) return saved.trim()
+    if (window.localStorage.getItem(CHIBI_KEY) === 'false') return CLASSIC_EFFORT_THUMB_SKIN_ID
+    return DEFAULT_EFFORT_THUMB_SKIN_ID
   } catch {
-    return true
+    return DEFAULT_EFFORT_THUMB_SKIN_ID
   }
 }
 
-let chibiPreference = readChibiPreference()
-const chibiListeners = new Set<() => void>()
+function writeThumbSkinPreference(skinId: string): void {
+  try {
+    window.localStorage.setItem(THUMB_SKIN_KEY, skinId)
+    window.localStorage.setItem(CHIBI_KEY, String(skinId === DEFAULT_EFFORT_THUMB_SKIN_ID))
+  } catch {
+    /* page-local only */
+  }
+}
 
-const chibiStore = {
-  getSnapshot: () => chibiPreference,
+function resolveSkinLabel(skin: EffortThumbSkin, tr: EffortSliderTranslate): string {
+  if (skin.id === DEFAULT_EFFORT_THUMB_SKIN_ID) return tr('skin.chibi')
+  if (skin.id === CLASSIC_EFFORT_THUMB_SKIN_ID) return tr('skin.classic')
+  if (typeof skin.label === 'string') return skin.label
+  const isEnglish = tr('skin.classic') === en['skin.classic']
+  return isEnglish ? skin.label.en : skin.label.zh
+}
+
+let fallbackThumbSkinId = readThumbSkinPreference()
+const fallbackThumbSkinListeners = new Set<() => void>()
+
+const fallbackThumbSkinStore = {
+  getSnapshot: () => fallbackThumbSkinId,
   subscribe: (listener: () => void) => {
-    chibiListeners.add(listener)
-    return () => chibiListeners.delete(listener)
+    fallbackThumbSkinListeners.add(listener)
+    return () => { fallbackThumbSkinListeners.delete(listener) }
   },
-  set: (enabled: boolean) => {
-    if (chibiPreference === enabled) return
-    chibiPreference = enabled
-    try { window.localStorage.setItem(CHIBI_KEY, String(enabled)) } catch { /* page-local only */ }
-    chibiListeners.forEach((listener) => listener())
+  set: (skinId: string) => {
+    if (!skinId || fallbackThumbSkinId === skinId) return
+    fallbackThumbSkinId = skinId
+    writeThumbSkinPreference(skinId)
+    fallbackThumbSkinListeners.forEach((listener) => listener())
   },
 }
 
@@ -536,7 +581,27 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
   const [committing, setCommitting] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
-  const chibiThumb = useSyncExternalStore(chibiStore.subscribe, chibiStore.getSnapshot)
+  const seatSkinRevision = useSyncExternalStore(
+    seatRegistry?.subscribe ?? NOOP_SEAT_SUBSCRIBE,
+    seatRegistry?.getRevision ?? ZERO_SEAT_REVISION,
+  )
+  const fallbackSkinId = useSyncExternalStore(
+    fallbackThumbSkinStore.subscribe,
+    fallbackThumbSkinStore.getSnapshot,
+  )
+  void seatSkinRevision
+  const registrySkins = seatRegistry?.listThumbSkins() ?? []
+  const availableSkins = registrySkins.length > 0 ? registrySkins : BUILTIN_THUMB_SKINS
+  const activeSkin = (seatRegistry && registrySkins.length > 0
+    ? seatRegistry.resolveThumbSkin()
+    : availableSkins.find((skin) => skin.id === fallbackSkinId)) ?? availableSkins[0]
+  const selectThumbSkin = useCallback((nextSkinId: string) => {
+    if (seatRegistry) {
+      seatRegistry.setActiveThumbSkinId(nextSkinId)
+    } else {
+      fallbackThumbSkinStore.set(nextSkinId)
+    }
+  }, [seatRegistry])
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const committedRef = useRef(storeEffort)
@@ -592,6 +657,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
   }, [dragging])
 
   useEffect(() => {
+    if (!available) return
     const canvas = canvasRef.current
     if (canvas === null) return
     const context = canvas.getContext('2d')
@@ -617,8 +683,40 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
     }
 
     const loop = (time: number) => {
+      frame = 0
+      if (document.hidden || reducedMotion.matches) return
       draw(time)
       frame = window.requestAnimationFrame(loop)
+    }
+
+    const startLoop = () => {
+      if (reducedMotion.matches || document.hidden || frame !== 0) return
+      frame = window.requestAnimationFrame(loop)
+    }
+
+    const stopLoop = () => {
+      if (frame === 0) return
+      window.cancelAnimationFrame(frame)
+      frame = 0
+    }
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopLoop()
+      } else {
+        draw()
+        startLoop()
+      }
+    }
+
+    const onReducedMotionChange = () => {
+      if (reducedMotion.matches) {
+        stopLoop()
+        draw()
+      } else {
+        draw()
+        startLoop()
+      }
     }
 
     const redraw = () => {
@@ -632,18 +730,22 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
     const themeObserver = new MutationObserver(() => draw())
     resizeObserver.observe(canvas)
     themeObserver.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    reducedMotion.addEventListener?.('change', onReducedMotionChange)
     redrawRef.current = redraw
     resize()
     draw()
-    if (!reducedMotion.matches) frame = window.requestAnimationFrame(loop)
+    startLoop()
 
     return () => {
-      window.cancelAnimationFrame(frame)
+      stopLoop()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      reducedMotion.removeEventListener?.('change', onReducedMotionChange)
       resizeObserver.disconnect()
       themeObserver.disconnect()
       redrawRef.current = null
     }
-  }, [])
+  }, [available])
 
   const rollback = useCallback(() => {
     const previous = committedRef.current
@@ -913,23 +1015,67 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
   const currentIndex = effortIndex(levels, effort)
   const effortName = resolveEffortDisplayName(levels[currentIndex], effort, tr, preferLocalizedLabels)
   const isTop = currentIndex === count - 1
+  const chibiPace = chibiPaceForEffort(levels, clampIndex(preview, count))
   const progress = preview / (count - 1) * 100
   const style = { '--omnieff-progress': progress + '%' } as CSSProperties
   const title = error === null ? tr('effort.title', { name: effortName }) : tr('effort.titleError', { error })
 
+  const activeSkinLabel = resolveSkinLabel(activeSkin, tr)
+  const hasCustomThumb = typeof activeSkin.renderThumb === 'function'
+  let customThumbNode: ReactNode = null
+  if (hasCustomThumb && activeSkin.renderThumb) {
+    try {
+      customThumbNode = activeSkin.renderThumb({
+        pace: chibiPace,
+        dragging,
+        isTop,
+        progress,
+        effortId: effort,
+      }) as ReactNode
+    } catch {
+      customThumbNode = null
+    }
+  }
+  const skinClass = activeSkin.rootClassName ? ` ${activeSkin.rootClassName}` : ''
+  const cycleThumbSkin = () => {
+    if (availableSkins.length < 2) return
+    const currentSkinIndex = availableSkins.findIndex((skin) => skin.id === activeSkin.id)
+    const nextSkin = availableSkins[(currentSkinIndex + 1) % availableSkins.length]
+    if (nextSkin) selectThumbSkin(nextSkin.id)
+  }
+
   return (
     <div
-      className={'omni-ui-tokens omnieff-effort' + (chibiThumb ? ' is-chibi' : '') + (dragging ? ' is-dragging' : '') + (busy ? ' is-busy' : '') + (error === null ? '' : ' is-error')}
+      className={'omni-ui-tokens omnieff-effort' + skinClass + (hasCustomThumb ? ' is-custom-skin' : '') + (dragging ? ' is-dragging' : '') + (busy ? ' is-busy' : '') + (error === null ? '' : ' is-error')}
       title={title}
     >
       <div className="omnieff-effort-head">
         <span className="omnieff-effort-caption">{tr('effort.caption')}</span>
-        <span className="omnieff-effort-current">{effortName}</span>
+        <span className="omnieff-effort-head-meta">
+          <span className="omnieff-effort-current">{effortName}</span>
+          {availableSkins.length >= 2 ? (
+            <button
+              type="button"
+              className="omnieff-skin-switch"
+              aria-label={tr('skin.switchAriaLabel', { name: activeSkinLabel })}
+              title={tr('skin.switchAriaLabel', { name: activeSkinLabel })}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation()
+                cycleThumbSkin()
+              }}
+            >
+              {activeSkinLabel}
+            </button>
+          ) : null}
+        </span>
       </div>
       <div
         className="omnieff-effort-slider"
         data-top={isTop ? 'true' : undefined}
         data-zero={progress <= 0 ? 'true' : undefined}
+        data-chibi-pace={chibiPace}
+        data-thumb-skin={activeSkin.id}
         style={style}
       >
         <div className="omnieff-effort-track" aria-hidden="true" />
@@ -986,7 +1132,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
           onBlur={(event) => stopDragging(event.currentTarget)}
           onKeyDown={onKeyDown}
         />
-        <span className="omnieff-effort-knob" aria-hidden="true" />
+        <span className="omnieff-effort-knob" aria-hidden="true">{customThumbNode}</span>
       </div>
       <div className="omnieff-effort-endpoints" aria-hidden="true">
         <span>{tr('effort.rangeLow')}</span>
@@ -1347,6 +1493,11 @@ function getMenuFocusables(menu: HTMLElement | null): HTMLElement[] {
   return Array.from(menu.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])'))
 }
 
+function getPrimaryMenuFocusTarget(menu: HTMLElement | null): HTMLElement | undefined {
+  const focusables = getMenuFocusables(menu)
+  return focusables.find((el) => !el.classList.contains('omnieff-skin-switch')) ?? focusables[0]
+}
+
 function useRestoreMenuFocusAfterLoadError(open: boolean, modelsOpen: boolean, loadError: string | null, menuRef: RefObject<HTMLDivElement | null>): void {
   const previousError = useRef<string | null>(null)
   useEffect(() => {
@@ -1362,17 +1513,17 @@ function useRestoreMenuFocusAfterLoadError(open: boolean, modelsOpen: boolean, l
     if (active instanceof HTMLElement && active !== document.body && active.isConnected) return
     // The retry button that owned focus disappears on a successful load. Put focus back in the still-open
     // menu so Esc and the menu's arrow-key navigation keep working; do not send it to the body.
-    getMenuFocusables(menu)[0]?.focus({ preventScroll: true })
+    getPrimaryMenuFocusTarget(menu)?.focus({ preventScroll: true })
   }, [open, modelsOpen, loadError, menuRef])
 }
 
 function useMenuFocusManagement(open: boolean, modelsOpen: boolean, menuRef: RefObject<HTMLDivElement | null>): void {
   useEffect(() => {
     if (!open) return
-    const focusables = getMenuFocusables(menuRef.current)
-    if (focusables.length === 0) return
+    const target = getPrimaryMenuFocusTarget(menuRef.current)
+    if (target === undefined) return
     if (!menuRef.current?.contains(document.activeElement) || modelsOpen) {
-      focusables[0]?.focus({ preventScroll: true })
+      target.focus({ preventScroll: true })
     }
   }, [open, modelsOpen, menuRef])
 }
@@ -2521,9 +2672,24 @@ export function apply(ctx: ClientContext) {
     const sessionRemote = scope.get('remote.session') as SessionRemote | undefined
     const slotHost = createSlotHost(scope, ctx)
     const bindDirectory = (sessionId: SessionId) => tryDirectoryFor((id) => modelDirectories.directoryFor(id), sessionId)
-    const seatRegistry = createEffortSeatRegistry()
+    const initialSkinId = readThumbSkinPreference()
+    const seatRegistry = createEffortSeatRegistry(initialSkinId)
+    for (const skin of BUILTIN_THUMB_SKINS) {
+      seatRegistry.service.registerThumbSkin(skin)
+    }
+    let lastPersistedSkinId = seatRegistry.getActiveThumbSkinId()
+    const unsubSkinPersist = seatRegistry.subscribe(() => {
+      const nextSkinId = seatRegistry.getActiveThumbSkinId()
+      if (nextSkinId !== lastPersistedSkinId) {
+        lastPersistedSkinId = nextSkinId
+        writeThumbSkinPreference(nextSkinId)
+      }
+    })
     ;(scope as unknown as { provide?: (name: string, value: unknown) => void }).provide?.(EFFORT_SEAT_SERVICE, seatRegistry.service)
-    scope.effect(() => () => seatRegistry.clear(), 'effort-slider: seat registry')
+    scope.effect(() => () => {
+      unsubSkinPersist()
+      seatRegistry.clear()
+    }, 'effort-slider: seat registry')
 
     // The official ModelSelect parent entry declares this list slot. Our
     // contribution is an ordinary child entry, not a second parent seat.

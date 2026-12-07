@@ -39,6 +39,13 @@ const PROVIDER_KEY_LINKS={
 };
 
 export function DocumentParseCard({t,wire}) {
+ const mountedRef=React.useRef(true);
+ React.useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;};},[]);
+ const [livenessEpoch,setLivenessEpoch]=React.useState(()=>wire?.liveness?.getSnapshot?.()?.epoch??0);
+ const [hostActive,setHostActive]=React.useState(()=>{
+  const snap=wire?.liveness?.getSnapshot?.();
+  return !snap||!snap.tracked||snap.active===true;
+ });
  const [caps,setCaps]=React.useState(null);
  const [loadPhase,setLoadPhase]=React.useState('loading');
  const [issue,setIssue]=React.useState(null);
@@ -51,13 +58,30 @@ export function DocumentParseCard({t,wire}) {
  const [tests,setTests]=React.useState({});
  const [modes,setModes]=React.useState({});
  React.useEffect(()=>{
+  const liveness=wire?.liveness;
+  if(!liveness||typeof liveness.subscribe!=='function')return undefined;
+  const sync=()=>{
+   const snap=liveness.getSnapshot();
+   const active=!snap.tracked||snap.active===true;
+   setHostActive(active);
+   setLivenessEpoch(snap.epoch);
+   if(!active){
+    setCaps(null);setIssue('DOCUMENT_PARSE_STATUS_UNAVAILABLE');setSwitchCode(null);setLoadPhase('failed');
+    setExpanded(null);setDrafts({});setSave(null);setSaveNotice(null);
+   }
+  };
+  sync();
+  return liveness.subscribe(sync);
+ },[wire]);
+ React.useEffect(()=>{
+  if(!hostActive)return undefined;
   let cancelled=false;
   wire.documentParseCapabilities().then(
    value=>{if(!cancelled){setCaps(value);setIssue(null);setSwitchCode(null);setLoadPhase('ready');}},
    failure=>{if(!cancelled){setIssue(failure&&failure.code?String(failure.code):'DOCUMENT_PARSE_STATUS_UNAVAILABLE');setLoadPhase('failed');}},
   );
   return()=>{cancelled=true;};
- },[wire]);
+ },[wire,hostActive,livenessEpoch]);
  const providerName=option=>{
   const translated=t(option.displayKey??('provider'+(option.id==='mineru'?'Mineru':'PaddleOcr')));
   return translated===option.displayKey?(option.id==='mineru'?'MinerU':'PaddleOCR'):translated;
@@ -87,9 +111,50 @@ export function DocumentParseCard({t,wire}) {
   const state=caps?.providerStates?.[option.id];
   setSaveNotice(null);
   if(!state){setSave({provider:option.id,phase:'failed'});setSaveNotice({tone:'err',text:t('documentParseSaveFailed')});return;}
-  const entries=Object.entries(state.refs??{}).map(([role,ref])=>({role,ref,value:drafts[option.id]?.[role]}));
+  const initialEntries=Object.entries(state.refs??{}).map(([role,ref])=>({role,ref,value:drafts[option.id]?.[role]}));
+  if(initialEntries.every(item=>typeof item.value!=='string'||item.value.trim().length===0)){
+   setSave({provider:option.id,phase:'failed',code:'EMPTY'});setSaveNotice({tone:'err',text:t('saveEmpty')});return;
+  }
+  const startEpoch=wire?.liveness?.getSnapshot?.()?.epoch??null;
   setSave({provider:option.id,phase:'busy'});
-  const outcome=await saveCredentialRoles(entries,{describe:wire.describeCredentials,set:wire.setCredential});
+  let freshCaps;
+  try{
+   freshCaps=await wire.documentParseCapabilities();
+   if(!mountedRef.current)return;
+   setCaps(freshCaps);setIssue(null);setSwitchCode(null);setLoadPhase('ready');
+  }catch(failure){
+   if(!mountedRef.current)return;
+   setCaps(null);setIssue(failure&&failure.code?String(failure.code):'DOCUMENT_PARSE_STATUS_UNAVAILABLE');setLoadPhase('failed');
+   setExpanded(null);setDrafts({});setSave(null);setSaveNotice(null);
+   return;
+  }
+  const freshState=freshCaps?.providerStates?.[option.id];
+  if(!freshState){setSave({provider:option.id,phase:'failed'});setSaveNotice({tone:'err',text:t('documentParseSaveFailed')});return;}
+  const entries=Object.entries(freshState.refs??{}).map(([role,ref])=>({role,ref,value:drafts[option.id]?.[role]}));
+  const beforeWrite=async entry=>{
+   if(!mountedRef.current)throw Object.assign(new Error('DOCUMENT_PARSE_CARD_UNMOUNTED'),{code:'DOCUMENT_PARSE_CARD_UNMOUNTED',reason:'UNMOUNTED'});
+   const snap=wire?.liveness?.getSnapshot?.();
+   if(snap&&snap.tracked&&(!snap.active||snap.epoch!==startEpoch)){
+    throw Object.assign(new Error('DOCUMENT_PARSE_STATUS_UNAVAILABLE'),{code:'DOCUMENT_PARSE_STATUS_UNAVAILABLE',reason:'HOST_UNAVAILABLE'});
+   }
+   const verifiedCaps=await wire.documentParseCapabilities();
+   if(!mountedRef.current)throw Object.assign(new Error('DOCUMENT_PARSE_CARD_UNMOUNTED'),{code:'DOCUMENT_PARSE_CARD_UNMOUNTED',reason:'UNMOUNTED'});
+   const postSnap=wire?.liveness?.getSnapshot?.();
+   if(postSnap&&postSnap.tracked&&(!postSnap.active||postSnap.epoch!==startEpoch)){
+    throw Object.assign(new Error('DOCUMENT_PARSE_STATUS_UNAVAILABLE'),{code:'DOCUMENT_PARSE_STATUS_UNAVAILABLE',reason:'HOST_UNAVAILABLE'});
+   }
+   const verifiedState=verifiedCaps?.providerStates?.[option.id];
+   if(!verifiedState||verifiedState.refs?.[entry.role]!==entry.ref){
+    throw Object.assign(new Error('DOCUMENT_PARSE_CREDENTIAL_REF_CHANGED'),{code:'DOCUMENT_PARSE_CREDENTIAL_REF_CHANGED',reason:'REF_CHANGED'});
+   }
+  };
+  const outcome=await saveCredentialRoles(entries,{describe:wire.describeCredentials,set:wire.setCredential,beforeWrite});
+  if(!mountedRef.current)return;
+  if(outcome.hostUnavailable===true&&outcome.status!==CREDENTIAL_SAVE_PARTIAL){
+   setCaps(null);setIssue(outcome.code??'DOCUMENT_PARSE_STATUS_UNAVAILABLE');setLoadPhase('failed');
+   setExpanded(null);setDrafts({});setSave(null);setSaveNotice(null);
+   return;
+  }
   if(outcome.status===CREDENTIAL_SAVE_EMPTY){setSave({provider:option.id,phase:'failed',code:'EMPTY'});setSaveNotice({tone:'err',text:t('saveEmpty')});return;}
   if(outcome.status===CREDENTIAL_SAVE_BLOCKED){
    setSave({provider:option.id,phase:'failed',code:'PRECHECK',roles:outcome.blockedRoles});
@@ -101,7 +166,19 @@ export function DocumentParseCard({t,wire}) {
    setSaveNotice({tone:'err',text:fill(t('documentParseSaveFailedRole'),{role:roleLabel(outcome.failedRole)})});
    return;
   }
-  const refresh=async()=>{try{setCaps(await wire.documentParseCapabilities());}catch{}};
+  const refresh=async()=>{
+   try{
+    const next=await wire.documentParseCapabilities();
+    if(!mountedRef.current)return false;
+    setCaps(next);setIssue(null);setSwitchCode(null);setLoadPhase('ready');
+    return true;
+   }catch(failure){
+    if(!mountedRef.current)return false;
+    setCaps(null);setIssue(failure&&failure.code?String(failure.code):'DOCUMENT_PARSE_STATUS_UNAVAILABLE');setLoadPhase('failed');
+    setExpanded(null);setDrafts({});setSave(null);
+    return false;
+   }
+  };
   if(outcome.status===CREDENTIAL_SAVE_PARTIAL){
    setSave({provider:option.id,phase:'partial',roles:outcome.savedRoles,failedRole:outcome.failedRole});
    setSaveNotice({tone:'err',text:fill(t('documentParseSavePartial'),{saved:credentialRolesText(outcome.savedRoles,roleLabel),failed:roleLabel(outcome.failedRole)})});
@@ -111,7 +188,8 @@ export function DocumentParseCard({t,wire}) {
    return;
   }
   if(outcome.status===CREDENTIAL_SAVE_OK){
-   await refresh();
+   const refreshed=await refresh();
+   if(!refreshed||!mountedRef.current)return;
    const savedText=fill(t('documentParseSaveDoneRoles'),{roles:credentialRolesText(outcome.savedRoles,roleLabel)});
    setDrafts(current=>({...current,[option.id]:{}}));setSave({provider:option.id,phase:'done'});setSaveNotice({tone:'ok',text:savedText});setExpanded(null);
    showToast({tone:'ok',kind:'document-parse-credentials-'+option.id,text:savedText,closeLabel:t('closeToast')});

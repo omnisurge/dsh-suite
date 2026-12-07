@@ -104,6 +104,8 @@ export const GROUP={
   'document-parse-tool.ts':'host',
   // ADR-091：文档解析的产品文案（工具描述 + 常驻提示词段）。纯常量、无 import，所以测试能直接取源。
   'document-parse-presence.ts':'host',
+  'multimodal.ts':'host',
+  'effort-slider.ts':'host',
   // 只有类型与联合，无副作用、无 node:*：Client 与 Host 共用。
   'document-parse-types.ts':'shared',
   'ocr-types.ts':'shared',
@@ -113,6 +115,8 @@ export const GROUP={
   'secret-input-types.ts':'shared',
   'types.ts':'shared',
 
+  'skills-mcp.ts':'host',
+  'agent-teams.ts':'host',
   'components.ts':'host',
   'config.ts':'host',
   // ADR-058 / ADR-054：极限模式的判定与团队诊断都是纯 Host 读逻辑（无 node:*、无 Client 依赖），
@@ -129,6 +133,7 @@ export const GROUP={
   'environment-notes.ts':'host',
   // ADR-120: SSH registry, transport, service, and Agent tools are Host-only (node:fs/child_process/credentials).
   'approval-policy.ts':'host',
+  'ssh.ts':'host',
   'ssh-prompt.ts':'host',
   'ssh-store.ts':'host',
   // ADR-130: PTC tools:sdk lossless deduplication on Host system-prompt/assemble waterfall.
@@ -137,17 +142,21 @@ export const GROUP={
   'ssh-service.ts':'host',
   'ssh-tool.ts':'host',
   // ADR-136: Host-owned pending secret prompt service, ephemeral store, and request_secret/run_with_secret tools.
+  'secret-input.ts':'host',
   'secret-input-service.ts':'host',
   'secret-input-tool.ts':'host',
   // ADR-138 / ADR-145: Host-owned external ACP delegation pool, protocol, MCP bridge, permission guardrails, and agent tools.
+  'acp.ts':'host',
   'acp-presets.ts':'host',
   'acp-store.ts':'host',
   'acp-protocol.ts':'host',
   'acp-mcp-bridge.ts':'host',
   'acp-permission.ts':'host',
+  'acp-shared.ts':'host',
   'acp-service.ts':'host',
   'acp-lead-service.ts':'host',
   'acp-tools.ts':'host',
+  'mime-sniff.ts':'host',
   // ADR-138: Shared ACP delegation contracts (no node:*, no React, no SDK runtime imports).
   'acp-types.ts':'shared',
 

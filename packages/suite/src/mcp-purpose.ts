@@ -1,6 +1,7 @@
 import {copyFile,mkdir,readFile,rename,unlink,writeFile} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {RemoteError} from '@deepseek-ai/dsh-typert-protocol';
+import limits from './limits.json' with {type:'json'};
 import type {McpPurposePartialDetail,McpPurposeServer,McpPurposeSnapshot,McpPurposeUnreadable,McpPurposeWriteFailureDetail,McpPurposeWriteResult} from './types.js';
 
 /**
@@ -17,6 +18,7 @@ export const PURPOSE_VERSION=1;
 export const PURPOSE_MAX_CHARS=200;
 export const PURPOSE_SECTION_NAME='omnisurge:mcp';
 export const PURPOSE_SECTION_ORDER=3110;
+export const MCP_PURPOSE_MAX_PROMPT_BYTES=limits.maxMcpPurposePromptBytes;
 const RAW_LIMIT=2000;
 /** M1/ADR-037 D5: a staged name only this call may use. The pid separates processes; the counter and a random
  * tail separate callers inside one process, where two writes used to share one temporary file and stomp each
@@ -254,7 +256,15 @@ export function createPurposeStore(deps:PurposeStoreDeps):PurposeStore {
     const filled=rows.some(row=>{const purpose=truth.purposes[row.rowId];return typeof purpose==='string'&&purpose.length>0;});
     if(!filled)return '';
     const lines=rows.map(row=>{const purpose=truth.purposes[row.rowId];return '- '+row.serverName+'：'+(typeof purpose==='string'&&purpose.length>0?purpose:'未填用途');});
-    return HEADER+'\n'+lines.join('\n');
+    const full=HEADER+'\n'+lines.join('\n');
+    if(Buffer.byteLength(full,'utf8')<=MCP_PURPOSE_MAX_PROMPT_BYTES)return full;
+    for(let keep=lines.length-1;keep>=0;keep-=1){
+     const omitted=lines.length-keep;
+     const suffix='... (+'+String(omitted)+' more MCP servers omitted)';
+     const candidate=keep>0?HEADER+'\n'+lines.slice(0,keep).join('\n')+'\n'+suffix:HEADER+'\n'+suffix;
+     if(Buffer.byteLength(candidate,'utf8')<=MCP_PURPOSE_MAX_PROMPT_BYTES)return candidate;
+    }
+    return HEADER;
    }catch{return '';}
   },
   view(servers){

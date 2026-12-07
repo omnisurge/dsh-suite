@@ -574,6 +574,17 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
       const nextEpoch = syncRemoteEpoch(readRemote());
       if (!nextReady) {
         setSettingsBusy((settingsPendingCountsRef.current.get(nextEpoch) ?? 0) > 0);
+        if (prevRemoteReadyRef.current) {
+          catalogScopeRef.current = null;
+          catalogTicket.current += 1;
+          drawerTicket.current += 1;
+          discardPreview();
+          setCatalog(null);
+          setDrawerOpen(false);
+          setDeleteTarget(null);
+          setLoadError(t('remoteUnavailable'));
+          setLoading(false);
+        }
       }
       if (nextReady && !prevRemoteReadyRef.current) {
         prevRemoteReadyRef.current = true;
@@ -582,7 +593,7 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
         prevRemoteReadyRef.current = nextReady;
       }
     });
-  }, [liveStore, readRemote, refresh, syncRemoteEpoch]);
+  }, [discardPreview, liveStore, readRemote, refresh, syncRemoteEpoch, t]);
 
   const handleSettingsPatch = (patchOrFn) => {
     const mountTicket = settingsScopeTicketRef.current;

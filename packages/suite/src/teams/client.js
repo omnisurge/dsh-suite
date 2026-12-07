@@ -8,6 +8,7 @@ import limits from '../limits.json' with { type: 'json' };
 import { DiagnosticDisclosure } from '../shared/DiagnosticDisclosure.js';
 import { fillTemplate as fill } from '../shared/client-copy.js';
 import { assertRemoteEnvelope, createRemoteCaller } from '../shared/client-remote.js';
+import { registerCapabilityOnContext } from '../suite/capability-overview.js';
 import { NotesEntryDrawer, NotesMigrationDrawer, NotesStructuredView } from './notes-editor.js';
 
 /**
@@ -1161,11 +1162,12 @@ function NotesCard({ t, wire, view }) {
 
 export function apply(ctx) {
   ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'omnisurge: teams cards locale');
+  ctx.effect(() => registerCapabilityOnContext(ctx, { id: 'agent-teams', order: 70, titleKey: 'capTeamsTitle', entryKey: 'capTeamsEntry' }), 'omnisurge: teams capability');
   ctx.effect(() => { injectStyles(); }, 'omnisurge: teams cards token sheet');
   const wire = { namespace: null };
   ctx.effect(() => {
-    const scoped = ctx.inject(['remote', 'remote.omnisurgeSuiteDev'], (inner) => {
-      wire.namespace = inner.remote.omnisurgeSuiteDev;
+    const scoped = ctx.inject(['remote', 'remote.omnisurgeAgentTeams'], (inner) => {
+      wire.namespace = inner.remote.omnisurgeAgentTeams;
       return () => { wire.namespace = null; };
     });
     return () => { wire.namespace = null; void scoped.dispose(); };

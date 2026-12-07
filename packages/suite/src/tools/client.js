@@ -14,9 +14,10 @@
  * hundreds of model-facing names. A row's identity for editing/removing is the Loader/patch rowId; a public
  * tool name is never parsed back into (serverName, rawName) (ADR-024 correction 2).
  *
- * remote.omnisurgeSuiteDev is a Cordis service, not a field: it is read only inside the inject scope that
- * declares it. Registration never waits for the handle, so a Host that is unreachable, still starting, or
- * failed to mount its generated Remote still leaves the user a page that names the reason (AGENTS 5.8).
+ * remote.omnisurgeSkillsMcp (plus remote.omnisurgeSsh and remote.omnisurgeSuiteDev for Suite-level toggles)
+ * are Cordis services, not fields: each is read only inside the inject scope that declares it. Registration
+ * never waits for the handle, so a Host that is unreachable, still starting, or failed to mount its generated
+ * Remote still leaves the user a page that names the reason (AGENTS 5.8).
  */
 import * as React from 'react';
 import {PageHead,SectionTabs,injectStyles,showConfirm} from '@omnisurge/dsh-ui';
@@ -28,6 +29,7 @@ import {en,zh,skillsEn,skillsZh} from './locale.js';
 import {SkillsTab} from './skills-tab.js';
 import {McpTab} from './mcp-tab.js';
 import {SshTab} from './ssh-tab.js';
+import {registerCapabilityOnContext} from '../suite/capability-overview.js';
 
 export {MCP_OAUTH_REQUEST_TIMEOUT_MS,mcpOauthCall};
 
@@ -36,15 +38,117 @@ export const TOOLS_PANEL_ID='omnisurge-skills-mcp';
 export const TOOLS_LOCALE_NS='omnisurge.tools';
 /** The 0.1.3 skills dictionary keeps its namespace and its exact 34 keys; the tab still reads from it. */
 export const SKILLS_LOCALE_NS='omnisurge.skills';
+/** Cordis service name provided by the Capabilities & Connections host for extensible tabs (ADR-151 D3). */
+export const TOOLS_TAB_SERVICE='omnisurgeToolsTab';
 
 const h=React.createElement;
-const NAMESPACE_INJECT=['remote','remote.omnisurgeSuiteDev'];
+const NAMESPACE_INJECT=['remote','remote.omnisurgeSkillsMcp'];
+const SSH_NAMESPACE_INJECT=['remote','remote.omnisurgeSsh'];
+const SUITE_NAMESPACE_INJECT=['remote','remote.omnisurgeSuiteDev'];
 const SKILLS_METHOD='listSkills';
 const MCP_METHOD='listMcpServers';
 const MCP_PURPOSES_METHOD='readMcpPurposes';
 const SSH_METHOD='listSshConnections';
+const SSH_METHODS=new Set(['listSshConnections','saveSshConnection','testSshConnection','trustSshHostKey','setSshAgentAccess','deleteSshConnection']);
+const SUITE_METHODS=new Set(['ptcSdkDedupStatus','setPtcSdkDedup','skillCacheBridgeStatus','setSkillCacheBridge']);
 const SIDEBAR_SLOT='sidebar.panellist';
 const MAIN_SLOT='main';
+
+const BUILTIN_TOOLS_TABS=Object.freeze([
+  Object.freeze({
+    id:'skills',
+    order:10,
+    label:t=>t('tabSkills'),
+    unsavedText:t=>t('unsavedSkillsText'),
+    render:({t,tSkills,panel,start,mutate,onDirtyChange})=>h(SkillsTab,{t,skillsT:tSkills,panel:panel.skills,start:()=>start('skills'),mutate,onDirtyChange}),
+  }),
+  Object.freeze({
+    id:'mcp',
+    order:20,
+    label:t=>t('tabMcp'),
+    unsavedText:t=>t('unsavedMcpText'),
+    render:({t,panel,start,mutate,onDirtyChange})=>h(McpTab,{t,panel:panel.mcp,start:()=>start('mcp'),mutate,onDirtyChange}),
+  }),
+  Object.freeze({
+    id:'ssh',
+    order:30,
+    label:t=>t('tabSsh'),
+    unsavedText:t=>t('sshUnsavedText'),
+    render:({t,panel,start,mutate,onDirtyChange})=>h(SshTab,{t,panel:panel.ssh,start:()=>start('ssh'),mutate,onDirtyChange}),
+  }),
+]);
+
+/**
+ * Create a context-scoped `omnisurgeToolsTab` registry owned by one `applyToolsPanel(ctx)` instance.
+ * Zero global state; sibling plugins register tabs via `ctx.inject(['omnisurgeToolsTab'], ...)`.
+ */
+export function createToolsTabRegistry(){
+  let revision=0;
+  let disposed=false;
+  let nextSeq=0;
+  const listeners=new Set();
+  const tabs=new Map();
+
+  const notify=()=>{
+    revision+=1;
+    for(const listener of [...listeners]){
+      try{listener();}catch{/* Isolate subscriber render errors. */}
+    }
+  };
+
+  const service={
+    registerTab(tabSpec){
+      if(disposed||!tabSpec||typeof tabSpec.id!=='string'||tabSpec.id.length===0||typeof tabSpec.render!=='function'){
+        return ()=>{};
+      }
+      const record={tab:tabSpec,seq:nextSeq++};
+      tabs.set(tabSpec.id,record);
+      notify();
+      let cleaned=false;
+      return ()=>{
+        if(cleaned)return;
+        cleaned=true;
+        if(tabs.get(tabSpec.id)===record){
+          tabs.delete(tabSpec.id);
+          notify();
+        }
+      };
+    },
+  };
+
+  return {
+    service,
+    subscribe(listener){
+      if(typeof listener!=='function')return ()=>{};
+      listeners.add(listener);
+      return ()=>{listeners.delete(listener);};
+    },
+    getRevision(){return revision;},
+    list(){
+      if(disposed||tabs.size===0)return [];
+      return [...tabs.values()]
+        .sort((a,b)=>(a.tab.order??1000)-(b.tab.order??1000)||a.seq-b.seq)
+        .map(record=>record.tab);
+    },
+    clear(){
+      disposed=true;
+      tabs.clear();
+      notify();
+      listeners.clear();
+    },
+  };
+}
+
+/** Register a tab into the nearest Cordis `omnisurgeToolsTab` service with automatic disposal. */
+export function registerToolsTabOnContext(ctx,tabSpec){
+  if(typeof ctx?.inject!=='function')return ()=>{};
+  const scope=ctx.inject([TOOLS_TAB_SERVICE],inner=>{
+    const svc=typeof inner?.get==='function'?inner.get(TOOLS_TAB_SERVICE):inner?.[TOOLS_TAB_SERVICE];
+    if(!svc||typeof svc.registerTab!=='function')return undefined;
+    return svc.registerTab(tabSpec);
+  });
+  return ()=>{if(typeof scope?.dispose==='function')scope.dispose();};
+}
 
 export function ToolsPanelIcon({size=18,active=false}){
   return h('svg',{
@@ -74,7 +178,7 @@ const DETACHED={tab:'skills',skills:{data:null,complete:null,lastRead:null,phase
 const noopSubscribe=()=>()=>{};
 const zeroRevision=()=>0;
 
-/** The whole page: one head, three tabs (Skills, MCP, SSH), and each tab's own read chain. */
+/** The whole page: one head, extensible registered tabs, and each tab's own read chain. */
 export function ToolsPanel(props){
   const t=typeof props.t==='function'?props.t:key=>typeof en[key]==='string'?en[key]:key;
   const tSkills=typeof props.tSkills==='function'?props.tSkills:key=>typeof skillsEn[key]==='string'?skillsEn[key]:key;
@@ -84,10 +188,17 @@ export function ToolsPanel(props){
   const start=typeof props.start==='function'?props.start:()=>undefined;
   const notify=typeof props.notify==='function'?props.notify:()=>undefined;
   const mutate=typeof props.mutate==='function'?props.mutate:async()=>{throw failure('namespace','SUITE_MUTATE_MISSING the page was mounted without its writer');};
+  const tabRegistry=props.tabRegistry??null;
+  const subscribeTabs=tabRegistry&&typeof tabRegistry.subscribe==='function'?tabRegistry.subscribe:noopSubscribe;
+  const getTabsRevision=tabRegistry&&typeof tabRegistry.getRevision==='function'?tabRegistry.getRevision:zeroRevision;
   // The registration-time state object is the only store: switching tabs re-renders, it never re-reads.
   React.useSyncExternalStore(subscribe,getRevision,getRevision);
+  React.useSyncExternalStore(subscribeTabs,getTabsRevision,getTabsRevision);
   const sshEnabled=props.sshEnabled!==false;
-  const tab=sshEnabled&&panel.tab==='ssh'?'ssh':panel.tab==='mcp'?'mcp':'skills';
+  const rawTabs=tabRegistry&&typeof tabRegistry.list==='function'?tabRegistry.list():BUILTIN_TOOLS_TABS;
+  const tabs=sshEnabled?rawTabs:rawTabs.filter(item=>item.id!=='ssh');
+  const activeTab=tabs.find(item=>item.id===panel.tab)??tabs[0]??null;
+  const tab=activeTab?.id??'skills';
   const dirtyRef=React.useRef(false);
   const confirmRef=React.useRef(null);
   const handleDirtyChange=React.useCallback(dirty=>{dirtyRef.current=dirty===true;},[]);
@@ -98,19 +209,22 @@ export function ToolsPanel(props){
   const firstReadRef=React.useRef({skills:false,mcp:false,ssh:false});
   React.useEffect(()=>{
     const slot=panel[tab];
-    if(slot&&firstReadRef.current[tab]!==true){
+    if(slot&&(firstReadRef.current[tab]!==true||slot.started===false)){
       firstReadRef.current[tab]=true;
       slot.started=true;
       start(tab);
+    }else if(!slot&&activeTab&&typeof activeTab.onActivate==='function'&&firstReadRef.current[tab]!==true){
+      firstReadRef.current[tab]=true;
+      activeTab.onActivate();
     }
-  },[tab,panel,start]);
+  },[tab,panel,start,activeTab]);
   const select=nextId=>{
     if(panel.tab===nextId)return;
     if(dirtyRef.current===true){
       if(confirmRef.current!==null)confirmRef.current.close();
       confirmRef.current=showConfirm({
         title:t('unsavedTitle'),
-        text:tab==='ssh'?t('sshUnsavedText'):tab==='mcp'?t('unsavedMcpText'):t('unsavedSkillsText'),
+        text:typeof activeTab?.unsavedText==='function'?activeTab.unsavedText(t):t('unsavedSkillsText'),
         cancelLabel:t('keepEditing'),
         confirmLabel:t('discardChanges'),
         tone:'danger',
@@ -127,9 +241,11 @@ export function ToolsPanel(props){
     panel.tab=nextId;
     notify();
   };
-  const tabOptions=sshEnabled
-    ?[{id:'skills',label:t('tabSkills')},{id:'mcp',label:t('tabMcp')},{id:'ssh',label:t('tabSsh')}]
-    :[{id:'skills',label:t('tabSkills')},{id:'mcp',label:t('tabMcp')}];
+  const tabOptions=tabs.map(item=>({
+    id:item.id,
+    label:typeof item.label==='function'?item.label(t):String(item.label??item.id),
+    ...(item.badge!==undefined?{badge:typeof item.badge==='function'?item.badge(t):item.badge}:{}),
+  }));
   // A main-panel page root, not the settings column: .omni-ui-page fills the panel and carries the page
   // padding (.omni-ui is the 760px settings bar width — using it here is what shifted 0.1.4's content).
   return h('div',{className:'omni-ui-tokens omni-ui-page','data-testid':'tools-panel'},
@@ -137,11 +253,7 @@ export function ToolsPanel(props){
     h('div',{className:'omni-ui-pageInner','data-testid':'tools-panel-inner'},
       h(SectionTabs,{value:tab,ariaLabel:t('tabsLabel'),panelIdPrefix:'tools',options:tabOptions,onChange:select}),
       h('div',{role:'tabpanel',id:'tools-panel-'+tab,'aria-labelledby':'tools-tab-'+tab,className:'omni-ui-stack'},
-        tab==='ssh'
-          ?h(SshTab,{t,panel:panel.ssh,start:()=>start('ssh'),mutate,onDirtyChange:handleDirtyChange})
-          :tab==='mcp'
-            ?h(McpTab,{t,panel:panel.mcp,start:()=>start('mcp'),mutate,onDirtyChange:handleDirtyChange})
-            :h(SkillsTab,{t,skillsT:tSkills,panel:panel.skills,start:()=>start('skills'),mutate,onDirtyChange:handleDirtyChange}))));
+        activeTab?activeTab.render({t,tSkills,panel,start,mutate,onDirtyChange:handleDirtyChange}):null)));
 }
 
 /**
@@ -166,13 +278,79 @@ export function applyToolsPanel(ctx,options={}){
   ctx.effect(()=>ctx.locale.register(SKILLS_LOCALE_NS,{en:skillsEn,zh:skillsZh}),'omnisurge: skills locale dictionaries');
   ctx.effect(()=>{injectStyles();},'omnisurge: skills-mcp ui token sheet');
 
+  const LIVENESS_BACKOFF_MS=[250,500,1000,2000];
+  const disposeHandle=handle=>{
+    if(typeof handle==='function')handle();
+    else if(handle&&typeof handle.dispose==='function')handle.dispose();
+  };
+  const watchHostLiveness=(readStream,onActiveChange)=>{
+    let stopped=false,streamAbort=null,activeStream=null,retryTimer=null,retryAttempt=0;
+    const stopStream=()=>{
+      if(retryTimer!==null){clearTimeout(retryTimer);retryTimer=null;}
+      if(streamAbort){streamAbort.abort();streamAbort=null;}
+      if(activeStream){
+        try{activeStream.dispose?.();}catch{/* Ignore stream cleanup errors */}
+        activeStream=null;
+      }
+    };
+    const scheduleReconnect=()=>{
+      if(stopped||retryTimer!==null)return;
+      const delay=LIVENESS_BACKOFF_MS[Math.min(retryAttempt,LIVENESS_BACKOFF_MS.length-1)];
+      retryAttempt+=1;
+      retryTimer=setTimeout(()=>{retryTimer=null;if(!stopped)start();},delay);
+      retryTimer?.unref?.();
+    };
+    const start=()=>{
+      stopStream();
+      if(stopped)return;
+      const ctrl=new AbortController();
+      streamAbort=ctrl;
+      let stream;
+      try{stream=readStream(ctrl.signal);activeStream=stream;}
+      catch{onActiveChange(false);scheduleReconnect();return;}
+      (async()=>{
+        try{
+          for await(const frame of stream){
+            if(stopped||ctrl.signal.aborted||streamAbort!==ctrl)return;
+            if(frame&&frame.active===true){retryAttempt=0;onActiveChange(true);}
+            else onActiveChange(false);
+          }
+        }catch{
+          // Stream ended or Host row disabled; withdraw surface and retry while mounted.
+        }finally{
+          if(activeStream===stream){
+            try{stream.dispose?.();}catch{/* Ignore stream cleanup errors */}
+            activeStream=null;
+          }
+          if(streamAbort===ctrl){
+            onActiveChange(false);
+            streamAbort=null;
+            if(!stopped)scheduleReconnect();
+          }
+        }
+      })();
+    };
+    const stopReset=typeof ctx.on==='function'?ctx.on('connection/reset',()=>{
+      if(!stopped){retryAttempt=0;start();}
+    }):undefined;
+    start();
+    return ()=>{
+      stopped=true;
+      stopReset?.();
+      stopStream();
+    };
+  };
+
   // One state object created at registration, handed to the page through inject: the tab, each tab's last
   // good result, receipt, busy phase and failure fact. Switching tabs reads nothing; returning to a tab
-  // reuses what this object already holds, and an application restart is the only reset.
+  // reuses what this object already holds, and disabling its owning Host row resets that tab's cache.
   let disposed=false,revision=0;
   const listeners=new Set();
-  const controllers=new Set();
+  const tabControllers=new Map([['skills',new Set()],['mcp',new Set()],['ssh',new Set()]]);
   const queuedReads=new Set();
+  const freshSkillsSlot=()=>({data:null,complete:null,lastRead:null,phase:'idle',started:false,issue:null});
+  const freshMcpSlot=()=>({data:null,purposes:null,purposesIssue:null,lastRead:null,phase:'idle',started:false,issue:null});
+  const freshSshSlot=()=>({data:null,lastRead:null,phase:'idle',started:false,issue:null});
   const panel={
     tab:'skills',
     skills:{data:null,complete:null,lastRead:null,phase:'idle',started:false,issue:null},
@@ -182,30 +360,47 @@ export function applyToolsPanel(ctx,options={}){
   const subscribe=listener=>{listeners.add(listener);return()=>{listeners.delete(listener);};};
   const getRevision=()=>revision;
   const notify=()=>{revision+=1;for(const listener of [...listeners])listener();};
+  const abortTabReads=tab=>{
+    queuedReads.delete(tab);
+    const set=tabControllers.get(tab);
+    if(!set)return;
+    for(const controller of set)controller.abort();
+    set.clear();
+  };
+  const resetTabState=tab=>{
+    abortTabReads(tab);
+    if(tab==='skills')Object.assign(panel.skills,freshSkillsSlot());
+    else if(tab==='mcp')Object.assign(panel.mcp,freshMcpSlot());
+    else if(tab==='ssh')Object.assign(panel.ssh,freshSshSlot());
+  };
 
   // The namespaced Remote is a service, not a field: it may be read only from a context that declares it.
   const wire={namespace:null};
-  ctx.effect(()=>{
-    const scoped=ctx.inject(NAMESPACE_INJECT,inner=>{
-      wire.namespace=inner.remote.omnisurgeSuiteDev;
-      return()=>{wire.namespace=null;};
-    });
-    return()=>{wire.namespace=null;void scoped.dispose();};
-  },'omnisurge: hold the tools Remote namespace while the Host serves it');
-  // Owner-level cancellation: a disabled or unloaded component stops its in-flight reads and keeps no timer.
-  ctx.effect(()=>()=>{
-    disposed=true;
-    queuedReads.clear();
-    for(const controller of controllers)controller.abort();
-    controllers.clear();
-    listeners.clear();
-  },'omnisurge: release the skills-mcp panel state');
+  const sshWire={namespace:null};
+  const suiteWire={namespace:null};
+  let toolsLivenessTracked=false,toolsActive=true;
+  let sshLivenessTracked=false,sshActive=true;
+  let toolsUiHandles=null;
+  let sshUiHandles=null;
+
+  const tabRegistry=createToolsTabRegistry();
+  ctx.provide?.(TOOLS_TAB_SERVICE,tabRegistry.service);
+  const t=ctx.locale.bind(TOOLS_LOCALE_NS);
+  const tSkills=ctx.locale.bind(SKILLS_LOCALE_NS);
 
   // One unary call: the documented RemoteResult envelope is the only answer shape. The three transport
   // facts stay distinct -- not mounted, carrier/owned-Remote failure, unreadable answer -- and a Host
   // refusal keeps its machine code for the raw disclosure instead of becoming prose.
   const callInternal=async(method,args,signal,timeoutMs=CLIENT_ACTION_TIMEOUT_MS)=>{
-    const namespace=wire.namespace;
+    const isSsh=SSH_METHODS.has(method);
+    const isSuite=SUITE_METHODS.has(method);
+    if(isSsh&&sshLivenessTracked&&!sshActive){
+      throw failure('namespace','SUITE_NAMESPACE_MISSING '+method+' (omnisurge-ssh Host row is disabled)');
+    }
+    if(!isSsh&&!isSuite&&toolsLivenessTracked&&!toolsActive){
+      throw failure('namespace','SUITE_NAMESPACE_MISSING '+method+' (omnisurge-skills-mcp Host row is disabled)');
+    }
+    const namespace=isSsh?sshWire.namespace:isSuite?suiteWire.namespace:wire.namespace;
     if(!namespace||typeof namespace[method]!=='function'){
       const mount=mountFact();
       const message='SUITE_NAMESPACE_MISSING '+method+(mount!==null?' (owned Remote mount failed: '+mount+')':' (the Host namespace is not mounted in this window)');
@@ -281,14 +476,17 @@ export function applyToolsPanel(ctx,options={}){
   const read=tab=>{
     const slot=panel[tab];
     if(disposed||slot===undefined)return;
+    if(tab==='ssh'&&sshLivenessTracked&&!sshActive)return;
+    if((tab==='skills'||tab==='mcp')&&toolsLivenessTracked&&!toolsActive)return;
     if(slot.phase==='loading'){queuedReads.add(tab);return;}
     queuedReads.delete(tab);
     slot.started=true;
     slot.phase='loading';
     notify();
     const controller=new AbortController();
-    controllers.add(controller);
-    const settle=()=>{controllers.delete(controller);};
+    const bucket=tabControllers.get(tab);
+    bucket?.add(controller);
+    const settle=()=>{bucket?.delete(controller);};
     const pending=tab==='skills'?readSkills(controller.signal):tab==='mcp'?readMcpTab(controller.signal):readSshConnections(controller.signal);
     pending.then(value=>{
       settle();
@@ -316,22 +514,140 @@ export function applyToolsPanel(ctx,options={}){
     });
   };
 
-  const t=ctx.locale.bind(TOOLS_LOCALE_NS);
-  const tSkills=ctx.locale.bind(SKILLS_LOCALE_NS);
-  const face={panel,subscribe,getRevision,start:read,notify,tSkills,mutate:call};
+  const face={panel,subscribe,getRevision,start:read,notify,tSkills,mutate:call,tabRegistry};
+  const TOOLS_TABS=BUILTIN_TOOLS_TABS.filter(item=>item.id!=='ssh');
+  const SSH_TAB=BUILTIN_TOOLS_TABS.find(item=>item.id==='ssh');
 
-  // One page entry and one sidebar cell under the same id; the shell owns the switch between them.
-  ctx.effect(()=>ctx.slots.inject(MAIN_SLOT,()=>ctx.slots.register({
-    name:MAIN_SLOT,
-    key:TOOLS_PANEL_ID,
-    locale:TOOLS_LOCALE_NS,
-    inject:()=>face,
-  },ToolsPanel)),'omnisurge: skills-mcp main panel');
-  ctx.effect(()=>ctx.slots.inject(SIDEBAR_SLOT,()=>ctx.slots.register({
-    name:SIDEBAR_SLOT,
-    id:TOOLS_PANEL_ID,
-    order:5,
-    label:()=>t('nav'),
-    locale:TOOLS_LOCALE_NS,
-  },ToolsPanelIcon)),'omnisurge: skills-mcp sidebar entry');
+  const disposeToolsUi=()=>{
+    if(!toolsUiHandles)return;
+    const handles=toolsUiHandles;
+    toolsUiHandles=null;
+    for(const handle of handles)disposeHandle(handle);
+  };
+  const mountToolsUi=()=>{
+    if(disposed||toolsUiHandles)return;
+    // One page entry and one sidebar cell under the same id; the shell owns the switch between them.
+    toolsUiHandles=[
+      ...TOOLS_TABS.map(tabSpec=>tabRegistry.service.registerTab(tabSpec)),
+      registerCapabilityOnContext(ctx,{id:'skills-mcp',order:20,titleKey:'capToolsTitle',entryKey:'capToolsEntry',badgeKey:'capBadgeReady',tone:'ok'}),
+      ctx.slots.inject(MAIN_SLOT,()=>ctx.slots.register({
+        name:MAIN_SLOT,
+        key:TOOLS_PANEL_ID,
+        locale:TOOLS_LOCALE_NS,
+        inject:()=>face,
+      },ToolsPanel)),
+      ctx.slots.inject(SIDEBAR_SLOT,()=>ctx.slots.register({
+        name:SIDEBAR_SLOT,
+        id:TOOLS_PANEL_ID,
+        order:5,
+        label:()=>t('nav'),
+        locale:TOOLS_LOCALE_NS,
+      },ToolsPanelIcon)),
+    ];
+  };
+  const setToolsActive=next=>{
+    const wasActive=toolsActive;
+    toolsActive=next===true;
+    if(toolsActive){
+      mountToolsUi();
+    }else{
+      disposeToolsUi();
+      resetTabState('skills');
+      resetTabState('mcp');
+      if(wasActive)notify();
+    }
+  };
+
+  const disposeSshUi=()=>{
+    if(!sshUiHandles)return;
+    const handles=sshUiHandles;
+    sshUiHandles=null;
+    for(const handle of handles)disposeHandle(handle);
+  };
+  const mountSshUi=()=>{
+    if(disposed||sshUiHandles)return;
+    sshUiHandles=[
+      ...(SSH_TAB?[tabRegistry.service.registerTab(SSH_TAB)]:[]),
+      registerCapabilityOnContext(ctx,{id:'ssh',order:40,titleKey:'capSshTitle',entryKey:'capSshEntry',badgeKey:'capBadgeReady',tone:'ok'}),
+    ];
+  };
+  const setSshActive=next=>{
+    const wasActive=sshActive;
+    sshActive=next===true;
+    if(sshActive){
+      mountSshUi();
+    }else{
+      disposeSshUi();
+      resetTabState('ssh');
+      if(panel.tab==='ssh')panel.tab='skills';
+      if(wasActive)notify();
+    }
+  };
+
+  // Mount by default when running without a live Host stream (headless/stub fixtures); once a namespace
+  // exposing followSkillsMcpState / followSshState attaches, that stream becomes authoritative.
+  mountToolsUi();
+  mountSshUi();
+
+  ctx.effect(()=>{
+    let stopWatch=null;
+    const scoped=ctx.inject(NAMESPACE_INJECT,inner=>{
+      const ns=inner.remote.omnisurgeSkillsMcp??null;
+      wire.namespace=ns;
+      if(ns&&typeof ns.followSkillsMcpState==='function'){
+        toolsLivenessTracked=true;
+        setToolsActive(false);
+        stopWatch=watchHostLiveness(signal=>ns.followSkillsMcpState(signal),setToolsActive);
+      }
+      return()=>{
+        if(stopWatch){stopWatch();stopWatch=null;}
+        wire.namespace=null;
+        if(toolsLivenessTracked)setToolsActive(false);
+      };
+    });
+    return()=>{
+      if(stopWatch){stopWatch();stopWatch=null;}
+      wire.namespace=null;
+      void scoped.dispose();
+    };
+  },'omnisurge: hold the tools Remote namespace while the Host serves it');
+  ctx.effect(()=>{
+    let stopWatch=null;
+    const scoped=ctx.inject(SSH_NAMESPACE_INJECT,inner=>{
+      const ns=inner.remote.omnisurgeSsh??null;
+      sshWire.namespace=ns;
+      if(ns&&typeof ns.followSshState==='function'){
+        sshLivenessTracked=true;
+        setSshActive(false);
+        stopWatch=watchHostLiveness(signal=>ns.followSshState(signal),setSshActive);
+      }
+      return()=>{
+        if(stopWatch){stopWatch();stopWatch=null;}
+        sshWire.namespace=null;
+        if(sshLivenessTracked)setSshActive(false);
+      };
+    });
+    return()=>{
+      if(stopWatch){stopWatch();stopWatch=null;}
+      sshWire.namespace=null;
+      void scoped.dispose();
+    };
+  },'omnisurge: hold the ssh Remote namespace while the Host serves it');
+  ctx.effect(()=>{
+    const scoped=ctx.inject(SUITE_NAMESPACE_INJECT,inner=>{
+      suiteWire.namespace=inner.remote.omnisurgeSuiteDev;
+      return()=>{suiteWire.namespace=null;};
+    });
+    return()=>{suiteWire.namespace=null;void scoped.dispose();};
+  },'omnisurge: hold the suite Remote namespace for Suite-level toggles while the Host serves it');
+  // Owner-level cancellation: a disabled or unloaded component stops its in-flight reads and keeps no timer.
+  ctx.effect(()=>()=>{
+    disposed=true;
+    disposeToolsUi();
+    disposeSshUi();
+    tabRegistry.clear();
+    for(const tab of tabControllers.keys())abortTabReads(tab);
+    queuedReads.clear();
+    listeners.clear();
+  },'omnisurge: release the skills-mcp panel state');
 }

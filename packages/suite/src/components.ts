@@ -29,8 +29,13 @@ function validateComponentManifest(value:unknown,mode:ManifestMode,invalidCode:s
  const definitions:(ComponentDefinition|SourceComponentDefinition)[]=[],identifiers=new Set<string>(),rowIds=new Set<string>(),modules=new Set<string>(),exports=new Set<string>();
  for(const raw of entries){
   if(!object(raw))throw Error(invalidCode);
-  const allowed=mode==='release'?['id','module','rowId','display','runtime','effect']:['id','source','export','rowId','display','runtime','effect'];
-  if(Object.keys(raw).some(key=>!allowed.includes(key)))throw Error(invalidCode);
+  // Source declarations (`components.json`) stay strictly key-checked to catch authoring typos,
+  // while release wire manifests (`components/manifest.json`, protocol 2) ignore unknown optional
+  // fields so deployed upgraders stay forward-compatible with newer Suite releases.
+  if(mode==='source'){
+   const allowed=['id','rowId','display','runtime','effect','defaultEnabled','internal','source','export'];
+   if(Object.keys(raw).some(key=>!allowed.includes(key)))throw Error(invalidCode);
+  }
   if(typeof raw.id!=='string'||!/^[a-z0-9][a-z0-9-]*$/.test(raw.id)||identifiers.has(raw.id))throw Error(invalidCode);
   identifiers.add(raw.id);
   if(typeof raw.rowId!=='string'||!raw.rowId||rowIds.has(raw.rowId))throw Error(invalidCode);
@@ -49,21 +54,23 @@ function validateComponentManifest(value:unknown,mode:ManifestMode,invalidCode:s
   if(!object(raw.display)||typeof raw.display.en!=='string'||!raw.display.en||typeof raw.display.zh!=='string'||!raw.display.zh)throw Error(invalidCode);
   const runtime=raw.runtime??null;let normalizedRuntime:ComponentDefinition['runtime']=null;
   if(runtime!==null){
-   if(!object(runtime)||Object.keys(runtime).some(key=>!['service','versionField','dispatch'].includes(key))||typeof runtime.service!=='string'||!runtime.service||typeof runtime.versionField!=='string'||!runtime.versionField)throw Error(invalidCode);
+   if(!object(runtime)||(mode==='source'&&Object.keys(runtime).some(key=>!['service','versionField','dispatch'].includes(key)))||typeof runtime.service!=='string'||!runtime.service||typeof runtime.versionField!=='string'||!runtime.versionField)throw Error(invalidCode);
    const dispatch=runtime.dispatch??null;
    if(dispatch!==null&&!object(dispatch))throw Error(invalidCode);
    const dispatchValue=dispatch as RecordValue|null;
-   if(dispatchValue!==null&&(Object.keys(dispatchValue).some(key=>!['namespace','method'].includes(key))||typeof dispatchValue.namespace!=='string'||!dispatchValue.namespace||typeof dispatchValue.method!=='string'||!dispatchValue.method))throw Error(invalidCode);
+   if(dispatchValue!==null&&((mode==='source'&&Object.keys(dispatchValue).some(key=>!['namespace','method'].includes(key)))||typeof dispatchValue.namespace!=='string'||!dispatchValue.namespace||typeof dispatchValue.method!=='string'||!dispatchValue.method))throw Error(invalidCode);
    normalizedRuntime={service:runtime.service,versionField:runtime.versionField,dispatch:dispatchValue===null?null:{namespace:dispatchValue.namespace as string,method:dispatchValue.method as string}};
   }
   let effect:ComponentDefinition['effect'];
   if(raw.effect!==undefined){
    const value=raw.effect;
-   if(!object(value)||Object.keys(value).some(key=>!['service','method'].includes(key))||typeof value.service!=='string'||!value.service||value.method!=='snapshot'||normalizedRuntime?.service!==value.service)throw Error(invalidCode);
+   if(!object(value)||(mode==='source'&&Object.keys(value).some(key=>!['service','method'].includes(key)))||typeof value.service!=='string'||!value.service||value.method!=='snapshot'||normalizedRuntime?.service!==value.service)throw Error(invalidCode);
    effect={service:value.service,method:value.method};
   }
+  const {defaultEnabled,internal}=raw;
+  if(('defaultEnabled' in raw&&typeof defaultEnabled!=='boolean')||('internal' in raw&&typeof internal!=='boolean'))throw Error(invalidCode);
   const display={en:raw.display.en,zh:raw.display.zh};
-  const definition:ComponentDefinition={id:raw.id,rowId:raw.rowId,module,display,runtime:normalizedRuntime,...(effect===undefined?{}:{effect})};
+  const definition:ComponentDefinition={id:raw.id,rowId:raw.rowId,module,display,runtime:normalizedRuntime,...(typeof defaultEnabled==='boolean'?{defaultEnabled}:{}),...(typeof internal==='boolean'?{internal}:{}),...(effect===undefined?{}:{effect})};
   definitions.push(mode==='source'?{...definition,source:source!,export:exported!}:definition);
  }
  return definitions;

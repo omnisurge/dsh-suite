@@ -127,4 +127,12 @@ export {
 export { UI_SHEET_VERSION, uiSheetWins } from "./sheet-version.js";
 export { TOKEN_SHEET_ID, injectStyles } from "./styles.js";
 export { HOST_TOKEN_NAMES, TOKEN_SHEET } from "./tokens.js";
-export { registerSettingsPluginCard, SETTINGS_PLUGIN_CARD_SLOT, type SettingsPluginCardSpec } from "./settings-slot.js";
+export {
+  registerSettingsPluginCard,
+  officialPluginSlotHost,
+  SETTINGS_PLUGIN_CARD_SLOT,
+  SETTINGS_HOST_SERVICE,
+  type SettingsCardHost,
+  type SettingsPluginCardSpec,
+  type SettingsPluginSlotsLike,
+} from "./settings-slot.js";
