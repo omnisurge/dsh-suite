@@ -13,7 +13,7 @@ export const CAPABILITY_REGISTRY_SERVICE = 'omnisurgeCapabilityRegistry';
 /** Fallback internal plumbing set for snapshots that predate the explicit `internal` boolean. */
 const INTERNAL_COMPONENTS = new Set(['login-gateway']);
 
-/** Canonical 9 user-facing Suite capability descriptors (ADR-151 D2). */
+/** Canonical 10 user-facing Suite capability descriptors (ADR-151 D2). */
 export const BUILTIN_CAPABILITIES = Object.freeze([
   Object.freeze({id: 'web-search-searxng', order: 10, titleKey: 'capSearchTitle', entryKey: 'capSearchEntry'}),
   Object.freeze({id: 'skills-mcp', order: 20, titleKey: 'capToolsTitle', entryKey: 'capToolsEntry', badgeKey: 'capBadgeReady', tone: 'ok'}),
@@ -29,6 +29,7 @@ export const BUILTIN_CAPABILITIES = Object.freeze([
   }),
   Object.freeze({id: 'agent-teams', order: 70, titleKey: 'capTeamsTitle', entryKey: 'capTeamsEntry'}),
   Object.freeze({id: 'effort-slider', order: 80, titleKey: 'capEffortTitle', entryKey: 'capEffortEntry', badgeKey: 'capBadgeReady', tone: 'ok'}),
+  Object.freeze({id: 'appearance', order: 85, titleKey: 'capAppearanceTitle', entryKey: 'capAppearanceEntry', badgeKey: 'capBadgeReady', tone: 'ok'}),
   Object.freeze({id: 'compaction-budget', order: 90, titleKey: 'capBudgetTitle', entryKey: 'capBudgetEntry'}),
 ]);
 

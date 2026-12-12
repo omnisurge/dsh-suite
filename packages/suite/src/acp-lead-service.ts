@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
@@ -11,7 +11,7 @@ import {
 } from './acp-permission.js';
 import { resolveAcpBinary } from './acp-presets.js';
 import {
-  AcpClientConnection,
+  type AcpClientConnection,
   AcpProtocolError,
   acpConfigKind,
   type AcpLaunchEnvironment,
@@ -20,13 +20,13 @@ import {
   type AcpPromptResult,
 } from './acp-protocol.js';
 import {
-  apiKeyMethod,
   createAppendPluginRecordLoader,
   extractSessionId,
   resolveAcpAgentSecrets,
   type AcpCredentialProviderLike,
 } from './acp-service.js';
 import {
+  applyAcpToolCallUpdate,
   asObject,
   computeSecretsDigest,
   isAgentTeamEnabled,
@@ -38,21 +38,9 @@ import {
   computeAcpAgentFingerprint,
   validateAcpConfigOptions,
 } from './acp-store.js';
-import {
-  MCP_DISCLOSURE_FOOTER_LINE,
-  MCP_DISCLOSURE_HEADER_LINE,
-  MCP_DISCLOSURE_INTRO_LINE,
-  MCP_DISCLOSURE_MAX_PROMPT_BYTES,
-  isDisclosureOmittedLine,
-  isDisclosureServerLine,
-} from './mcp-disclosure.js';
 import { normalizeDeclaredMediaType, resolveImageMediaType } from './mime-sniff.js';
 import {
   ACP_FLUSH_INTERVAL_MS,
-  ACP_LEAD_CHILD_IDLE_TTL_MS,
-  ACP_LEAD_IDLE_TTL_MS,
-  ACP_LEAD_MAX_LIVE_PROCESSES,
-  ACP_LEAD_MAX_SESSIONS_PER_PROCESS,
   ACP_LEAD_PROVIDER,
   ACP_LEAD_RECORD_HANDOFF,
   ACP_LEAD_RECORD_STATE,
@@ -85,9 +73,34 @@ import {
   type AcpOptionValue,
   type AcpPlanEntry,
   type AcpStepEntry,
-  type AcpUsageInfo,
   type AcpWaitingKind,
 } from './acp-types.js';
+
+import { createMarkdownFileLinkNormalizer } from './acp-lead-markdown.js';
+import { AcpLeadError, createAcpLeadProcessPool, type SharedProcessEntry } from './acp-lead-pool.js';
+import {
+  buildAcpUsageChunk,
+  buildAuthoritativeSnapshotText,
+  buildInitialSystemPrompt,
+  buildReconnectReminderText,
+  bridgeToolGuidance,
+  isChildSessionScope,
+  renderAcpBridgeCatalogSection,
+  type AcpBridgeCatalogSnapshot,
+  collectCleanedSystemText,
+  computeFullSha256,
+  deserializeSystemSyncBaseline,
+  formatTranscriptHistory,
+  serializeSystemSyncBaseline,
+} from './acp-lead-prompt.js';
+
+export {
+  createMarkdownFileLinkNormalizer,
+  normalizeMarkdownFileUrlTarget,
+  type MarkdownFileLinkNormalizer,
+} from './acp-lead-markdown.js';
+export { AcpLeadError } from './acp-lead-pool.js';
+export { buildAcpUsageChunk, formatTranscriptHistory, stripOfficialPtcAndDisclosureFromSystemPrompt } from './acp-lead-prompt.js';
 
 export interface LeadLlmStreamChunk {
   readonly type: string;
@@ -118,6 +131,7 @@ export interface AcpLeadServiceDeps {
   readonly childIdleConnectionTtlMs?: number;
   readonly maxLiveProcesses?: number;
   readonly maxSessionsPerProcess?: number;
+  readonly steerCancelSettleTimeoutMs?: number;
   readonly resolveBinary?: typeof resolveAcpBinary;
   readonly getCachedDiscoveredOptions?: (agentId: string) => Promise<readonly AcpDiscoveredOption[]> | readonly AcpDiscoveredOption[];
   readonly recordDiscoveredOptions?: (
@@ -129,20 +143,9 @@ export interface AcpLeadServiceDeps {
   ) => Promise<void> | void;
 }
 
-const PTC_ONLY_INSTRUCTION_TEXT =
-  '`run_code` is the only tool you can call directly — a tool call naming any other tool fails. Reach every tool the SDK declares below from inside the program.';
-const PTC_SDK_SECTION_HEADER = '## Writing code for run_code';
-const PTC_SDK_SECTION_MARKER = '`run_code` takes two required arguments:';
-const CUA_PERSISTENT_PTC_GUIDANCE =
-  'In persistent PTC, use the host-provided bridge initialization once and retain the returned objects; cua comes from that bridge and is not a preinstalled global. Use void await for observations that emit, and never stringify screenshot image bytes.';
-const CUA_PERSISTENT_PTC_A11Y_TAIL =
-  ' In persistent PTC, capture a large tree with const tree = await win.getAccessibilityTree({ emit: false }). Filter its lines in memory, or save it with await tools.write({ file_path: path, content: tree }) to a new workspace file. Search its contents with tools.grep({ path, pattern }) and use tools.read around a matching line. Print only the matches you need. Use element ids from the file only while that observation is current.';
-const CUA_SEND_KEY_EVENT_PREFIX = "- sendKeyEvent(key: string, direction: 'down' | 'up')";
-const CUA_PERSISTENT_PTC_INIT_HEADER = 'Persistent PTC initialization:';
-const MARKDOWN_FILE_LINK_MAX_BUFFER = 2048;
-
 export const ACP_DEFAULT_CONTEXT_WINDOW = 200_000;
 export const ACP_MIN_ADAPTER_CONTEXT_WINDOW = 160_000;
+export const ACP_STEER_CANCEL_SETTLE_TIMEOUT_MS = 10_000;
 
 function normalizeAdapterContextWindow(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= ACP_MIN_ADAPTER_CONTEXT_WINDOW
@@ -150,680 +153,9 @@ function normalizeAdapterContextWindow(value: unknown): number | undefined {
     : undefined;
 }
 
-function isLineBoundaryStart(text: string, idx: number): boolean {
-  return idx === 0 || text[idx - 1] === '\n';
-}
+type LeadInboxMessage = Record<string, unknown> & { readonly id: string };
 
-function cutSpan(text: string, start: number, end: number): { readonly text: string; readonly nextIndex: number } {
-  let s = start;
-  while (s > 0 && text[s - 1] === '\n') {
-    if (s >= 2 && text[s - 2] === '\n') s -= 1;
-    else break;
-  }
-  let e = end;
-  while (e < text.length && text[e] === '\n') e += 1;
-  const before = text.slice(0, s);
-  const after = text.slice(e);
-  if (!before) return { text: after, nextIndex: 0 };
-  if (!after) return { text: before, nextIndex: before.length };
-  const trimmedBefore = before.replace(/\n+$/u, '');
-  return {
-    text: `${trimmedBefore}\n\n${after.replace(/^\n+/u, '')}`,
-    nextIndex: trimmedBefore.length + 2,
-  };
-}
-
-function findClosingCodeFence(text: string, fromIdx: number): number {
-  let cursor = fromIdx;
-  while (cursor < text.length) {
-    const idx = text.indexOf('\n```', cursor);
-    if (idx === -1) return -1;
-    const after = idx + 4;
-    if (after === text.length || text[after] === '\n') {
-      return idx;
-    }
-    cursor = after;
-  }
-  return -1;
-}
-
-/**
- * Remove DSH native `tools:ptc-only`, `tools:sdk` (TypeScript and Python), CUA persistent-PTC
- * `run_code` residuals, and progressive `# 按需加载的 MCP 服务器` prompt blocks before
- * forwarding system context to Lead ACP assistants.
- * Uses linear index scanning (zero backtracking regexes) so user instructions remain intact.
- */
-export function stripOfficialPtcAndDisclosureFromSystemPrompt(rawSystem: string): string {
-  if (typeof rawSystem !== 'string' || !rawSystem) return '';
-  let text = rawSystem.replaceAll('\r\n', '\n');
-
-  // Strip progressive disclosure L0 section (`# 按需加载的 MCP 服务器`) BEFORE PTC/CUA text
-  // replacements so a server whose user-edited purpose matches PTC text still validates intact.
-  let discSearch = 0;
-  while (discSearch < text.length) {
-    const headerIdx = text.indexOf(MCP_DISCLOSURE_HEADER_LINE, discSearch);
-    if (headerIdx === -1) break;
-    const afterHeader = headerIdx + MCP_DISCLOSURE_HEADER_LINE.length;
-    if (
-      !isLineBoundaryStart(text, headerIdx) ||
-      afterHeader >= text.length ||
-      text[afterHeader] !== '\n'
-    ) {
-      discSearch = afterHeader;
-      continue;
-    }
-    const introStart = afterHeader + 1;
-    const introNl = text.indexOf('\n', introStart);
-    if (introNl === -1 || text.slice(introStart, introNl) !== MCP_DISCLOSURE_INTRO_LINE) {
-      discSearch = afterHeader;
-      continue;
-    }
-    let footerEnd = -1;
-    let sawOmitted = false;
-    let lineStart = introNl + 1;
-    while (lineStart < text.length) {
-      const nl = text.indexOf('\n', lineStart);
-      const lineEnd = nl === -1 ? text.length : nl;
-      const line = text.slice(lineStart, lineEnd);
-      if (line === MCP_DISCLOSURE_FOOTER_LINE) {
-        footerEnd = nl === -1 ? text.length : nl + 1;
-        break;
-      }
-      if (!sawOmitted && isDisclosureServerLine(line)) {
-        lineStart = nl === -1 ? text.length : nl + 1;
-        continue;
-      }
-      if (!sawOmitted && isDisclosureOmittedLine(line)) {
-        sawOmitted = true;
-        lineStart = nl === -1 ? text.length : nl + 1;
-        continue;
-      }
-      break;
-    }
-    if (footerEnd === -1) {
-      discSearch = afterHeader;
-      continue;
-    }
-    const blockBody = text.slice(headerIdx, footerEnd).replace(/\n$/u, '');
-    if (Buffer.byteLength(blockBody, 'utf8') > MCP_DISCLOSURE_MAX_PROMPT_BYTES) {
-      discSearch = afterHeader;
-      continue;
-    }
-    const cut = cutSpan(text, headerIdx, footerEnd);
-    text = cut.text;
-    discSearch = cut.nextIndex;
-  }
-
-  if (text.includes(PTC_ONLY_INSTRUCTION_TEXT)) {
-    text = text.replaceAll(PTC_ONLY_INSTRUCTION_TEXT, '');
-  }
-  if (text.includes(CUA_PERSISTENT_PTC_GUIDANCE)) {
-    text = text.replaceAll(CUA_PERSISTENT_PTC_GUIDANCE, '');
-  }
-  if (text.includes(CUA_PERSISTENT_PTC_A11Y_TAIL)) {
-    text = text.replaceAll(CUA_PERSISTENT_PTC_A11Y_TAIL, '');
-  }
-
-  // Strip `## Writing code for run_code` + `run_code` TS or Python SDK block.
-  let sdkSearch = 0;
-  while (sdkSearch < text.length) {
-    const headerIdx = text.indexOf(PTC_SDK_SECTION_HEADER, sdkSearch);
-    if (headerIdx === -1) break;
-    if (!isLineBoundaryStart(text, headerIdx)) {
-      sdkSearch = headerIdx + PTC_SDK_SECTION_HEADER.length;
-      continue;
-    }
-    const headerNl = text.indexOf('\n', headerIdx);
-    if (headerNl === -1) break;
-    const markerIdx = text.indexOf(PTC_SDK_SECTION_MARKER, headerNl);
-    if (markerIdx === -1 || markerIdx - headerNl > 16) {
-      sdkSearch = headerNl + 1;
-      continue;
-    }
-    const tsIdx = text.indexOf('\n```ts\n', markerIdx);
-    const pyIdx = text.indexOf('\n```python\n', markerIdx);
-    let fenceOpenIdx = -1;
-    let fenceKind: 'ts' | 'python' | null = null;
-    if (tsIdx !== -1 && (pyIdx === -1 || tsIdx < pyIdx)) {
-      fenceOpenIdx = tsIdx + 1;
-      fenceKind = 'ts';
-    } else if (pyIdx !== -1) {
-      fenceOpenIdx = pyIdx + 1;
-      fenceKind = 'python';
-    }
-    if (fenceOpenIdx === -1 || !fenceKind) {
-      sdkSearch = markerIdx + PTC_SDK_SECTION_MARKER.length;
-      continue;
-    }
-    const fenceBodyStart = text.indexOf('\n', fenceOpenIdx) + 1;
-    const sdkTailMarker = fenceKind === 'ts' ? 'declare const tools:' : 'tools: Tools';
-    const sdkTailIdx = text.indexOf(sdkTailMarker, fenceBodyStart);
-    if (sdkTailIdx === -1) {
-      const nextFence = findClosingCodeFence(text, fenceBodyStart);
-      sdkSearch = nextFence === -1 ? fenceBodyStart : nextFence + 4;
-      continue;
-    }
-    const closeMarkerIdx = findClosingCodeFence(text, sdkTailIdx);
-    if (closeMarkerIdx === -1) {
-      sdkSearch = sdkTailIdx + sdkTailMarker.length;
-      continue;
-    }
-    const afterFence = closeMarkerIdx + 4;
-    const cutEnd = afterFence < text.length && text[afterFence] === '\n' ? afterFence + 1 : afterFence;
-    const cut = cutSpan(text, headerIdx, cutEnd);
-    text = cut.text;
-    sdkSearch = cut.nextIndex;
-  }
-
-  // Strip CUA `Persistent PTC initialization:` + fenced `connectCua(...)` block.
-  let cuaInitSearch = 0;
-  while (cuaInitSearch < text.length) {
-    const headerIdx = text.indexOf(CUA_PERSISTENT_PTC_INIT_HEADER, cuaInitSearch);
-    if (headerIdx === -1) break;
-    if (!isLineBoundaryStart(text, headerIdx)) {
-      cuaInitSearch = headerIdx + CUA_PERSISTENT_PTC_INIT_HEADER.length;
-      continue;
-    }
-    const headerNl = text.indexOf('\n', headerIdx);
-    if (headerNl === -1) break;
-    const tsIdx = text.indexOf('\n```ts\n', headerIdx);
-    if (tsIdx === -1 || tsIdx - headerNl > 16) {
-      cuaInitSearch = headerNl + 1;
-      continue;
-    }
-    const fenceBodyStart = tsIdx + '\n```ts\n'.length;
-    const closeMarkerIdx = findClosingCodeFence(text, fenceBodyStart);
-    if (closeMarkerIdx === -1) {
-      cuaInitSearch = fenceBodyStart;
-      continue;
-    }
-    const fenceBody = text.slice(fenceBodyStart, closeMarkerIdx);
-    if (!fenceBody.includes('connectCua(')) {
-      cuaInitSearch = closeMarkerIdx + 4;
-      continue;
-    }
-    const afterFence = closeMarkerIdx + 4;
-    const cutEnd = afterFence < text.length && text[afterFence] === '\n' ? afterFence + 1 : afterFence;
-    const cut = cutSpan(text, headerIdx, cutEnd);
-    text = cut.text;
-    cuaInitSearch = cut.nextIndex;
-  }
-
-  // Strip macOS CUA `sendKeyEvent` bullet line that requires an active `run_code` execution.
-  let sendKeySearch = 0;
-  while (sendKeySearch < text.length) {
-    const lineIdx = text.indexOf(CUA_SEND_KEY_EVENT_PREFIX, sendKeySearch);
-    if (lineIdx === -1) break;
-    if (!isLineBoundaryStart(text, lineIdx)) {
-      sendKeySearch = lineIdx + CUA_SEND_KEY_EVENT_PREFIX.length;
-      continue;
-    }
-    const lineNl = text.indexOf('\n', lineIdx);
-    const lineEnd = lineNl === -1 ? text.length : lineNl;
-    const lineText = text.slice(lineIdx, lineEnd);
-    if (!lineText.includes('run_code')) {
-      sendKeySearch = lineEnd + 1;
-      continue;
-    }
-    const removeEnd = lineNl === -1 ? text.length : lineNl + 1;
-    const removeStart = lineNl === -1 && lineIdx > 0 && text[lineIdx - 1] === '\n' ? lineIdx - 1 : lineIdx;
-    text = text.slice(0, removeStart) + text.slice(removeEnd);
-    sendKeySearch = removeStart;
-  }
-
-  return text.replace(/\n{3,}/gu, '\n\n').trim();
-}
-
-/**
- * Convert a local `file://` URL target into a bare filesystem path that DSH Web GUI's
- * local-file Markdown parser recognizes as clickable, while preserving percent-encoding
- * and `#L10-L20` fragments and rejecting remote/UNC hosts or query strings.
- */
-export function normalizeMarkdownFileUrlTarget(rawTarget: string): string | null {
-  if (typeof rawTarget !== 'string' || rawTarget.length < 8) return null;
-  if (rawTarget.slice(0, 7).toLowerCase() !== 'file://') return null;
-  if (/&(?:#\d+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]+);/u.test(rawTarget)) return null;
-
-  const hashIdx = rawTarget.indexOf('#');
-  const base = hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget;
-  const fragment = hashIdx >= 0 ? rawTarget.slice(hashIdx) : '';
-  if (base.includes('?')) return null;
-
-  const rest = base.slice(7);
-  let pathname = '';
-  if (rest.startsWith('/')) {
-    pathname = rest;
-  } else if (rest.length > 9 && rest.slice(0, 9).toLowerCase() === 'localhost' && rest[9] === '/') {
-    pathname = rest.slice(9);
-  } else {
-    return null;
-  }
-
-  if (pathname.startsWith('//') || pathname.startsWith('/\\')) return null;
-
-  for (let i = 0; i < pathname.length; i += 1) {
-    const code = pathname.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return null;
-  }
-  for (let i = 0; i < fragment.length; i += 1) {
-    const code = fragment.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return null;
-  }
-
-  let decodedPathname = '';
-  try {
-    decodedPathname = decodeURIComponent(pathname);
-  } catch {
-    return null;
-  }
-  if (decodedPathname.startsWith('//') || decodedPathname.startsWith('/\\')) return null;
-
-  if (/^\/[A-Za-z](?:%3[Aa]|:)$/u.test(pathname)) return null;
-  const winDrive = /^\/([A-Za-z])(?:%3[Aa]|:)\//u.exec(pathname);
-  if (winDrive) {
-    pathname = `${winDrive[1]}:/${pathname.slice(winDrive[0].length)}`;
-  } else if (pathname === '/') {
-    return null;
-  }
-
-  return `${pathname}${fragment}`;
-}
-
-export interface MarkdownFileLinkNormalizer {
-  push(chunk: string): string;
-  flush(): string;
-}
-
-/**
- * Streaming Markdown normalizer that rewrites local `](file://...)` and `](<file://...>)`
- * link/image destinations (including across arbitrary token chunk boundaries) into bare local
- * paths so DSH Web GUI renders them as clickable local file/image links instead of inert globe icons.
- * Preserves fenced code blocks and inline code spans verbatim.
- */
-export function createMarkdownFileLinkNormalizer(): MarkdownFileLinkNormalizer {
-  let inFence = false;
-  let fenceChar: '' | '`' | '~' = '';
-  let fenceLen = 0;
-
-  let lineStage: 'indent' | 'fence' | 'body' = 'indent';
-  let lineIndent = 0;
-  let lineFenceChar: '' | '`' | '~' = '';
-  let lineFenceLen = 0;
-  let lineHasNonWs = false;
-  let lineFenceHasBacktickInInfo = false;
-  let lineFenceClosingValid = true;
-  let inlineCodeTicksAtLineStart = 0;
-
-  let inlineCodeTicks = 0;
-  let tickRun = 0;
-  let escaped = false;
-
-  let linkState: 'none' | 'prefix' | 'angle_target' | 'bare_target' | 'after_target' = 'none';
-  let linkBuf = '';
-  let linkAngle = false;
-  let linkTargetStart = 0;
-  let linkTargetEnd = 0;
-  let linkParenDepth = 0;
-  let linkTitleQuote: '' | '"' | "'" | ')' = '';
-  let linkTitleEscaped = false;
-  let linkSawSpaceAfterAngle = false;
-
-  const resetLink = () => {
-    linkState = 'none';
-    linkBuf = '';
-    linkAngle = false;
-    linkTargetStart = 0;
-    linkTargetEnd = 0;
-    linkParenDepth = 0;
-    linkTitleQuote = '';
-    linkTitleEscaped = false;
-    linkSawSpaceAfterAngle = false;
-  };
-
-  const advanceLineState = (ch: string) => {
-    if (ch === '\r') return;
-    if (ch === '\n') {
-      if (!inFence) {
-        if (
-          inlineCodeTicksAtLineStart === 0 &&
-          lineFenceLen >= 3 &&
-          (lineFenceChar === '~' || !lineFenceHasBacktickInInfo)
-        ) {
-          inFence = true;
-          fenceChar = lineFenceChar;
-          fenceLen = lineFenceLen;
-          inlineCodeTicks = 0;
-          tickRun = 0;
-        } else if (!lineHasNonWs && inlineCodeTicks > 0) {
-          inlineCodeTicks = 0;
-          tickRun = 0;
-        }
-      } else if (
-        lineFenceChar === fenceChar &&
-        lineFenceLen >= fenceLen &&
-        lineFenceClosingValid
-      ) {
-        inFence = false;
-        fenceChar = '';
-        fenceLen = 0;
-      }
-      lineStage = 'indent';
-      lineIndent = 0;
-      lineFenceChar = '';
-      lineFenceLen = 0;
-      lineHasNonWs = false;
-      lineFenceHasBacktickInInfo = false;
-      lineFenceClosingValid = true;
-      inlineCodeTicksAtLineStart = inlineCodeTicks;
-      escaped = false;
-      return;
-    }
-
-    if (ch !== ' ' && ch !== '\t') {
-      lineHasNonWs = true;
-    }
-
-    if (lineStage === 'indent') {
-      if (ch === ' ' && lineIndent < 3) {
-        lineIndent += 1;
-        return;
-      }
-      if (ch === '`' || ch === '~') {
-        lineStage = 'fence';
-        lineFenceChar = ch;
-        lineFenceLen = 1;
-        return;
-      }
-      lineStage = 'body';
-      lineFenceClosingValid = false;
-      return;
-    }
-
-    if (lineStage === 'fence') {
-      if (ch === lineFenceChar) {
-        lineFenceLen += 1;
-        return;
-      }
-      lineStage = 'body';
-      if (ch !== ' ' && ch !== '\t') {
-        lineFenceClosingValid = false;
-        if (ch === '`') lineFenceHasBacktickInInfo = true;
-      }
-      return;
-    }
-
-    if (ch !== ' ' && ch !== '\t') {
-      lineFenceClosingValid = false;
-    }
-    if (ch === '`') {
-      lineFenceHasBacktickInInfo = true;
-    }
-  };
-
-  const processNormalChar = (ch: string, out: string[]) => {
-    if (inFence) {
-      out.push(ch);
-      advanceLineState(ch);
-      return;
-    }
-
-    if (ch === '`') {
-      if (inlineCodeTicks === 0 && escaped) {
-        escaped = false;
-        out.push(ch);
-        advanceLineState(ch);
-        return;
-      }
-      escaped = false;
-      tickRun += 1;
-      out.push(ch);
-      advanceLineState(ch);
-      return;
-    }
-
-    if (tickRun > 0) {
-      if (inlineCodeTicks === 0) {
-        inlineCodeTicks = tickRun;
-      } else if (inlineCodeTicks === tickRun) {
-        inlineCodeTicks = 0;
-      }
-      tickRun = 0;
-    }
-
-    if (inlineCodeTicks > 0) {
-      out.push(ch);
-      advanceLineState(ch);
-      return;
-    }
-
-    if (ch === ']' && !escaped) {
-      advanceLineState(ch);
-      linkState = 'prefix';
-      linkBuf = ']';
-      return;
-    }
-
-    if (ch === '\\') {
-      escaped = !escaped;
-    } else {
-      escaped = false;
-    }
-    out.push(ch);
-    advanceLineState(ch);
-  };
-
-  const abortLink = (ch: string, out: string[]): string => {
-    // linkBuf[0] is ']' which already updated line state on entry; emit it and replay the rest + ch.
-    out.push(linkBuf[0]);
-    const replay = `${linkBuf.slice(1)}${ch}`;
-    resetLink();
-    return replay;
-  };
-
-  const processLinkChar = (ch: string, out: string[]): string | null => {
-    if (linkBuf.length >= MARKDOWN_FILE_LINK_MAX_BUFFER) {
-      return abortLink(ch, out);
-    }
-
-    if (linkState === 'prefix') {
-      const idx = linkBuf.length;
-      if (idx === 1) {
-        if (ch === '(') {
-          linkBuf += ch;
-          return null;
-        }
-        return abortLink(ch, out);
-      }
-      if (idx === 2) {
-        if (ch === '<') {
-          linkAngle = true;
-          linkBuf += ch;
-          return null;
-        }
-        if (ch === 'f' || ch === 'F') {
-          linkAngle = false;
-          linkBuf += ch;
-          return null;
-        }
-        return abortLink(ch, out);
-      }
-      const expected = linkAngle ? '](<file://' : '](file://';
-      if (ch.toLowerCase() === expected[idx]) {
-        linkBuf += ch;
-        if (linkBuf.length === expected.length) {
-          linkTargetStart = linkAngle ? 3 : 2;
-          linkState = linkAngle ? 'angle_target' : 'bare_target';
-          linkParenDepth = 0;
-        }
-        return null;
-      }
-      return abortLink(ch, out);
-    }
-
-    if (ch === '\n' || ch === '\r') {
-      return abortLink(ch, out);
-    }
-
-    if (linkState === 'angle_target') {
-      if (ch === '<') {
-        return abortLink(ch, out);
-      }
-      if (ch === '>') {
-        linkTargetEnd = linkBuf.length;
-        linkBuf += '>';
-        linkState = 'after_target';
-        linkSawSpaceAfterAngle = false;
-        return null;
-      }
-      linkBuf += ch;
-      return null;
-    }
-
-    if (linkState === 'bare_target') {
-      if (ch === '(') {
-        linkParenDepth += 1;
-        linkBuf += ch;
-        return null;
-      }
-      if (ch === ')') {
-        if (linkParenDepth > 0) {
-          linkParenDepth -= 1;
-          linkBuf += ch;
-          return null;
-        }
-        const rawTarget = linkBuf.slice(linkTargetStart);
-        const normalized = normalizeMarkdownFileUrlTarget(rawTarget);
-        if (linkBuf.includes('`')) lineFenceHasBacktickInInfo = true;
-        if (normalized !== null) {
-          out.push(`${linkBuf.slice(0, linkTargetStart)}${normalized})`);
-        } else {
-          out.push(`${linkBuf})`);
-        }
-        resetLink();
-        return null;
-      }
-      if (ch === ' ' || ch === '\t') {
-        linkTargetEnd = linkBuf.length;
-        linkBuf += ch;
-        linkState = 'after_target';
-        linkSawSpaceAfterAngle = true;
-        return null;
-      }
-      linkBuf += ch;
-      return null;
-    }
-
-    // linkState === 'after_target'
-    if (linkTitleQuote) {
-      linkBuf += ch;
-      if (linkTitleEscaped) {
-        linkTitleEscaped = false;
-      } else if (ch === '\\') {
-        linkTitleEscaped = true;
-      } else if (ch === linkTitleQuote) {
-        linkTitleQuote = '';
-      }
-      return null;
-    }
-
-    if (ch === ')') {
-      const rawTarget = linkBuf.slice(linkTargetStart, linkTargetEnd);
-      const normalized = normalizeMarkdownFileUrlTarget(rawTarget);
-      if (linkBuf.includes('`')) lineFenceHasBacktickInInfo = true;
-      if (normalized !== null) {
-        out.push(`${linkBuf.slice(0, linkTargetStart)}${normalized}${linkBuf.slice(linkTargetEnd)})`);
-      } else {
-        out.push(`${linkBuf})`);
-      }
-      resetLink();
-      return null;
-    }
-    if (ch === ' ' || ch === '\t') {
-      linkSawSpaceAfterAngle = true;
-      linkBuf += ch;
-      return null;
-    }
-    if (linkSawSpaceAfterAngle && (ch === '"' || ch === "'" || ch === '(')) {
-      linkTitleQuote = ch === '(' ? ')' : ch;
-      linkBuf += ch;
-      return null;
-    }
-    return abortLink(ch, out);
-  };
-
-  const runChunk = (initial: string, out: string[]) => {
-    const stack: Array<{ text: string; pos: number }> = [{ text: initial, pos: 0 }];
-    while (stack.length > 0) {
-      const top = stack[stack.length - 1];
-      if (top.pos >= top.text.length) {
-        stack.pop();
-        continue;
-      }
-      const ch = top.text[top.pos];
-      top.pos += 1;
-      if (linkState !== 'none') {
-        const replay = processLinkChar(ch, out);
-        if (replay !== null && replay.length > 0) {
-          if (top.pos >= top.text.length) {
-            stack[stack.length - 1] = { text: replay, pos: 0 };
-          } else {
-            stack.push({ text: replay, pos: 0 });
-          }
-        }
-      } else {
-        processNormalChar(ch, out);
-      }
-    }
-  };
-
-  return {
-    push(chunk: string): string {
-      if (typeof chunk !== 'string' || !chunk) return '';
-      const out: string[] = [];
-      runChunk(chunk, out);
-      return out.join('');
-    },
-    flush(): string {
-      const out: string[] = [];
-      while (linkState !== 'none' && linkBuf) {
-        out.push(linkBuf[0]);
-        const replay = linkBuf.slice(1);
-        resetLink();
-        if (replay) {
-          runChunk(replay, out);
-        }
-      }
-      return out.join('');
-    },
-  };
-}
-
-export class AcpLeadError extends Error {
-  readonly code: string;
-
-  constructor(code: string, message: string) {
-    super(message.startsWith(code) ? message : `${code}: ${message}`);
-    this.name = 'AcpLeadError';
-    this.code = code;
-  }
-}
-
-interface SharedProcessEntry {
-  readonly poolKey: string;
-  readonly agentId: string;
-  readonly conn: AcpClientConnection;
-  readonly resolvedPath: string;
-  readonly activeSessions: Set<string>;
-  lastUsedAt: number;
-  closing: boolean;
-  disposeCloseListener: (() => void) | null;
-}
-
-interface PendingProcessStart {
-  readonly promise: Promise<SharedProcessEntry>;
-  readonly controller: AbortController;
-  waiters: number;
-}
+const MAX_INJECTED_STEER_IDS = 256;
 
 interface InternalLeadSession {
   readonly sessionId: string;
@@ -835,6 +167,7 @@ interface InternalLeadSession {
   waitingKind?: AcpWaitingKind;
   summary: string;
   steps: AcpStepEntry[];
+  seenStepIds: Set<string>;
   plan: AcpPlanEntry[];
   configOptions: AcpConfigOptions;
   discoveredOptions: AcpDiscoveredOption[];
@@ -858,40 +191,27 @@ interface InternalLeadSession {
   historySynced: boolean;
   hasCommittedInitialSync: boolean;
   needsReconnectReminder: boolean;
-  lastSyncedSystemState: SystemPromptSyncState | null;
   lastSyncedSystemHash: string | null;
-  lastSyncedSystemComplete: boolean;
   lastSyncedTeamEnabled: boolean | null;
   lastSentMessageCount: number;
   lastSentMessageId: string | null;
+  injectedSteerMessageIds: Set<string>;
   turnCount: number;
   turnEpoch: number;
   handoffEpoch: number;
   turnActive: boolean;
   configUpdateActive: number;
+  staleAfterTurn: boolean;
   isChildSession: boolean;
   pendingLatch: AcpPermissionLatch | null;
   permissionChain: Promise<unknown>;
+  pendingClose: Promise<void> | null;
   lastDurableFlushAt: number;
   durableTimer: ReturnType<typeof setTimeout> | null;
   idleTimer: ReturnType<typeof setTimeout> | null;
   runId: string;
   outputTail: string;
   anchorSeq: number;
-}
-
-function isChildLeadSession(dshAgent: unknown, dshSession: unknown): boolean {
-  const sessionObj = asObject(dshSession);
-  const headerObj = asObject(sessionObj?.header);
-  if (headerObj?.origin === 'subagent') return true;
-  const agentObj = asObject(dshAgent);
-  const candidate = headerObj?.parentSession
-    ?? headerObj?.parentSessionId
-    ?? sessionObj?.parentSession
-    ?? sessionObj?.parentSessionId
-    ?? agentObj?.parentSession
-    ?? agentObj?.parentSessionId;
-  return typeof candidate === 'string' && candidate.trim().length > 0;
 }
 
 function normalizeNativeSelection(raw: unknown): AcpLeadNativeModelRef | null {
@@ -903,14 +223,6 @@ function normalizeNativeSelection(raw: unknown): AcpLeadNativeModelRef | null {
     ? rec.reasoningEffort.trim()
     : undefined;
   return { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
-}
-
-function mapStepStatus(raw: unknown): AcpStepEntry['status'] {
-  const s = typeof raw === 'string' ? raw.toLowerCase() : '';
-  if (s === 'completed' || s === 'done' || s === 'ok') return 'ok';
-  if (s === 'failed' || s === 'error') return 'err';
-  if (s === 'cancelled' || s === 'canceled') return 'warn';
-  return 'running';
 }
 
 async function resolveAgentPresetMetadata(
@@ -1027,800 +339,6 @@ async function ensureDirOrThrow(cwd: string): Promise<void> {
   }
 }
 
-function extractTextFromParts(content: unknown): string {
-  if (!Array.isArray(content)) return '';
-  const chunks: string[] = [];
-  for (const part of content) {
-    const rec = asObject(part);
-    if (!rec) continue;
-    if (rec.type === 'text' && typeof rec.text === 'string' && rec.text.trim()) {
-      chunks.push(rec.text);
-    } else if (rec.type === 'file') {
-      const ref = asObject(rec.attachment) ?? rec;
-      const name = typeof ref.name === 'string' && ref.name ? ref.name : 'file';
-      chunks.push(`[附件文件：${name}]`);
-    } else if (rec.type === 'image') {
-      const ref = asObject(rec.attachment) ?? rec;
-      const label = typeof ref.name === 'string' && ref.name ? ref.name : 'image';
-      chunks.push(`[附件图片：${label}]`);
-    }
-  }
-  return chunks.join('\n');
-}
-
-const ACP_LEAD_MAX_TRANSCRIPT_REPLAY_CHARS = 48_000;
-const ACP_LEAD_MAX_SYSTEM_DELTA_CHARS = 8_000;
-
-function sliceCodePointSafe(text: string, maxChars: number): string {
-  if (maxChars <= 0) return '';
-  if (text.length <= maxChars) return text;
-  let end = maxChars;
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) {
-    end -= 1;
-  }
-  return text.slice(0, end);
-}
-
-const PLAIN_SECTION_KEY = '\0plain';
-
-function groupSystemSections(text: string): Map<string, string> {
-  const normalized = text.replaceAll('\r\n', '\n');
-  const groups = new Map<string, string[]>();
-  if (!normalized.trim()) return new Map();
-
-  let currentKey = PLAIN_SECTION_KEY;
-  let currentLines: string[] = [];
-
-  const flush = () => {
-    const joined = currentLines.join('\n').trim();
-    if (!joined) return;
-    const list = groups.get(currentKey);
-    if (list) {
-      list.push(joined);
-    } else {
-      groups.set(currentKey, [joined]);
-    }
-  };
-
-  for (const line of normalized.split('\n')) {
-    if (/^#{1,3}\s+/.test(line)) {
-      flush();
-      currentKey = line.trim();
-      currentLines = [line];
-    } else {
-      currentLines.push(line);
-    }
-  }
-  flush();
-
-  const merged = new Map<string, string>();
-  const plain = groups.get(PLAIN_SECTION_KEY);
-  if (plain && plain.length > 0) {
-    merged.set(PLAIN_SECTION_KEY, plain.join('\n\n'));
-  }
-  for (const [key, list] of groups.entries()) {
-    if (key === PLAIN_SECTION_KEY) continue;
-    merged.set(key, list.join('\n\n'));
-  }
-  return merged;
-}
-
-function serializeSectionGroups(groups: ReadonlyMap<string, string>): string {
-  const parts: string[] = [];
-  const plain = groups.get(PLAIN_SECTION_KEY);
-  if (plain) parts.push(plain);
-  for (const [key, val] of groups.entries()) {
-    if (key === PLAIN_SECTION_KEY || !val) continue;
-    parts.push(val);
-  }
-  return parts.join('\n\n');
-}
-
-export interface SystemPromptPartialProgress {
-  readonly key: string;
-  readonly fullText?: string;
-  readonly textHash?: string;
-  readonly sentOffset: number;
-}
-
-export interface SystemPromptSyncState {
-  readonly groups: ReadonlyMap<string, string>;
-  readonly groupDigests?: ReadonlyMap<string, string>;
-  readonly partial: SystemPromptPartialProgress | null;
-  readonly dirtyKeys?: ReadonlySet<string>;
-  readonly sectionOrder?: readonly string[];
-}
-
-interface PersistedSystemSyncBaseline {
-  readonly hash: string | null;
-  readonly complete: boolean;
-  readonly groups: ReadonlyArray<readonly [string, string]>;
-  readonly partial: { readonly key: string; readonly textHash: string; readonly sentOffset: number } | null;
-  readonly dirtyKeys: readonly string[];
-  readonly sectionOrder?: readonly string[];
-}
-
-function extractSectionOrderDigests(text: string): string[] {
-  const normalized = text.replaceAll('\r\n', '\n');
-  if (!normalized.trim()) return [];
-  const order: string[] = [];
-  let currentKey = PLAIN_SECTION_KEY;
-  let currentLines: string[] = [];
-
-  const flush = () => {
-    const joined = currentLines.join('\n').trim();
-    if (!joined) return;
-    order.push(computeFullSha256(currentKey));
-  };
-
-  for (const line of normalized.split('\n')) {
-    if (/^#{1,3}\s+/.test(line)) {
-      flush();
-      currentKey = line.trim();
-      currentLines = [line];
-    } else {
-      currentLines.push(line);
-    }
-  }
-  flush();
-  return order;
-}
-
-function hasSectionOrderChanged(
-  prevOrder: readonly string[] | undefined,
-  currOrder: readonly string[],
-): boolean {
-  if (!prevOrder) return false;
-  const prevSet = new Set(prevOrder);
-  const currSet = new Set(currOrder);
-  const prevSurviving = prevOrder.filter((k) => currSet.has(k));
-  if (currOrder.length < prevSurviving.length) return true;
-  for (let i = 0; i < prevSurviving.length; i += 1) {
-    if (currOrder[i] !== prevSurviving[i]) return true;
-  }
-  for (let i = prevSurviving.length; i < currOrder.length; i += 1) {
-    if (prevSet.has(currOrder[i])) return true;
-  }
-  return false;
-}
-
-function requiresSourceOrderSnapshot(
-  prevState: SystemPromptSyncState | null,
-  currentText: string,
-): boolean {
-  if (!prevState) return false;
-  const currOrder = extractSectionOrderDigests(currentText);
-  if (hasSectionOrderChanged(prevState.sectionOrder, currOrder)) {
-    return true;
-  }
-  const counts = new Map<string, number>();
-  for (const digest of currOrder) {
-    counts.set(digest, (counts.get(digest) ?? 0) + 1);
-  }
-  let hasDuplicate = false;
-  for (const n of counts.values()) {
-    if (n > 1) {
-      hasDuplicate = true;
-      break;
-    }
-  }
-  if (!hasDuplicate) return false;
-
-  const currGroups = groupSystemSections(currentText);
-  for (const [key, currVal] of currGroups.entries()) {
-    if ((counts.get(computeFullSha256(key)) ?? 0) <= 1) continue;
-    const prevVal = prevState.groups.get(key);
-    if (prevVal !== undefined) {
-      if (prevVal !== currVal) return true;
-      continue;
-    }
-    const prevDigest = prevState.groupDigests?.get(key);
-    if (prevDigest === undefined || prevDigest !== computeFullSha256(currVal)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function createSystemPromptSyncState(text: string): SystemPromptSyncState {
-  return {
-    groups: groupSystemSections(text),
-    groupDigests: new Map<string, string>(),
-    partial: null,
-    dirtyKeys: new Set<string>(),
-    sectionOrder: extractSectionOrderDigests(text),
-  };
-}
-
-function computeFullSha256(text: string): string {
-  return createHash('sha256').update(Buffer.from(text, 'utf16le')).digest('hex');
-}
-
-function serializeSystemSyncBaseline(
-  state: SystemPromptSyncState | null,
-  systemHash: string | null,
-  complete: boolean,
-): PersistedSystemSyncBaseline | undefined {
-  if (!state) return undefined;
-  const mergedDigests = new Map<string, string>(state.groupDigests ?? []);
-  for (const [k, v] of state.groups.entries()) {
-    mergedDigests.set(k, computeFullSha256(v));
-  }
-  const partial = state.partial
-    ? {
-        key: state.partial.key,
-        textHash: state.partial.textHash ?? computeFullSha256(state.partial.fullText ?? ''),
-        sentOffset: state.partial.sentOffset,
-      }
-    : null;
-  return {
-    hash: systemHash,
-    complete,
-    groups: [...mergedDigests.entries()],
-    partial,
-    dirtyKeys: [...(state.dirtyKeys ?? [])],
-    ...(state.sectionOrder ? { sectionOrder: [...state.sectionOrder] } : {}),
-  };
-}
-
-function deserializeSystemSyncBaseline(raw: unknown): {
-  readonly state: SystemPromptSyncState;
-  readonly hash: string | null;
-  readonly complete: boolean;
-} | null {
-  const rec = asObject(raw);
-  if (!rec || !Array.isArray(rec.groups)) return null;
-  const groupDigests = new Map<string, string>();
-  for (const entry of rec.groups) {
-    if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string' && entry[1].length > 0) {
-      groupDigests.set(entry[0], entry[1]);
-    }
-  }
-  const partialRec = asObject(rec.partial);
-  let partial: SystemPromptPartialProgress | null = null;
-  if (
-    partialRec &&
-    typeof partialRec.key === 'string' &&
-    typeof partialRec.textHash === 'string' &&
-    partialRec.textHash.length > 0 &&
-    typeof partialRec.sentOffset === 'number' &&
-    Number.isInteger(partialRec.sentOffset) &&
-    partialRec.sentOffset > 0
-  ) {
-    partial = {
-      key: partialRec.key,
-      textHash: partialRec.textHash,
-      sentOffset: partialRec.sentOffset,
-    };
-  }
-  const dirtyKeys = new Set<string>();
-  if (Array.isArray(rec.dirtyKeys)) {
-    for (const k of rec.dirtyKeys) {
-      if (typeof k === 'string') dirtyKeys.add(k);
-    }
-  }
-  const sectionOrder = Array.isArray(rec.sectionOrder)
-    ? rec.sectionOrder.filter((k): k is string => typeof k === 'string' && k.length > 0)
-    : undefined;
-  const hash = typeof rec.hash === 'string' ? rec.hash : null;
-  const complete = rec.complete === true && partial === null && dirtyKeys.size === 0;
-  return {
-    state: {
-      groups: new Map<string, string>(),
-      groupDigests,
-      partial,
-      dirtyKeys,
-      ...(sectionOrder ? { sectionOrder } : {}),
-    },
-    hash,
-    complete,
-  };
-}
-
-interface SystemPromptDeltaResult {
-  readonly deltaText: string;
-  readonly appliedSystemText: string;
-  readonly nextState: SystemPromptSyncState;
-  readonly complete: boolean;
-}
-
-function firstCodePointLength(text: string): number {
-  if (text.length === 0) return 0;
-  const code = text.charCodeAt(0);
-  if (code >= 0xd800 && code <= 0xdbff && text.length >= 2) {
-    const next = text.charCodeAt(1);
-    if (next >= 0xdc00 && next <= 0xdfff) return 2;
-  }
-  return 1;
-}
-
-function sliceCodePointSafeTail(text: string, maxChars: number): string {
-  if (maxChars <= 0) return '';
-  if (text.length <= maxChars) return text;
-  let start = text.length - maxChars;
-  if (start > 0 && start < text.length) {
-    const code = text.charCodeAt(start);
-    const prev = text.charCodeAt(start - 1);
-    if (code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) {
-      start += 1;
-    }
-  }
-  return text.slice(start);
-}
-
-function sliceCodePointSafeAt(text: string, rawStart: number, maxChars: number): string {
-  if (maxChars <= 0 || rawStart >= text.length) return '';
-  let start = Math.max(0, rawStart);
-  if (start > 0 && start < text.length) {
-    const code = text.charCodeAt(start);
-    const prev = text.charCodeAt(start - 1);
-    if (code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) {
-      start += 1;
-    }
-  }
-  return sliceCodePointSafe(text.slice(start), maxChars);
-}
-
-const REMOVE_NOTICE_PREFIX = '[已移除段落] ';
-const REMOVE_NOTICE_SUFFIX = '：该段落已从当前 DSH 系统上下文移除，请忽略其旧内容。';
-
-function findMiddleDiffIndex(label: string, headLen: number, tailLen: number, siblingKeys: Iterable<string>): number {
-  const elidedEnd = label.length - tailLen;
-  if (elidedEnd <= headLen) return -1;
-  const labelTail = sliceCodePointSafeTail(label, tailLen);
-  let bestSameTailIdx = -1;
-  let bestAnyIdx = -1;
-  for (const sib of siblingKeys) {
-    if (sib === label || sib === PLAIN_SECTION_KEY) continue;
-    const minLen = Math.min(label.length, sib.length);
-    let idx = 0;
-    while (idx < minLen && label.charCodeAt(idx) === sib.charCodeAt(idx)) {
-      idx += 1;
-    }
-    if (idx >= headLen && idx < elidedEnd) {
-      const sameTail = sliceCodePointSafeTail(sib, tailLen) === labelTail;
-      if (sameTail && idx > bestSameTailIdx) {
-        bestSameTailIdx = idx;
-      } else if (idx > bestAnyIdx) {
-        bestAnyIdx = idx;
-      }
-    }
-  }
-  return bestSameTailIdx >= 0 ? bestSameTailIdx : bestAnyIdx;
-}
-
-function buildRemoveNotice(key: string, budget: number, siblingKeys: Iterable<string>): string | null {
-  const label = key === PLAIN_SECTION_KEY ? '前置系统上下文' : key;
-  const full = `${REMOVE_NOTICE_PREFIX}${label}${REMOVE_NOTICE_SUFFIX}`;
-  if (full.length <= budget) return full;
-
-  // Full 256-bit (64-hex) SHA-256 digest guarantees collision-free disambiguation for arbitrarily long headings.
-  const idTag = `[sha256:${computeFullSha256(key)}]`;
-  const minimal = `${REMOVE_NOTICE_PREFIX}${idTag}${REMOVE_NOTICE_SUFFIX}`;
-  if (minimal.length > budget) return null;
-
-  const labelBudget = budget - minimal.length - 1; // 1 space between label and idTag
-  if (labelBudget < 5) return minimal;
-
-  const headBudget = Math.floor((labelBudget - 1) / 2);
-  const tailBudget = labelBudget - 1 - headBudget;
-  const diffIdx = findMiddleDiffIndex(label, headBudget, tailBudget, siblingKeys);
-  if (diffIdx >= 0 && labelBudget >= 40) {
-    const marker = `…@${diffIdx}:`;
-    const midWindow = Math.min(24, Math.max(8, Math.floor((labelBudget - marker.length - 1) / 3)));
-    const midStart = Math.max(0, diffIdx - Math.floor(midWindow / 3));
-    const mid = sliceCodePointSafeAt(label, midStart, midWindow);
-    const midSegment = `${marker}${mid}…`;
-    const outerBudget = labelBudget - midSegment.length;
-    if (outerBudget >= 2) {
-      const hLen = Math.floor(outerBudget / 2);
-      const tLen = outerBudget - hLen;
-      const head = sliceCodePointSafe(label, hLen);
-      const tail = sliceCodePointSafeTail(label, tLen);
-      const candidate = `${REMOVE_NOTICE_PREFIX}${head}${midSegment}${tail} ${idTag}${REMOVE_NOTICE_SUFFIX}`;
-      if (candidate.length <= budget) return candidate;
-    }
-  }
-
-  const head = sliceCodePointSafe(label, headBudget);
-  const tail = sliceCodePointSafeTail(label, tailBudget);
-  return `${REMOVE_NOTICE_PREFIX}${head}…${tail} ${idTag}${REMOVE_NOTICE_SUFFIX}`;
-}
-
-/**
- * Compute added, modified, continued, and removed section groups between two cleaned DSH system
- * prompts under a strict character budget. Oversized groups track the exact full key and UTF-16
- * sentOffset in `nextState.partial`, while un-acknowledged changed/removed partial keys remain in
- * `nextState.dirtyKeys` until replaced or revoked.
- */
-export function computeSystemPromptDelta(
-  previous: string | SystemPromptSyncState,
-  current: string,
-  maxChars = ACP_LEAD_MAX_SYSTEM_DELTA_CHARS,
-): SystemPromptDeltaResult {
-  const prevState: SystemPromptSyncState =
-    typeof previous === 'string' ? createSystemPromptSyncState(previous) : previous;
-  const prevGroups = prevState.groups;
-  const prevGroupDigests = prevState.groupDigests ?? new Map<string, string>();
-  const prevPartial = prevState.partial;
-  const currGroups = groupSystemSections(current);
-
-  const hasPrevGroup = (key: string): boolean => prevGroups.has(key) || prevGroupDigests.has(key);
-  const matchesPrevGroup = (key: string, currVal: string): boolean => {
-    if (prevGroups.has(key)) return prevGroups.get(key) === currVal;
-    const digest = prevGroupDigests.get(key);
-    return digest !== undefined && digest === computeFullSha256(currVal);
-  };
-
-  let activePartialKey: string | null = null;
-  if (prevPartial) {
-    const currVal = currGroups.get(prevPartial.key);
-    if (currVal !== undefined && prevPartial.sentOffset < currVal.length) {
-      const sameTarget =
-        prevPartial.fullText !== undefined
-          ? currVal === prevPartial.fullText
-          : prevPartial.textHash !== undefined && computeFullSha256(currVal) === prevPartial.textHash;
-      if (sameTarget) {
-        activePartialKey = prevPartial.key;
-      }
-    }
-  }
-
-  const effectiveDirtyKeys = new Set<string>(prevState.dirtyKeys ?? []);
-  if (prevPartial && activePartialKey === null) {
-    effectiveDirtyKeys.add(prevPartial.key);
-  }
-
-  type DeltaOp =
-    | {
-        readonly kind: 'upsert';
-        readonly key: string;
-        readonly hadPriorOutput: boolean;
-        readonly currVal: string;
-        readonly continueOffset: number | null;
-      }
-    | { readonly kind: 'remove'; readonly key: string };
-
-  const ops: DeltaOp[] = [];
-  const seenRemoved = new Set<string>();
-  const allKnownKeys = new Set<string>([
-    ...prevGroups.keys(),
-    ...prevGroupDigests.keys(),
-    ...currGroups.keys(),
-    ...effectiveDirtyKeys,
-  ]);
-
-  // 1) Schedule removals first so revoked sections (including abandoned partials) are never starved
-  // behind a new oversized section.
-  for (const key of prevGroups.keys()) {
-    if (!currGroups.has(key)) {
-      seenRemoved.add(key);
-      ops.push({ kind: 'remove', key });
-    }
-  }
-  for (const key of prevGroupDigests.keys()) {
-    if (!currGroups.has(key) && !seenRemoved.has(key)) {
-      seenRemoved.add(key);
-      ops.push({ kind: 'remove', key });
-    }
-  }
-  for (const key of effectiveDirtyKeys) {
-    if (!currGroups.has(key) && !seenRemoved.has(key)) {
-      seenRemoved.add(key);
-      ops.push({ kind: 'remove', key });
-    }
-  }
-
-  // 2) Continue an unchanged in-flight partial section before starting new upserts.
-  if (activePartialKey !== null && prevPartial) {
-    const currVal = currGroups.get(activePartialKey)!;
-    ops.push({
-      kind: 'upsert',
-      key: activePartialKey,
-      hadPriorOutput: true,
-      currVal,
-      continueOffset: prevPartial.sentOffset,
-    });
-  }
-
-  // 3) Upsert added, changed, or previously dirty sections.
-  for (const [key, currVal] of currGroups.entries()) {
-    if (key === activePartialKey) continue;
-    const isDirty = effectiveDirtyKeys.has(key);
-    if (!matchesPrevGroup(key, currVal) || isDirty) {
-      ops.push({
-        kind: 'upsert',
-        key,
-        hadPriorOutput: hasPrevGroup(key) || isDirty,
-        currVal,
-        continueOffset: null,
-      });
-    }
-  }
-
-  if (ops.length === 0) {
-    const nextState: SystemPromptSyncState = {
-      groups: new Map(currGroups),
-      groupDigests: new Map<string, string>(),
-      partial: null,
-      dirtyKeys: new Set<string>(),
-      sectionOrder: extractSectionOrderDigests(current),
-    };
-    return { deltaText: '', appliedSystemText: current, nextState, complete: true };
-  }
-
-  const budget = Math.max(0, maxChars);
-  if (budget === 0) {
-    return {
-      deltaText: '',
-      appliedSystemText: serializeSectionGroups(prevGroups),
-      nextState: prevState,
-      complete: false,
-    };
-  }
-
-  const contSuffix = '\n... (待续)';
-  const replacePrefix = '[已更新段落，请以以下完整内容为准]\n';
-  const contHeaderPrefix = '[续传段落] ';
-  const bareContHeader = '[续传段落]\n';
-  const nextGroups = new Map(prevGroups);
-  const nextGroupDigests = new Map(prevGroupDigests);
-  const nextDirtyKeys = new Set(effectiveDirtyKeys);
-  const nextOrder = prevState.sectionOrder ? [...prevState.sectionOrder] : undefined;
-  const recordOrderRemove = (key: string) => {
-    if (!nextOrder) return;
-    const digest = computeFullSha256(key);
-    for (let idx = nextOrder.length - 1; idx >= 0; idx -= 1) {
-      if (nextOrder[idx] === digest) nextOrder.splice(idx, 1);
-    }
-  };
-  const recordOrderEmit = (key: string) => {
-    if (!nextOrder) return;
-    const digest = computeFullSha256(key);
-    if (!nextOrder.includes(digest)) {
-      nextOrder.push(digest);
-    }
-  };
-  let nextPartial: SystemPromptPartialProgress | null =
-    activePartialKey !== null && prevPartial ? prevPartial : null;
-  const deltaParts: string[] = [];
-  let deltaLen = 0;
-  let allOpsComplete = true;
-
-  for (const op of ops) {
-    const sep = deltaParts.length > 0 ? 2 : 0;
-
-    if (op.kind === 'remove') {
-      const piece = buildRemoveNotice(op.key, budget, allKnownKeys);
-      if (piece === null) {
-        allOpsComplete = false;
-        break;
-      }
-      if (deltaParts.length > 0 && deltaLen + sep + piece.length > budget) {
-        allOpsComplete = false;
-        break;
-      }
-      deltaParts.push(piece);
-      deltaLen += sep + piece.length;
-      nextGroups.delete(op.key);
-      nextGroupDigests.delete(op.key);
-      nextDirtyKeys.delete(op.key);
-      recordOrderRemove(op.key);
-      if (nextPartial?.key === op.key) nextPartial = null;
-      continue;
-    }
-
-    const { key, hadPriorOutput, currVal, continueOffset } = op;
-
-    if (continueOffset !== null) {
-      const rawLabel = key === PLAIN_SECTION_KEY ? '前置系统上下文' : key;
-      const remaining = currVal.slice(continueOffset);
-      const preferredLabel = sliceCodePointSafe(rawLabel, 80);
-      let contHeader = preferredLabel.length > 0 ? `${contHeaderPrefix}${preferredLabel}\n` : bareContHeader;
-      let fullPiece = contHeader + remaining;
-
-      if (fullPiece.length > budget) {
-        const maxLabelForFull = budget - contHeaderPrefix.length - 1 - remaining.length;
-        if (maxLabelForFull >= 1) {
-          const shrunk = sliceCodePointSafe(rawLabel, Math.min(80, maxLabelForFull));
-          contHeader = shrunk.length > 0 ? `${contHeaderPrefix}${shrunk}\n` : bareContHeader;
-          fullPiece = contHeader + remaining;
-        } else if (bareContHeader.length + remaining.length <= budget) {
-          contHeader = bareContHeader;
-          fullPiece = contHeader + remaining;
-        }
-      }
-
-      if (fullPiece.length <= budget) {
-        if (deltaParts.length > 0 && deltaLen + sep + fullPiece.length > budget) {
-          allOpsComplete = false;
-          break;
-        }
-        deltaParts.push(fullPiece);
-        deltaLen += sep + fullPiece.length;
-        nextGroups.set(key, currVal);
-        nextGroupDigests.delete(key);
-        nextDirtyKeys.delete(key);
-        recordOrderEmit(key);
-        nextPartial = null;
-        continue;
-      }
-
-      if (deltaParts.length > 0) {
-        allOpsComplete = false;
-        break;
-      }
-
-      // Reserve at least the exact UTF-16 code-unit length of the next code point (e.g. 2 for emoji)
-      // so tight budgets never waste room on a header label and stall before a surrogate pair.
-      const minBodyUnits = firstCodePointLength(remaining);
-      const maxLabelWithPrefix = budget - contHeaderPrefix.length - 1 - contSuffix.length - minBodyUnits;
-      if (maxLabelWithPrefix >= 1) {
-        const balancedLabel = Math.min(80, Math.max(1, Math.floor((maxLabelWithPrefix + minBodyUnits) / 2)));
-        const shrunkLabel = sliceCodePointSafe(rawLabel, Math.min(balancedLabel, maxLabelWithPrefix));
-        contHeader = shrunkLabel.length > 0 ? `${contHeaderPrefix}${shrunkLabel}\n` : bareContHeader;
-      } else {
-        contHeader = bareContHeader;
-      }
-
-      const avail = budget - contHeader.length - contSuffix.length;
-      const chunk = avail > 0 ? sliceCodePointSafe(remaining, avail) : '';
-      if (chunk.length === 0) {
-        allOpsComplete = false;
-        break;
-      }
-
-      const nextOffset = continueOffset + chunk.length;
-      deltaParts.push(contHeader + chunk + contSuffix);
-      deltaLen = deltaParts[0].length;
-      nextPartial = { key, fullText: currVal, sentOffset: nextOffset };
-      nextDirtyKeys.delete(key);
-      recordOrderEmit(key);
-      allOpsComplete = false;
-      break;
-    }
-
-    const headerPrefix = hadPriorOutput ? replacePrefix : '';
-    const fullPiece = headerPrefix + currVal;
-    if (fullPiece.length <= budget) {
-      if (deltaParts.length > 0 && deltaLen + sep + fullPiece.length > budget) {
-        allOpsComplete = false;
-        break;
-      }
-      deltaParts.push(fullPiece);
-      deltaLen += sep + fullPiece.length;
-      nextGroups.set(key, currVal);
-      nextGroupDigests.delete(key);
-      nextDirtyKeys.delete(key);
-      recordOrderEmit(key);
-      if (nextPartial?.key === key) nextPartial = null;
-      continue;
-    }
-
-    if (deltaParts.length > 0) {
-      allOpsComplete = false;
-      break;
-    }
-
-    const avail = budget - headerPrefix.length - contSuffix.length;
-    const chunk = avail > 0 ? sliceCodePointSafe(currVal, avail) : '';
-    if (chunk.length === 0) {
-      allOpsComplete = false;
-      break;
-    }
-
-    deltaParts.push(headerPrefix + chunk + contSuffix);
-    deltaLen = deltaParts[0].length;
-    nextPartial = { key, fullText: currVal, sentOffset: chunk.length };
-    nextDirtyKeys.delete(key);
-    recordOrderEmit(key);
-    allOpsComplete = false;
-    break;
-  }
-
-  if (deltaParts.length === 0) {
-    return {
-      deltaText: '',
-      appliedSystemText: serializeSectionGroups(prevGroups),
-      nextState: prevState,
-      complete: false,
-    };
-  }
-
-  const nextState: SystemPromptSyncState = allOpsComplete
-    ? {
-        groups: new Map(currGroups),
-        groupDigests: new Map<string, string>(),
-        partial: null,
-        dirtyKeys: new Set<string>(),
-        sectionOrder: extractSectionOrderDigests(current),
-      }
-    : {
-        groups: nextGroups,
-        groupDigests: nextGroupDigests,
-        partial: nextPartial,
-        dirtyKeys: nextDirtyKeys,
-        ...(nextOrder ? { sectionOrder: nextOrder } : {}),
-      };
-
-  return {
-    deltaText: deltaParts.join('\n\n'),
-    appliedSystemText: allOpsComplete ? current : serializeSectionGroups(nextGroups),
-    nextState,
-    complete: allOpsComplete,
-  };
-}
-
-/**
- * Compute only the added/changed/removed sections between two cleaned DSH system prompts so warm
- * turns propagate dynamic environment-notes / SSH / MCP-purpose / OAuth updates without
- * re-sending the unchanged base system prompt.
- */
-export function diffSystemPromptSections(previous: string, current: string): string {
-  return computeSystemPromptDelta(previous, current).deltaText;
-}
-
-export function formatTranscriptHistory(
-  messages: readonly Record<string, unknown>[],
-  maxChars = ACP_LEAD_MAX_TRANSCRIPT_REPLAY_CHARS,
-): string {
-  const budget = Math.max(0, maxChars);
-  if (budget === 0) return '';
-  const entries: string[] = [];
-  for (const msg of messages) {
-    const role = typeof msg.role === 'string' ? msg.role : '';
-    if (role === 'system') continue;
-    const text = extractTextFromParts(msg.content);
-    if (!text.trim()) continue;
-    const tag = role === 'assistant' ? 'Assistant' : role === 'tool' ? 'ToolResult' : 'User';
-    entries.push(`[${tag}]\n${text}`);
-  }
-  if (entries.length === 0) return '';
-  const full = entries.join('\n\n');
-  if (full.length <= budget) return full;
-
-  const omissionNotice = (omitted: number) => `[已省略较早的 ${omitted} 条历史消息以控制上下文开销]`;
-  const truncSuffix = '\n... (已截断)';
-  let total = 0;
-  const kept: string[] = [];
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const entry = entries[i];
-    const sep = kept.length > 0 ? 2 : 0;
-    const notice = i > 0 ? omissionNotice(i) : '';
-    const noticeBudget = i > 0 ? notice.length + 2 : 0;
-    if (total + sep + entry.length + noticeBudget <= budget) {
-      kept.push(entry);
-      total += sep + entry.length;
-      continue;
-    }
-    if (kept.length === 0) {
-      if (i > 0) {
-        if (budget < notice.length) {
-          return sliceCodePointSafe(notice, budget);
-        }
-        if (budget <= noticeBudget) {
-          return notice;
-        }
-      }
-      const bodyBudget = budget - noticeBudget;
-      const truncated =
-        bodyBudget > truncSuffix.length
-          ? sliceCodePointSafe(entry, bodyBudget - truncSuffix.length).trimEnd() + truncSuffix
-          : sliceCodePointSafe(entry, bodyBudget);
-      kept.push(truncated);
-      if (i > 0) kept.push(notice);
-    } else {
-      const nextNotice = omissionNotice(i + 1);
-      if (total + 2 + nextNotice.length <= budget) {
-        kept.push(nextNotice);
-      }
-    }
-    break;
-  }
-  return kept.reverse().join('\n\n');
-}
-
 function toPendingView(latch: AcpPermissionLatch | null): AcpLeadPendingPermission | null {
   if (!latch || latch.isSettled) return null;
   return {
@@ -1829,39 +347,6 @@ function toPendingView(latch: AcpPermissionLatch | null): AcpLeadPendingPermissi
     detail: latch.view.detail,
     kind: latch.view.kind,
     hardguard: latch.view.hardguard,
-  };
-}
-
-function normalizeTokenInt(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? Math.round(value)
-    : undefined;
-}
-
-export function buildAcpUsageChunk(usage: AcpUsageInfo): Record<string, unknown> | null {
-  const inputTokens = normalizeTokenInt(usage.inputTokens) ?? 0;
-  const outputTokens = normalizeTokenInt(usage.outputTokens) ?? 0;
-  const totalTokens = normalizeTokenInt(usage.totalTokens);
-  const cacheReadTokens = normalizeTokenInt(usage.cachedReadTokens);
-  const cacheWriteTokens = normalizeTokenInt(usage.cachedWriteTokens);
-  const reasoningTokens = normalizeTokenInt(usage.thoughtTokens);
-  const hasNonZero =
-    inputTokens > 0 ||
-    outputTokens > 0 ||
-    (totalTokens !== undefined && totalTokens > 0) ||
-    (cacheReadTokens !== undefined && cacheReadTokens > 0) ||
-    (cacheWriteTokens !== undefined && cacheWriteTokens > 0) ||
-    (reasoningTokens !== undefined && reasoningTokens > 0);
-  if (!hasNonZero) {
-    return null;
-  }
-  return {
-    inputTokens,
-    outputTokens,
-    ...(totalTokens !== undefined ? { totalTokens } : {}),
-    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
-    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
   };
 }
 
@@ -1878,6 +363,45 @@ function readSessionEvents(session: unknown): readonly Record<string, unknown>[]
     if (rec) out.push(rec);
   }
   return out;
+}
+
+function findInheritedCutIndex(events: readonly Record<string, unknown>[]): number {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    if (events[i].type === 'session/end-seed' && asObject(events[i].data)?.inherited === true) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function isInheritedSessionRecord(
+  session: unknown,
+  sessionId: string,
+  ev: Record<string, unknown>,
+  index: number,
+  inheritedCutIndex: number,
+  data: Record<string, unknown> | null,
+): boolean {
+  if (typeof data?.sessionId === 'string' && data.sessionId.length > 0 && data.sessionId !== sessionId) {
+    return true;
+  }
+  const sessionObj = asObject(session);
+  if (
+    typeof sessionObj?.isOwnSeq === 'function' &&
+    typeof ev.seq === 'number' &&
+    !(sessionObj.isOwnSeq as (seq: number) => boolean).call(sessionObj, ev.seq)
+  ) {
+    return true;
+  }
+  if (
+    typeof sessionObj?.inheritedEventCount === 'number' &&
+    Number.isFinite(sessionObj.inheritedEventCount) &&
+    sessionObj.inheritedEventCount > 0 &&
+    (typeof ev.seq === 'number' ? ev.seq < sessionObj.inheritedEventCount : index < sessionObj.inheritedEventCount)
+  ) {
+    return true;
+  }
+  return inheritedCutIndex >= 0 && index < inheritedCutIndex;
 }
 
 function sessionHasStarted(session: unknown): boolean {
@@ -1903,10 +427,7 @@ function findLastLeadHandoff(session: unknown): { readonly direction: 'enter' | 
 export function createAcpLeadService(deps: AcpLeadServiceDeps) {
   const { ctx, store } = deps;
   const flushIntervalMs = deps.flushIntervalMs ?? ACP_FLUSH_INTERVAL_MS;
-  const idleConnectionTtlMs = deps.idleConnectionTtlMs ?? ACP_LEAD_IDLE_TTL_MS;
-  const childIdleConnectionTtlMs = deps.childIdleConnectionTtlMs ?? ACP_LEAD_CHILD_IDLE_TTL_MS;
-  const maxLiveProcesses = Math.max(1, deps.maxLiveProcesses ?? ACP_LEAD_MAX_LIVE_PROCESSES);
-  const maxSessionsPerProcess = Math.max(1, deps.maxSessionsPerProcess ?? ACP_LEAD_MAX_SESSIONS_PER_PROCESS);
+  const steerCancelSettleTimeoutMs = deps.steerCancelSettleTimeoutMs ?? ACP_STEER_CANCEL_SETTLE_TIMEOUT_MS;
   let resolvedAppendRecord: ((session: unknown, type: string, data: unknown) => unknown) | null = deps.appendRecord ?? null;
   const loadAppendRecord = createAppendPluginRecordLoader(ctx, deps.appendRecord as never);
 
@@ -1922,22 +443,48 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
   const cachedContextWindowByAgent = new Map<string, { readonly contextWindow: number; readonly updatedAt: number }>();
   const sessionOpChains = new Map<string, Promise<unknown>>();
   const activeBridges = new Set<AcpMcpBridgeHandle>();
-  const processPool = new Set<SharedProcessEntry>();
-  const startingProcesses = new Map<string, PendingProcessStart>();
   const streamSubscribers = new Set<() => void>();
   let globalRevision = 0;
   let broadcastTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
 
+  const {
+    acquireSharedProcess,
+    retireSharedProcessEntry,
+    closeSharedProcessEntry,
+    raceWithAbort,
+    clearIdleTimer,
+    armIdleTimer,
+    invalidateAgent: invalidatePoolAgent,
+    dispose: disposeProcessPool,
+  } = createAcpLeadProcessPool({
+    idleConnectionTtlMs: deps.idleConnectionTtlMs,
+    childIdleConnectionTtlMs: deps.childIdleConnectionTtlMs,
+    maxLiveProcesses: deps.maxLiveProcesses,
+    maxSessionsPerProcess: deps.maxSessionsPerProcess,
+    getProfileDir: () => store.getProfileDir(),
+    getLaunchEnvironment: () => deps.launchEnvironment
+      ?? (typeof ctx?.get === 'function'
+        ? (ctx.get('launchEnvironment' as never) as AcpLaunchEnvironment | undefined)
+        : undefined),
+    getSession: (sessionId) => sessions.get(sessionId),
+    closeSessionConnection,
+    onUnexpectedClose(state) {
+      state.status = 'disconnected';
+      void closeSessionConnection(state);
+      scheduleNotify(true);
+    },
+  });
+
   const eventHost = ctx as unknown as {
-    on?: (
-      name: string,
-      listener: (payload: unknown, next?: () => Promise<unknown>) => Promise<unknown>,
-    ) => () => void;
+    on?: {
+      (name: 'agent/pre-step', listener: (payload: unknown, next?: () => Promise<unknown>) => Promise<unknown>): () => void;
+      (name: 'session/event', listener: (session: unknown, event: unknown) => void): () => void;
+    };
   };
   const disposePreStep = typeof eventHost?.on === 'function'
     ? eventHost.on('agent/pre-step', async (payload: unknown, next?: () => Promise<unknown>) => {
-        const decision = typeof next === 'function' ? await next() : undefined;
+        let decision = typeof next === 'function' ? await next() : undefined;
         if (disposed) return decision;
         const decisionObj = asObject(decision);
         if (!decisionObj || decisionObj.kind === 'reject') return decision;
@@ -1946,7 +493,28 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         if (signal?.aborted) return decision;
         const step = typeof payloadObj?.step === 'number' ? payloadObj.step : undefined;
         const claimedMessages = Array.isArray(payloadObj?.messages) ? payloadObj.messages : [];
-        const decisionMessages = Array.isArray(decisionObj.messages) ? decisionObj.messages : null;
+        let decisionMessages: unknown[] | null = Array.isArray(decisionObj.messages) ? decisionObj.messages : null;
+        const dshAgent = payloadObj?.agent;
+        const dshSession = asObject(dshAgent)?.session;
+        if (!dshSession) return decision;
+        const sessionId = extractSessionId(dshSession);
+        const injected = sessions.get(sessionId)?.injectedSteerMessageIds;
+        if (decisionMessages && injected?.size) {
+          const isInjected = (message: unknown) => {
+            const id = asObject(message)?.id;
+            return typeof id === 'string' && injected.has(id);
+          };
+          const allClaimedInjected = claimedMessages.length > 0 && claimedMessages.every(isInjected);
+          const remaining = allClaimedInjected ? [] : decisionMessages.filter((message) => !isInjected(message));
+          for (const message of [...claimedMessages, ...decisionMessages]) {
+            const id = asObject(message)?.id;
+            if (typeof id === 'string') injected.delete(id);
+          }
+          if (remaining.length !== decisionMessages.length) {
+            decisionMessages = remaining;
+            decision = { ...decisionObj, messages: remaining };
+          }
+        }
         if (decisionMessages && decisionMessages.length === 0 && (step === 1 || claimedMessages.length > 0)) {
           return decision;
         }
@@ -1954,11 +522,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         const provider = typeof selection?.provider === 'string' ? selection.provider : '';
         const modelId = typeof selection?.model === 'string' ? selection.model.trim() : '';
         if (provider !== ACP_LEAD_PROVIDER || !modelId) return decision;
-
-        const dshAgent = payloadObj?.agent;
-        const dshSession = asObject(dshAgent)?.session;
-        if (!dshSession) return decision;
-        const sessionId = extractSessionId(dshSession);
 
         await ensureAppendRecord();
         if (disposed || signal?.aborted) return decision;
@@ -2084,6 +647,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       status: 'idle',
       summary: '',
       steps: [],
+      seenStepIds: new Set<string>(),
       plan: [],
       configOptions: {},
       discoveredOptions: [],
@@ -2105,19 +669,20 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       historySynced: false,
       hasCommittedInitialSync: false,
       needsReconnectReminder: false,
-      lastSyncedSystemState: null,
       lastSyncedSystemHash: null,
-      lastSyncedSystemComplete: false,
       lastSyncedTeamEnabled: null,
       lastSentMessageCount: 0,
       lastSentMessageId: null,
+      injectedSteerMessageIds: new Set(),
       turnCount: 0,
       turnEpoch: 0,
       handoffEpoch: 0,
       turnActive: false,
       configUpdateActive: 0,
+      staleAfterTurn: false,
       isChildSession: false,
       pendingLatch: null,
+      pendingClose: null,
       permissionChain: Promise.resolve(),
       lastDurableFlushAt: 0,
       durableTimer: null,
@@ -2139,16 +704,16 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     state.acpSessionId = null;
     state.acpSessionAgentId = null;
     state.acpSessionCwd = null;
+    state.seenStepIds.clear();
     state.contextUsage = null;
     state.historySynced = false;
     state.hasCommittedInitialSync = false;
     state.needsReconnectReminder = false;
-    state.lastSyncedSystemState = null;
     state.lastSyncedSystemHash = null;
-    state.lastSyncedSystemComplete = false;
     state.lastSyncedTeamEnabled = null;
     state.lastSentMessageCount = 0;
     state.lastSentMessageId = null;
+    state.injectedSteerMessageIds.clear();
   }
 
   function hydrateFromAgent(agent: unknown): InternalLeadSession {
@@ -2160,66 +725,68 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
 
     if (!existing) {
       const events = readSessionEvents(session);
+      const inheritedCutIndex = findInheritedCutIndex(events);
       for (let i = events.length - 1; i >= 0; i -= 1) {
         const ev = events[i];
         if (ev.type !== ACP_LEAD_RECORD_STATE) continue;
         const data = asObject(ev.data);
         if (!data) continue;
+        const inherited = isInheritedSessionRecord(session, sessionId, ev, i, inheritedCutIndex, data);
         state.active = data.active === true;
         state.agentId = typeof data.agentId === 'string' ? data.agentId : null;
         state.agentName = typeof data.agentName === 'string' ? data.agentName : null;
         state.emblem = typeof data.emblem === 'string' ? data.emblem : null;
-        state.acpSessionId = typeof data.acpSessionId === 'string' ? data.acpSessionId : null;
-        state.acpSessionAgentId = state.agentId;
-        state.acpSessionCwd = typeof data.acpSessionCwd === 'string' ? data.acpSessionCwd : null;
-        if (typeof data.hasCommittedInitialSync === 'boolean') {
-          state.hasCommittedInitialSync = data.hasCommittedInitialSync;
-        } else if (state.acpSessionId) {
-          // Legacy records (0.5.3 / 0.5.4-3) lacked hasCommittedInitialSync, and legacy text-only
-          // cancelled vs completed turns produce indistinguishable session events. Require an
-          // explicit matching ACP_PLUGIN_RECORD_END with status === 'done' to distinguish a
-          // committed turn; otherwise fail closed to a one-time initial resync.
-          state.hasCommittedInitialSync = events.some((candidate) => {
-            if (candidate.type !== ACP_PLUGIN_RECORD_END) return false;
-            const endData = asObject(candidate.data);
-            return endData?.acpSessionId === state.acpSessionId && endData?.status === 'done';
-          });
-        } else {
-          state.hasCommittedInitialSync = false;
-        }
-        const hydratedBaseline = deserializeSystemSyncBaseline(data.systemSyncBaseline);
-        if (hydratedBaseline) {
-          state.lastSyncedSystemState = hydratedBaseline.state;
-          state.lastSyncedSystemHash = hydratedBaseline.hash;
-          state.lastSyncedSystemComplete = hydratedBaseline.complete;
-        }
-        if (typeof data.lastSyncedTeamEnabled === 'boolean') {
-          state.lastSyncedTeamEnabled = data.lastSyncedTeamEnabled;
-        }
         state.configOptions = asObject(data.configOptions)
           ? { ...(data.configOptions as AcpConfigOptions) }
           : {};
         state.nativeFallbackSelection = normalizeNativeSelection(data.nativeFallbackSelection);
-        state.contextUsage = normalizeAcpContextUsage(data.contextUsage) ?? null;
-        const hydratedUpdatedAt = typeof data.updatedAt === 'number' && Number.isFinite(data.updatedAt) && data.updatedAt > 0
-          ? data.updatedAt
-          : 0;
-        if (hydratedUpdatedAt > 0) {
-          state.updatedAt = hydratedUpdatedAt;
-        }
-        if (state.agentId && state.contextUsage) {
-          const hydratedWindow = normalizeAdapterContextWindow(state.contextUsage.size);
-          if (hydratedWindow !== undefined) {
-            const prev = cachedContextWindowByAgent.get(state.agentId);
-            if (
-              !prev
-              || hydratedUpdatedAt > prev.updatedAt
-              || (hydratedUpdatedAt === prev.updatedAt && hydratedWindow > prev.contextWindow)
-            ) {
-              cachedContextWindowByAgent.set(state.agentId, {
-                contextWindow: hydratedWindow,
-                updatedAt: hydratedUpdatedAt,
-              });
+        if (!inherited) {
+          state.acpSessionId = typeof data.acpSessionId === 'string' ? data.acpSessionId : null;
+          state.acpSessionAgentId = state.agentId;
+          state.acpSessionCwd = typeof data.acpSessionCwd === 'string' ? data.acpSessionCwd : null;
+          if (typeof data.hasCommittedInitialSync === 'boolean') {
+            state.hasCommittedInitialSync = data.hasCommittedInitialSync;
+          } else if (state.acpSessionId) {
+            // Legacy records (0.5.3 / 0.5.4-3) lacked hasCommittedInitialSync, and legacy text-only
+            // cancelled vs completed turns produce indistinguishable session events. Require an
+            // explicit matching ACP_PLUGIN_RECORD_END with status === 'done' to distinguish a
+            // committed turn; otherwise fail closed to a one-time initial resync.
+            state.hasCommittedInitialSync = events.some((candidate, idx) => {
+              if (candidate.type !== ACP_PLUGIN_RECORD_END) return false;
+              const endData = asObject(candidate.data);
+              if (!endData || isInheritedSessionRecord(session, sessionId, candidate, idx, inheritedCutIndex, endData)) {
+                return false;
+              }
+              return endData.acpSessionId === state.acpSessionId && endData.status === 'done';
+            });
+          } else {
+            state.hasCommittedInitialSync = false;
+          }
+          state.lastSyncedSystemHash = deserializeSystemSyncBaseline(data.systemSyncBaseline);
+          if (typeof data.lastSyncedTeamEnabled === 'boolean') {
+            state.lastSyncedTeamEnabled = data.lastSyncedTeamEnabled;
+          }
+          state.contextUsage = normalizeAcpContextUsage(data.contextUsage) ?? null;
+          const hydratedUpdatedAt = typeof data.updatedAt === 'number' && Number.isFinite(data.updatedAt) && data.updatedAt > 0
+            ? data.updatedAt
+            : 0;
+          if (hydratedUpdatedAt > 0) {
+            state.updatedAt = hydratedUpdatedAt;
+          }
+          if (state.agentId && state.contextUsage) {
+            const hydratedWindow = normalizeAdapterContextWindow(state.contextUsage.size);
+            if (hydratedWindow !== undefined) {
+              const prev = cachedContextWindowByAgent.get(state.agentId);
+              if (
+                !prev
+                || hydratedUpdatedAt > prev.updatedAt
+                || (hydratedUpdatedAt === prev.updatedAt && hydratedWindow > prev.contextWindow)
+              ) {
+                cachedContextWindowByAgent.set(state.agentId, {
+                  contextWindow: hydratedWindow,
+                  updatedAt: hydratedUpdatedAt,
+                });
+              }
             }
           }
         }
@@ -2281,10 +848,10 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     }
   }
 
-  async function appendRecordSafe(session: unknown, type: string, data: unknown): Promise<number | null> {
+  async function appendRecordSafe(session: unknown, type: string, data: unknown, canAppend?: () => boolean): Promise<number | null> {
     if (!session || disposed) return null;
     const fn = await ensureAppendRecord();
-    if (!fn || disposed) return null;
+    if (!fn || disposed || canAppend?.() === false) return null;
     return appendRecordWithFn(fn, session, type, data);
   }
 
@@ -2311,11 +878,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
   }
 
   function buildStateRecordPayload(state: InternalLeadSession): Record<string, unknown> {
-    const systemSyncBaseline = serializeSystemSyncBaseline(
-      state.lastSyncedSystemState,
-      state.lastSyncedSystemHash,
-      state.lastSyncedSystemComplete,
-    );
+    const systemSyncBaseline = serializeSystemSyncBaseline(state.lastSyncedSystemHash);
     return {
       sessionId: state.sessionId,
       active: state.active,
@@ -2342,9 +905,9 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     return appendRecordWithFn(fn, session, ACP_LEAD_RECORD_STATE, buildStateRecordPayload(state));
   }
 
-  function appendStateRecord(session: unknown, state: InternalLeadSession): Promise<number | null> {
+  function appendStateRecord(session: unknown, state: InternalLeadSession, canAppend?: () => boolean): Promise<number | null> {
     if (disposed) return Promise.resolve(null);
-    return appendRecordSafe(session, ACP_LEAD_RECORD_STATE, buildStateRecordPayload(state));
+    return appendRecordSafe(session, ACP_LEAD_RECORD_STATE, buildStateRecordPayload(state), canAppend);
   }
 
   function flushDurableProgress(
@@ -2412,39 +975,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     }
   }
 
-  function clearIdleTimer(state: InternalLeadSession): void {
-    if (state.idleTimer) {
-      clearTimeout(state.idleTimer);
-      state.idleTimer = null;
-    }
-  }
-
-  function armIdleTimer(state: InternalLeadSession): void {
-    clearIdleTimer(state);
-    if (disposed || state.turnActive || state.configUpdateActive > 0 || !state.conn) return;
-    const ttlMs = state.isChildSession ? childIdleConnectionTtlMs : idleConnectionTtlMs;
-    if (!Number.isFinite(ttlMs) || ttlMs <= 0) return;
-    state.idleTimer = setTimeout(() => {
-      state.idleTimer = null;
-      if (disposed || state.turnActive || state.configUpdateActive > 0 || !state.conn) return;
-      void closeSessionConnection(state);
-    }, ttlMs);
-    state.idleTimer.unref?.();
-  }
-
-  function closeSharedProcessEntry(entry: SharedProcessEntry): Promise<void> {
-    if (entry.closing) {
-      return entry.conn.close().catch(() => undefined);
-    }
-    entry.closing = true;
-    processPool.delete(entry);
-    entry.disposeCloseListener?.();
-    entry.disposeCloseListener = null;
-    entry.activeSessions.clear();
-    return entry.conn.close().catch(() => undefined);
-  }
-
-  async function closeSessionConnection(state: InternalLeadSession): Promise<void> {
+  async function closeSessionConnection(state: InternalLeadSession, retireSharedEntry = false): Promise<void> {
     clearIdleTimer(state);
     if (state.durableTimer) {
       clearTimeout(state.durableTimer);
@@ -2467,10 +998,14 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     state.connCwd = null;
     state.connAcpSessionId = null;
     state.appliedConfigSignature = null;
+    state.staleAfterTurn = false;
     state.historySynced = false;
     state.needsReconnectReminder = Boolean(state.acpSessionId);
     state.lastSentMessageCount = 0;
     state.lastSentMessageId = null;
+    if (!bridge && !entry && !conn) {
+      return state.pendingClose ?? Promise.resolve();
+    }
     const ops: Promise<unknown>[] = [];
     if (bridge) {
       activeBridges.delete(bridge);
@@ -2479,247 +1014,33 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     if (entry) {
       entry.activeSessions.delete(state.sessionId);
       entry.lastUsedAt = Date.now();
+      if (retireSharedEntry) {
+        retireSharedProcessEntry(entry);
+      }
       if (entry.activeSessions.size === 0) {
         ops.push(closeSharedProcessEntry(entry));
       } else if (conn?.isAlive && conn.capabilities.closeSession && acpSessionId) {
-        ops.push(conn.closeSession(acpSessionId).catch(() => undefined));
+        const stillReferenced = [...sessions.values()].some(
+          (other) =>
+            other.sessionId !== state.sessionId &&
+            (other.acpSessionId === acpSessionId || other.connAcpSessionId === acpSessionId),
+        );
+        if (!stillReferenced) {
+          ops.push(conn.closeSession(acpSessionId).catch(() => undefined));
+        }
       }
     } else if (conn) {
       ops.push(conn.close().catch(() => undefined));
     }
-    await Promise.allSettled(ops);
-  }
-
-  function isProcessEntryIdle(entry: SharedProcessEntry): boolean {
-    for (const sid of entry.activeSessions) {
-      const s = sessions.get(sid);
-      if (s?.turnActive || (s?.configUpdateActive ?? 0) > 0) return false;
-    }
-    return true;
-  }
-
-  let evictionChain: Promise<void> = Promise.resolve();
-
-  function evictIdleProcessesIfNeeded(extraSlots = 0): Promise<void> {
-    const run = evictionChain.then(async () => {
-      while (true) {
-        const liveEntries = [...processPool].filter((entry) => !entry.closing && entry.conn.isAlive);
-        const pendingSlots = Math.max(1, startingProcesses.size + extraSlots);
-        if (liveEntries.length + pendingSlots <= maxLiveProcesses) return;
-        const idleCandidates = liveEntries
-          .filter((entry) => isProcessEntryIdle(entry))
-          .sort((a, b) => {
-            const aEmpty = a.activeSessions.size === 0 ? 0 : 1;
-            const bEmpty = b.activeSessions.size === 0 ? 0 : 1;
-            if (aEmpty !== bEmpty) return aEmpty - bEmpty;
-            return a.lastUsedAt - b.lastUsedAt;
-          });
-        const victim = idleCandidates[0];
-        if (!victim) return;
-        const attachedIds = [...victim.activeSessions];
-        if (attachedIds.length === 0) {
-          await closeSharedProcessEntry(victim);
-        } else {
-          await Promise.allSettled(
-            attachedIds.map((sid) => {
-              const attached = sessions.get(sid);
-              if (!attached || attached.processEntry !== victim) {
-                victim.activeSessions.delete(sid);
-                return Promise.resolve();
-              }
-              return closeSessionConnection(attached);
-            }),
-          );
-          if (!victim.closing && victim.activeSessions.size === 0) {
-            await closeSharedProcessEntry(victim);
-          }
-        }
+    const prev = state.pendingClose;
+    let closePromise!: Promise<void>;
+    closePromise = Promise.allSettled([prev, ...ops]).then(() => {
+      if (state.pendingClose === closePromise) {
+        state.pendingClose = null;
       }
     });
-    evictionChain = run.catch(() => undefined);
-    return run;
-  }
-
-  function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (!signal) return promise;
-    if (signal.aborted) {
-      return Promise.reject(new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.'));
-    }
-    return new Promise<T>((resolve, reject) => {
-      const onAbort = () => {
-        reject(new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.'));
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      promise.then(
-        (val) => {
-          signal.removeEventListener('abort', onAbort);
-          resolve(val);
-        },
-        (err) => {
-          signal.removeEventListener('abort', onAbort);
-          reject(err);
-        },
-      );
-    });
-  }
-
-  function findReusableProcessEntry(poolKey: string): SharedProcessEntry | null {
-    let best: SharedProcessEntry | null = null;
-    for (const entry of processPool) {
-      if (entry.closing || !entry.conn.isAlive) continue;
-      if (entry.poolKey !== poolKey) continue;
-      if (entry.activeSessions.size >= maxSessionsPerProcess) continue;
-      if (!best || entry.activeSessions.size < best.activeSessions.size) {
-        best = entry;
-      }
-    }
-    return best;
-  }
-
-  async function acquireSharedProcess(
-    sessionId: string,
-    poolKey: string,
-    agentConfig: AcpAgentConfig,
-    resolvedPath: string,
-    cwd: string,
-    secrets: Record<string, string>,
-    signal?: AbortSignal,
-  ): Promise<SharedProcessEntry> {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const reusable = findReusableProcessEntry(poolKey);
-      if (reusable) {
-        reusable.activeSessions.add(sessionId);
-        reusable.lastUsedAt = Date.now();
-        return reusable;
-      }
-
-      const pending = startingProcesses.get(poolKey);
-      if (pending) {
-        pending.waiters += 1;
-        let settled = false;
-        try {
-          const entry = await raceWithAbort(pending.promise, signal);
-          settled = true;
-          if (!entry.closing && entry.conn.isAlive && entry.activeSessions.size < maxSessionsPerProcess) {
-            entry.activeSessions.add(sessionId);
-            entry.lastUsedAt = Date.now();
-            return entry;
-          }
-          continue;
-        } finally {
-          pending.waiters -= 1;
-          if (!settled && pending.waiters <= 0) {
-            pending.controller.abort();
-          }
-        }
-      }
-
-      if (disposed || signal?.aborted) {
-        throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
-      }
-
-      const startController = new AbortController();
-      const startPromise = (async (): Promise<SharedProcessEntry> => {
-        // Yield a microtask so pendingRecord is visible in startingProcesses before eviction counts capacity.
-        await Promise.resolve();
-        await evictIdleProcessesIfNeeded();
-        if (disposed || startController.signal.aborted) {
-          throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
-        }
-        const launchEnv = deps.launchEnvironment
-          ?? (typeof ctx?.get === 'function'
-            ? (ctx.get('launchEnvironment' as never) as AcpLaunchEnvironment | undefined)
-            : undefined);
-        const conn = new AcpClientConnection({
-          command: resolvedPath,
-          configuredCommand: agentConfig.command,
-          agentId: agentConfig.id,
-          profileDir: store.getProfileDir(),
-          args: agentConfig.args,
-          cwd,
-          env: agentConfig.env,
-          secrets,
-          ...(launchEnv ? { launchEnvironment: launchEnv } : {}),
-        });
-        await conn.start();
-        try {
-          if (disposed || startController.signal.aborted) {
-            throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
-          }
-          const init = await conn.initialize({ signal: startController.signal });
-          if (disposed || startController.signal.aborted) {
-            throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
-          }
-          const methodId = apiKeyMethod(init, secrets);
-          if (methodId) {
-            await conn.authenticate(methodId, undefined, startController.signal);
-            if (disposed || startController.signal.aborted) {
-              throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
-            }
-          }
-          const entry: SharedProcessEntry = {
-            poolKey,
-            agentId: agentConfig.id,
-            conn,
-            resolvedPath,
-            activeSessions: new Set<string>(),
-            lastUsedAt: Date.now(),
-            closing: false,
-            disposeCloseListener: null,
-          };
-          entry.disposeCloseListener = conn.addUnexpectedCloseListener(() => {
-            entry.closing = true;
-            processPool.delete(entry);
-            const attached = [...entry.activeSessions];
-            entry.activeSessions.clear();
-            for (const sid of attached) {
-              const s = sessions.get(sid);
-              if (!s || s.processEntry !== entry) continue;
-              if (!s.turnActive) {
-                s.status = 'disconnected';
-                void closeSessionConnection(s);
-                scheduleNotify(true);
-              }
-            }
-          });
-          processPool.add(entry);
-          return entry;
-        } catch (err) {
-          await conn.close().catch(() => undefined);
-          throw err;
-        }
-      })();
-
-      const pendingRecord: PendingProcessStart = {
-        promise: startPromise,
-        controller: startController,
-        waiters: 1,
-      };
-      startingProcesses.set(poolKey, pendingRecord);
-      startPromise.finally(() => {
-        if (startingProcesses.get(poolKey) === pendingRecord) {
-          startingProcesses.delete(poolKey);
-        }
-      }).catch(() => undefined);
-
-      let settled = false;
-      try {
-        const entry = await raceWithAbort(startPromise, signal);
-        settled = true;
-        if (!entry.closing && entry.conn.isAlive && entry.activeSessions.size < maxSessionsPerProcess) {
-          entry.activeSessions.add(sessionId);
-          entry.lastUsedAt = Date.now();
-          return entry;
-        }
-      } finally {
-        pendingRecord.waiters -= 1;
-        if (!settled && pendingRecord.waiters <= 0) {
-          pendingRecord.controller.abort();
-        }
-      }
-    }
-
-    throw new AcpLeadError('ACP_POOL_UNAVAILABLE', 'Unable to acquire an ACP process from the pool.');
+    state.pendingClose = closePromise;
+    return closePromise;
   }
 
   function resolveGlobalDefaultNative(): AcpLeadNativeModelRef | null {
@@ -2744,7 +1065,14 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
   }
 
   function pushStep(state: InternalLeadSession, step: AcpStepEntry): void {
-    pushBoundedStep(state.steps, step, ACP_MAX_STEPS);
+    pushBoundedStep(state.steps, step, ACP_MAX_STEPS, state.seenStepIds);
+  }
+
+  function resetSteps(state: InternalLeadSession, clearSeen = false): void {
+    state.steps = [];
+    if (clearSeen) {
+      state.seenStepIds.clear();
+    }
   }
 
   function extractReasoningSpec(
@@ -2989,7 +1317,13 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     rejectedImplicitIds?: Set<string>,
     mutatedRef?: { applied: boolean },
     signal?: AbortSignal,
+    isTurnDead?: () => boolean,
   ): Promise<void> {
+    const assertCurrent = () => {
+      if (disposed || signal?.aborted || isTurnDead?.()) {
+        throw new AcpLeadError('ACP_ABORTED', 'Lead config sync aborted.');
+      }
+    };
     const entries = Object.entries(desired);
     if (entries.length === 0) return;
     const sig = JSON.stringify([...entries].sort(([a], [b]) => a.localeCompare(b)));
@@ -3039,9 +1373,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       }
     };
     for (const [id, value] of orderedEntries) {
-      if (signal?.aborted) {
-        throw new AcpLeadError('ACP_ABORTED', 'Lead config sync aborted.');
-      }
+      assertCurrent();
       const opt = conn.getSessionDiscoveredOptions(acpSessionId).find((candidate) => candidate.id === id);
       const isImplicit = implicitKeys?.has(id) === true;
       if (isImplicit && conn.hasSessionConfigCatalogue(acpSessionId)) {
@@ -3070,10 +1402,12 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       try {
         const updated = await conn.setConfigOption(acpSessionId, id, value, undefined, opt?.fallbackKind ?? fallback, signal);
         if (mutatedRef) mutatedRef.applied = true;
+        assertCurrent();
         if (agentConfig && updated.length > 0) {
           captureDiscoveredOptions(state, agentConfig, state.connResolvedPath, updated, conn.capabilities, conn.protocolVersion, 'initial', dshAgent);
         }
       } catch (err) {
+        assertCurrent();
         if ((!strict || isImplicit) && err instanceof AcpProtocolError && (err.code === 'ACP_METHOD_NOT_FOUND' || err.code === 'ACP_RPC_-32602')) {
           if (isImplicit) {
             reconcileSkippedImplicit(id, value);
@@ -3092,7 +1426,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     conn: AcpClientConnection,
     agentDisplayName: string,
     state: InternalLeadSession,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    isTurnDead: () => boolean,
   ): Promise<AcpPromptBlock[]> {
     const blocks: AcpPromptBlock[] = [];
     if (!Array.isArray(parts)) return blocks;
@@ -3163,6 +1498,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         if (conn.capabilities.promptImage && typeof attachments?.readImage === 'function') {
           try {
             const stored = await attachments.readImage(ref, signal);
+            if (isTurnDead()) return blocks;
             const declaredMediaType = stored.ref?.mediaType
               ?? (typeof ref.mediaType === 'string' ? ref.mediaType : undefined);
             const mimeType = resolveImageMediaType(stored.data, declaredMediaType);
@@ -3170,6 +1506,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             blocks.push({ type: 'image', mimeType, data });
             continue;
           } catch (err) {
+            if (isTurnDead()) return blocks;
             const msg = sanitizeAcpDisplayText(err instanceof Error ? err.message : String(err), 120);
             const hostPath = resolveHostPath('image', ref);
             blocks.push({
@@ -3224,22 +1561,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
   }
 
   interface PromptSyncSnapshot {
-    readonly systemState: SystemPromptSyncState;
     readonly systemHash: string;
-    readonly systemComplete: boolean;
     readonly teamEnabled: boolean;
-  }
-
-  function collectCleanedSystemText(options: LeadGenerateOptions, messages: readonly Record<string, unknown>[]): string {
-    const sysTexts = messages
-      .filter((m) => m.role === 'system')
-      .map((m) => stripOfficialPtcAndDisclosureFromSystemPrompt(extractTextFromParts(m.content)))
-      .filter((t) => t.trim().length > 0);
-    if (typeof options.system === 'string' && options.system.trim()) {
-      const cleanedSystem = stripOfficialPtcAndDisclosureFromSystemPrompt(options.system);
-      if (cleanedSystem) sysTexts.unshift(cleanedSystem);
-    }
-    return sysTexts.join('\n\n').trim();
   }
 
   async function buildPromptBlocksForTurn(
@@ -3249,34 +1572,26 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     agentConfig: AcpAgentConfig,
     dshAgent: unknown,
     cwd: string,
+    isTurnDead: () => boolean,
   ): Promise<{ readonly blocks: AcpPromptBlock[]; readonly syncSnapshot: PromptSyncSnapshot }> {
     const blocks: AcpPromptBlock[] = [];
-    const messages = Array.isArray(options.messages) ? options.messages : [];
+    const messages = options.messages;
+    const assertCurrent = () => {
+      if (isTurnDead()) throw new AcpLeadError('ACP_ABORTED', 'Lead context assembly superseded or aborted.');
+    };
     const teamEnabled = isAgentTeamEnabled(ctx, dshAgent);
-    const cleanedSystemText = collectCleanedSystemText(options, messages);
-    const currentSystemHash = computeFullSha256(cleanedSystemText);
-    let nextSystemState: SystemPromptSyncState = createSystemPromptSyncState(cleanedSystemText);
-    let systemComplete = true;
+    const purposes = new Map<string, string>();
+    const cleaned = collectCleanedSystemText(options.system, messages, purposes);
+    const catalog: AcpBridgeCatalogSnapshot = state.bridge
+      ? await state.bridge.getCatalogSnapshot(options.signal ?? new AbortController().signal, purposes)
+      : { bridgeConnected: false, isSubagent: state.isChildSession, teamEnabled, uiTools: [], hostTools: [], downstreamServers: [], activeNames: new Set() };
+    assertCurrent();
+    const section = renderAcpBridgeCatalogSection(catalog);
+    const systemContext = [cleaned, section].filter(Boolean).join('\n\n');
+    const currentSystemHash = computeFullSha256(systemContext);
 
     if (!state.historySynced) {
-      const sysTexts: string[] = [];
-      if (cleanedSystemText) sysTexts.push(cleanedSystemText);
-      sysTexts.push(
-        [
-          '# 外部编程助手主会话运行约定',
-          `- 权威工作目录：唯一工作目录为 DSH 提供的 \`cwd\`（${cwd}）；忽略启动包装层自动附加的其他默认目录（如 \`antigravity-cli/skills\`）。`,
-          '- 工具分工与视觉交付：常规本地代码读写与命令优先用你自身原生工具；DSH 能力按三组桥接 MCP 提供（`omnisurge-dsh-ui` / `omnisurge-dsh-host` / `omnisurge-dsh-downstream`，详见各服务 instructions）。展示 UI 原型、动效/精灵图或 HTML 预览时直接调 `omnidesign_open`（迭代用 `omnidesign_update`）；读取 `~/.dsh/skills/**` 等沙箱外文件被拦截时改调 `omnisurge-dsh-host` 的 `read`。',
-          '- 本地文件链接格式：回复中引用本地文件或图片时直接写相对或绝对路径（如 `[file](/abs/path.ts#L10-L20)`），不要使用 `file://` 协议前缀。',
-        ].join('\n'),
-      );
-      if (teamEnabled) {
-        sysTexts.push(
-          '团队模式已启用：请优先通过桥接的 `subagent` / `subagent_fork` / `list_agents` / `send_message` / `wait_agent` 与 `team_task_*` 工具协同 DSH 子代理并同步共享任务板，不要私下创建脱离任务板的孤立后台代理。',
-        );
-      }
-      if (sysTexts.length > 0) {
-        blocks.push({ type: 'text', text: `[DSH 会话上下文与指令]\n${sysTexts.join('\n\n')}` });
-      }
+      blocks.push({ type: 'text', text: buildInitialSystemPrompt(systemContext, cwd, teamEnabled, catalog) });
       const nonSystem = messages.filter((m) => m.role !== 'system');
       if (nonSystem.length > 1) {
         const priorText = formatTranscriptHistory(nonSystem.slice(0, -1));
@@ -3286,79 +1601,28 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       }
       const latest = nonSystem[nonSystem.length - 1];
       if (latest) {
-        blocks.push(...await convertMessagePartsToBlocks(latest.content, conn, agentConfig.displayName, state, options.signal));
+        const converted = await convertMessagePartsToBlocks(latest.content, conn, agentConfig.displayName, state, options.signal, isTurnDead);
+        assertCurrent();
+        blocks.push(...converted);
       }
     } else {
       // Warm turn or post-reconnect resumed turn: propagate reconnect reminder and dynamic DSH context changes.
       if (state.needsReconnectReminder) {
         blocks.push({
           type: 'text',
-          text: `[DSH 会话重连运行约定] 权威 cwd=${cwd}；视觉/HTML 预览直调 omnisurge-dsh-ui 的 omnidesign_open / omnidesign_update；本地链接勿用 file:// 前缀；团队模式=${teamEnabled ? '已启用' : '已关闭'}。`,
+          text: buildReconnectReminderText(cwd, teamEnabled, catalog),
         });
       }
 
-      const buildAuthoritativeSnapshotText = (promptText: string): string =>
-        promptText
-          ? `[DSH 会话上下文全量快照]\n以下为当前最新的完整 DSH 系统上下文，请完全以此为准并忽略先前已同步但未出现在本快照中的旧系统上下文与环境笔记：\n${promptText}`
-          : '[DSH 会话上下文全量快照]\n当前已清空所有 DSH 系统上下文与环境笔记，请忽略先前已同步的 DSH 系统上下文与环境笔记。';
-
-      if (state.lastSyncedSystemHash === null) {
-        if (state.lastSyncedSystemState === null) {
-          // Legacy session resumed without a persisted systemSyncBaseline (e.g. upgraded from
-          // 0.5.3 / 0.5.4-3): emit the full cleaned system prompt verbatim in source order so
-          // repeated headings keep their exact precedence and removed pre-upgrade sections are
-          // explicitly superseded, then seed the section baseline for subsequent delta turns.
-          blocks.push({ type: 'text', text: buildAuthoritativeSnapshotText(cleanedSystemText) });
-          nextSystemState = createSystemPromptSyncState(cleanedSystemText);
-          systemComplete = true;
-        } else {
-          if (requiresSourceOrderSnapshot(state.lastSyncedSystemState, cleanedSystemText)) {
-            blocks.push({ type: 'text', text: buildAuthoritativeSnapshotText(cleanedSystemText) });
-            nextSystemState = createSystemPromptSyncState(cleanedSystemText);
-            systemComplete = true;
-          } else {
-            const delta = computeSystemPromptDelta(state.lastSyncedSystemState, cleanedSystemText);
-            nextSystemState = delta.nextState;
-            systemComplete = delta.complete;
-            if (delta.deltaText) {
-              blocks.push({ type: 'text', text: `[DSH 会话上下文更新]\n${delta.deltaText}` });
-            }
-          }
-        }
-      } else if (
-        currentSystemHash !== state.lastSyncedSystemHash ||
-        !state.lastSyncedSystemComplete ||
-        teamEnabled !== state.lastSyncedTeamEnabled
-      ) {
-        const deltaParts: string[] = [];
-        if (currentSystemHash !== state.lastSyncedSystemHash || !state.lastSyncedSystemComplete) {
-          if (requiresSourceOrderSnapshot(state.lastSyncedSystemState, cleanedSystemText)) {
-            blocks.push({ type: 'text', text: buildAuthoritativeSnapshotText(cleanedSystemText) });
-            nextSystemState = createSystemPromptSyncState(cleanedSystemText);
-            systemComplete = true;
-          } else {
-            const delta = computeSystemPromptDelta(state.lastSyncedSystemState ?? '', cleanedSystemText);
-            nextSystemState = delta.nextState;
-            systemComplete = delta.complete;
-            if (delta.deltaText) deltaParts.push(delta.deltaText);
-          }
-        } else {
-          nextSystemState = state.lastSyncedSystemState ?? createSystemPromptSyncState(cleanedSystemText);
-          systemComplete = state.lastSyncedSystemComplete;
-        }
-        if (teamEnabled !== state.lastSyncedTeamEnabled) {
-          deltaParts.push(
-            teamEnabled
-              ? '团队模式已启用：请通过桥接的 `subagent` 与 `team_task_*` 协同共享任务板。'
-              : '团队模式已关闭：当前会话不再使用 `team_task_*` 共享任务板。',
-          );
-        }
-        if (deltaParts.length > 0) {
-          blocks.push({ type: 'text', text: `[DSH 会话上下文更新]\n${deltaParts.join('\n\n')}` });
-        }
-      } else {
-        nextSystemState = state.lastSyncedSystemState ?? createSystemPromptSyncState(cleanedSystemText);
-        systemComplete = state.lastSyncedSystemComplete;
+      if (currentSystemHash !== state.lastSyncedSystemHash) {
+        const guidance = state.needsReconnectReminder
+          ? ''
+          : bridgeToolGuidance('all', teamEnabled, state.isChildSession, catalog);
+        blocks.push({ type: 'text', text: buildAuthoritativeSnapshotText([systemContext, guidance].filter(Boolean).join('\n\n')) });
+      }
+      if (teamEnabled !== state.lastSyncedTeamEnabled) {
+        const notice = teamEnabled ? '团队模式已启用。' : '团队模式已关闭。';
+        blocks.push({ type: 'text', text: `[DSH 会话上下文更新]\n${notice}` });
       }
 
       const trailingUnsentMessages = (list: readonly Record<string, unknown>[]): Record<string, unknown>[] => {
@@ -3393,7 +1657,9 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         deltaMessages = trailingUnsentMessages(messages);
       }
       for (const msg of deltaMessages) {
-        blocks.push(...await convertMessagePartsToBlocks(msg.content, conn, agentConfig.displayName, state, options.signal));
+        const converted = await convertMessagePartsToBlocks(msg.content, conn, agentConfig.displayName, state, options.signal, isTurnDead);
+        assertCurrent();
+        blocks.push(...converted);
       }
     }
 
@@ -3401,9 +1667,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       blocks.push({ type: 'text', text: '(继续)' });
     }
     const syncSnapshot: PromptSyncSnapshot = {
-      systemState: nextSystemState,
       systemHash: currentSystemHash,
-      systemComplete,
       teamEnabled,
     };
     return { blocks, syncSnapshot };
@@ -3415,10 +1679,9 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     dshAgent: unknown,
     dshSession: unknown,
     cwd: string,
-    expectedEpoch: number,
+    isStale: () => boolean,
     signal?: AbortSignal,
   ): Promise<{ readonly conn: AcpClientConnection; readonly acpSessionId: string; readonly reconnected: boolean }> {
-    const isStale = () => disposed || state.turnEpoch !== expectedEpoch || Boolean(signal?.aborted);
     const resolveBinary = deps.resolveBinary ?? resolveAcpBinary;
     const detected = await resolveBinary(agentConfig.command, { agentId: agentConfig.id });
     if (isStale()) {
@@ -3441,6 +1704,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     const poolKey = `${agentConfig.id}\0${expectedConnKey}\0${cwd}`;
 
     if (
+      !state.staleAfterTurn &&
       state.conn?.isAlive &&
       state.connAgentId === agentConfig.id &&
       state.connFingerprint === expectedConnKey &&
@@ -3455,7 +1719,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       return { conn: state.conn, acpSessionId: state.acpSessionId, reconnected: false };
     }
 
-    await closeSessionConnection(state);
+    await raceWithAbort(closeSessionConnection(state, state.staleAfterTurn), signal);
     if (isStale()) {
       throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
     }
@@ -3486,6 +1750,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         bridge = await createAcpMcpBridge({
           ctx,
           mode: 'lead',
+          isSubagent: state.isChildSession,
           agent: dshAgent,
           policy: loaded.state.settings.mcpBridge,
           ...(deps.knownMcpServers ? { knownMcpServers: deps.knownMcpServers } : {}),
@@ -3551,10 +1816,9 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         state.needsReconnectReminder = false;
         if (!resumed) {
           state.hasCommittedInitialSync = false;
+          state.seenStepIds.clear();
         }
-        state.lastSyncedSystemState = null;
         state.lastSyncedSystemHash = null;
-        state.lastSyncedSystemComplete = false;
         state.lastSyncedTeamEnabled = null;
       }
       entry.lastUsedAt = Date.now();
@@ -3577,7 +1841,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           syncSingleSessionSelection(state, dshAgent);
         }
       }
-      void appendStateRecord(dshSession, state);
+      void appendStateRecord(dshSession, state, () => !isStale());
       return { conn, acpSessionId, reconnected: true };
     } catch (err) {
       if (bridge) {
@@ -3632,7 +1896,15 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     }
 
     const dshSession = asObject(dshAgent)?.session;
+    const preparingEpoch = state.turnEpoch;
+    const assertPreparing = () => {
+      if (disposed || state.turnEpoch !== preparingEpoch || options.signal?.aborted) {
+        throw new AcpLeadError('ACP_ABORTED', 'Turn aborted before prompt dispatch.');
+      }
+    };
+    assertPreparing();
     const loaded = await store.load();
+    assertPreparing();
     if (!loaded.ok) {
       throw new AcpLeadError(loaded.code ?? 'ACP_STORE_CORRUPT', loaded.message ?? 'ACP store unavailable.');
     }
@@ -3647,7 +1919,9 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
 
     const cwd = resolveSessionCwd(ctx, dshAgent);
     await ensureDirOrThrow(cwd);
+    assertPreparing();
     await ensureAppendRecord();
+    assertPreparing();
 
     const switchedStreamAgent = Boolean(
       (state.agentId && state.agentId !== agentConfig.id) ||
@@ -3680,10 +1954,10 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     state.turnCount += 1;
     state.runId = `acp-lead-${randomUUID().slice(0, 8)}`;
     state.turnActive = true;
-    state.isChildSession = isChildLeadSession(dshAgent, dshSession);
+    state.isChildSession = isChildSessionScope(dshAgent);
     clearIdleTimer(state);
     state.updatedAt = Date.now();
-    state.steps = [];
+    resetSteps(state);
     state.plan = [];
     state.outputTail = '';
     scheduleNotify(true);
@@ -3703,8 +1977,27 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     let durableEnded = false;
     let turnCancelled = false;
     let turnContextUsageUpdated = false;
+    let promptPending = false;
+    let promptDispatched = false;
+    let promptSettled = false;
+    let steerSoftCancelled = false;
+    let steerCancelTimer: ReturnType<typeof setTimeout> | null = null;
+    const promptAbortController = new AbortController();
+    let lastTextNotifyAt = 0;
+    let disposeInboxListener: (() => void) | undefined;
 
-    const isTurnDead = () => disposed || consumerClosed || state.turnEpoch !== myEpoch || Boolean(options.signal?.aborted);
+    const ownsTurn = () => !disposed && !consumerClosed && state.turnEpoch === myEpoch;
+    const isTurnDead = () => !ownsTurn() || Boolean(options.signal?.aborted);
+    const clearSteerCancelTimer = () => {
+      if (steerCancelTimer) {
+        clearTimeout(steerCancelTimer);
+        steerCancelTimer = null;
+      }
+    };
+    const stopObservingInbox = () => {
+      disposeInboxListener?.();
+      disposeInboxListener = undefined;
+    };
 
     const notifyReader = () => {
       const wake = wakeReader;
@@ -3758,7 +2051,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         dshAgent,
         dshSession,
         cwd,
-        myEpoch,
+        isTurnDead,
         options.signal,
       );
       connRef = connRes.conn;
@@ -3781,6 +2074,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         undefined,
         undefined,
         options.signal,
+        isTurnDead,
       );
       if (isTurnDead()) {
         throw new AcpLeadError('ACP_ABORTED', 'Turn aborted before prompt dispatch.');
@@ -3793,6 +2087,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         agentConfig,
         dshAgent,
         cwd,
+        isTurnDead,
       );
       if (isTurnDead()) {
         throw new AcpLeadError('ACP_ABORTED', 'Turn aborted before prompt dispatch.');
@@ -3805,13 +2100,160 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_START, true);
       };
 
+      const inbox = asObject(dshAgent)?.inbox as {
+        readonly nextStep?: readonly LeadInboxMessage[];
+        claim?: (target: 'next-step', turn: number) => LeadInboxMessage[];
+        prepend?: (target: 'next-step', message: LeadInboxMessage) => void;
+      } | undefined;
+      const session = dshSession as {
+        append?: (type: 'user/message', message: LeadInboxMessage, intent: { surfaceOp: 'append' }) => void;
+      } | undefined;
+      const steeredMessageIds = new Set<string>();
+      let lastNativeSteerId: string | undefined;
+      let dshTurn: number | undefined;
+      let steerRequested = false;
+      let steerTask: Promise<void> | null = null;
+      let awaitingNativeSteer = false;
+      let steerStopped = false;
+      let steerFailure: unknown;
+      const approvalPending = () => state.status === 'waiting_permission' && !!state.pendingLatch && !state.pendingLatch.isSettled;
+      const canSteer = () => promptPending && !isTurnDead() && conn.isAlive && !steerSoftCancelled && !steerStopped;
+
+      const drainSteers = async () => {
+        while (steerRequested && canSteer() && !approvalPending()) {
+          steerRequested = false;
+          const pending = inbox?.nextStep?.filter((message) => !steeredMessageIds.has(message.id) && !state.injectedSteerMessageIds.has(message.id));
+          if (!pending?.length) return;
+          if (conn.capabilities.steering !== true) {
+            steerSoftCancelled = true;
+            conn.cancel(acpSessionId);
+            clearSteerCancelTimer();
+            if (steerCancelSettleTimeoutMs > 0 && Number.isFinite(steerCancelSettleTimeoutMs)) {
+              steerCancelTimer = setTimeout(() => {
+                steerCancelTimer = null;
+                if (!promptSettled && promptPending && !isTurnDead()) {
+                  promptAbortController.abort();
+                }
+              }, steerCancelSettleTimeoutMs);
+              steerCancelTimer.unref?.();
+            }
+            return;
+          }
+          const blocks: AcpPromptBlock[] = [];
+          for (const message of pending) {
+            const converted = await convertMessagePartsToBlocks(message.content, conn, agentConfig.displayName, state, options.signal, () => !canSteer());
+            if (!canSteer()) return;
+            if (approvalPending()) {
+              steerRequested = true;
+              return;
+            }
+            blocks.push(...converted);
+          }
+          if (blocks.length === 0) return;
+          let outcome: Awaited<ReturnType<AcpClientConnection['steerSession']>>['outcome'];
+          awaitingNativeSteer = true;
+          try {
+            ({ outcome } = await conn.steerSession(acpSessionId, blocks, { idleBehavior: 'promptRequired', signal: options.signal }));
+          } catch (err) {
+            if (isTurnDead()) return;
+            if (!(err instanceof AcpProtocolError) || err.code !== 'ACP_METHOD_NOT_FOUND') throw err;
+            outcome = 'failed';
+          } finally {
+            awaitingNativeSteer = false;
+          }
+          // The prompt response may race the acknowledgement. Finish waits for this commit, not new sends.
+          if (isTurnDead() || !conn.isAlive) return;
+          if (outcome === 'promptRequired') {
+            steerStopped = true;
+            return;
+          }
+          if (outcome === 'failed') {
+            conn.capabilities = { ...conn.capabilities, steering: false };
+            steerRequested = true;
+            continue;
+          }
+
+          for (const message of pending) {
+            if (typeof session?.append === 'function') session.append('user/message', message, { surfaceOp: 'append' });
+            if (isTurnDead()) return;
+            steeredMessageIds.add(message.id);
+            const injected = state.injectedSteerMessageIds;
+            injected.add(message.id);
+            if (injected.size > MAX_INJECTED_STEER_IDS) injected.delete(injected.values().next().value!);
+          }
+          lastNativeSteerId = pending.at(-1)!.id;
+          state.lastSentMessageId = lastNativeSteerId;
+          if (typeof inbox?.claim === 'function' && typeof inbox.prepend === 'function') {
+            if (dshTurn === undefined) {
+              const events = readSessionEvents(dshSession);
+              for (let index = events.length - 1; index >= 0; index -= 1) {
+                if (events[index].type !== 'turn/start') continue;
+                const turn = asObject(events[index].data)?.turn;
+                if (typeof turn === 'number') dshTurn = turn;
+                break;
+              }
+            }
+            if (dshTurn !== undefined) {
+              const claimed = inbox.claim('next-step', dshTurn);
+              for (const extra of claimed.reverse()) {
+                if (!steeredMessageIds.has(extra.id) && !state.injectedSteerMessageIds.has(extra.id)) inbox.prepend('next-step', extra);
+              }
+            }
+          }
+          if (durableStarted) {
+            pushStep(state, { id: `steer-${lastNativeSteerId}`, kind: '插话注入', status: 'ok', detail: '', startedAt: Date.now() });
+            scheduleNotify(true);
+            flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_UPDATE, true);
+          }
+          steerRequested = true;
+        }
+      };
+
+      const requestSteer = () => {
+        if (!canSteer()) return;
+        steerRequested = true;
+        if (steerTask || approvalPending()) return;
+        // Read the inbox projection after the session/event dispatch unwinds.
+        steerTask = Promise.resolve().then(drainSteers).catch((err) => {
+          if (!isTurnDead()) {
+            steerFailure = err;
+            steerStopped = true;
+          }
+        }).finally(() => {
+          steerTask = null;
+          if (steerRequested) requestSteer();
+        });
+      };
+
       disposeTurnHandlers = conn.registerSessionHandlers(acpSessionId, {
       onSessionUpdate: (params) => {
         if (isTurnDead()) return;
         const rawUpdate = asObject(params.update) ?? params;
         const kind = typeof rawUpdate.sessionUpdate === 'string' ? rawUpdate.sessionUpdate : '';
-        state.updatedAt = Date.now();
         let meaningful = false;
+        if (kind === 'tool_call' || kind === 'tool_call_update') {
+          const projected = applyAcpToolCallUpdate({
+            eventKind: kind,
+            rawUpdate,
+            steps: state.steps,
+            seenStepIds: state.seenStepIds,
+            redact,
+            sanitizeDisplayText: sanitizeAcpDisplayText,
+          });
+          if (!projected.applied) return;
+          state.updatedAt = Date.now();
+          meaningful = true;
+          ensureRecordStarted();
+          if (projected.summary !== undefined) {
+            state.summary = projected.summary;
+          }
+          if (durableStarted) {
+            scheduleNotify(meaningful);
+            flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_UPDATE, meaningful);
+          }
+          return;
+        }
+        state.updatedAt = Date.now();
         if (kind === 'config_option_update') {
           const updatedOpts = conn.getSessionDiscoveredOptions(acpSessionId);
           if (updatedOpts.length > 0) {
@@ -3855,36 +2297,12 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           const cleaned = redact(rawText);
           const normalized = textLinkNormalizer.push(cleaned);
           if (normalized) appendDelta('text', normalized);
+          const now = Date.now();
+          if (now - lastTextNotifyAt >= 5_000) {
+            lastTextNotifyAt = now;
+            scheduleNotify(false);
+          }
           return;
-        } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-          meaningful = true;
-          ensureRecordStarted();
-          const callId = typeof rawUpdate.toolCallId === 'string'
-            ? redact(rawUpdate.toolCallId)
-            : `step-${state.steps.length + 1}`;
-          const existing = state.steps.find((s) => s.id === callId);
-          const detail = sanitizeAcpDisplayText(
-            typeof rawUpdate.title === 'string' ? redact(rawUpdate.title) : '',
-            120,
-          ) || existing?.detail || '执行动作';
-          const stepKind = sanitizeAcpDisplayText(
-            typeof rawUpdate.kind === 'string' ? redact(rawUpdate.kind) : '',
-            24,
-          ) || existing?.kind || '步骤';
-          const status = typeof rawUpdate.status === 'string' && rawUpdate.status.trim()
-            ? mapStepStatus(rawUpdate.status)
-            : (existing?.status ?? 'running');
-          const startedAt = existing?.startedAt ?? Date.now();
-          const elapsedMs = existing?.elapsedMs ?? (status === 'running' ? undefined : Math.max(0, Date.now() - startedAt));
-          pushStep(state, {
-            id: callId,
-            status,
-            kind: stepKind,
-            detail,
-            startedAt,
-            ...(elapsedMs !== undefined ? { elapsedMs } : {}),
-          });
-          state.summary = detail;
         } else if (kind === 'plan' && Array.isArray(rawUpdate.entries)) {
           meaningful = true;
           ensureRecordStarted();
@@ -3929,6 +2347,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           );
           const stepId = `perm-${Date.now()}-${state.steps.length}`;
           if (evalRes.decision === 'allow') {
+            state.updatedAt = Date.now();
             pushStep(state, { id: stepId, status: 'ok', kind: '权限放行', detail: evalRes.auditText, startedAt: Date.now() });
             state.summary = sanitizeAcpDisplayText(evalRes.title, 100);
             scheduleNotify(true);
@@ -3937,6 +2356,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             return { outcome: { outcome: 'cancelled' as const } };
           }
           if (evalRes.decision === 'reject') {
+            state.updatedAt = Date.now();
             pushStep(state, { id: stepId, status: 'err', kind: '权限拒绝', detail: evalRes.auditText, startedAt: Date.now() });
             state.summary = sanitizeAcpDisplayText(evalRes.title, 100);
             scheduleNotify(true);
@@ -3952,6 +2372,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
               (outcome) => {
                 if (state.pendingLatch === latch) state.pendingLatch = null;
                 if (state.turnEpoch === myEpoch && !isTurnDead()) {
+                  state.updatedAt = Date.now();
                   state.status = 'running';
                   state.waitingKind = undefined;
                   pushStep(state, {
@@ -3977,6 +2398,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
               latch.cancel('Turn stopped');
               return;
             }
+            state.updatedAt = Date.now();
             state.pendingLatch = latch;
             state.status = 'waiting_permission';
             state.waitingKind = evalRes.waitingKind ?? 'manual';
@@ -3986,7 +2408,10 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_UPDATE, true);
           });
         });
-        state.permissionChain = queued.catch(() => undefined);
+        state.permissionChain = queued.then(() => {
+          // Let the protocol write the permission response before considering a soft cancel.
+          if (steerRequested) queueMicrotask(requestSteer);
+        }, () => undefined);
         return queued;
       },
       onUnexpectedClose: () => {
@@ -4006,12 +2431,17 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
 
       abortListener = () => {
         turnCancelled = true;
+        clearSteerCancelTimer();
         if (state.turnEpoch === myEpoch) {
           if (state.pendingLatch && !state.pendingLatch.isSettled) {
             state.pendingLatch.cancel('Turn aborted');
           }
-          conn.cancel(acpSessionId);
+          if (promptPending && !steerSoftCancelled) conn.cancel(acpSessionId);
+          if (promptDispatched && !promptSettled) {
+            state.staleAfterTurn = true;
+          }
         }
+        promptAbortController.abort();
         notifyReader();
       };
       options.signal?.addEventListener('abort', abortListener, { once: true });
@@ -4019,35 +2449,65 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       void (async () => {
         let promptRes: AcpPromptResult | null = null;
         try {
-          promptRes = await conn.promptBlocks(acpSessionId, promptBlocks, options.signal);
-          if (promptRes.stopReason === 'cancelled') {
-            turnCancelled = true;
+          if (isTurnDead()) {
+            throw new AcpLeadError('ACP_ABORTED', 'Turn aborted before prompt dispatch.');
           }
-          if (!isTurnDead()) {
-            if (!turnCancelled) {
-              const firstCommit = !state.hasCommittedInitialSync;
-              const systemSyncChanged =
-                firstCommit ||
-                state.lastSyncedSystemState !== syncSnapshot.systemState ||
-                state.lastSyncedSystemHash !== syncSnapshot.systemHash ||
-                state.lastSyncedSystemComplete !== syncSnapshot.systemComplete ||
-                state.lastSyncedTeamEnabled !== syncSnapshot.teamEnabled;
-              state.historySynced = true;
-              state.hasCommittedInitialSync = true;
-              state.needsReconnectReminder = false;
-              state.lastSyncedSystemState = syncSnapshot.systemState;
-              state.lastSyncedSystemHash = syncSnapshot.systemHash;
-              state.lastSyncedSystemComplete = syncSnapshot.systemComplete;
-              state.lastSyncedTeamEnabled = syncSnapshot.teamEnabled;
-              state.lastSentMessageCount = Array.isArray(options.messages) ? options.messages.length : 0;
-              const lastMsg = Array.isArray(options.messages) ? options.messages[options.messages.length - 1] : undefined;
-              state.lastSentMessageId = typeof lastMsg?.id === 'string' && lastMsg.id ? lastMsg.id : null;
-              if (systemSyncChanged) {
-                await appendStateRecord(dshSession, state);
-              }
+          promptDispatched = true;
+          const response = conn.promptBlocks(acpSessionId, promptBlocks, promptAbortController.signal);
+          promptPending = true;
+          try {
+            if (inbox && typeof eventHost?.on === 'function') {
+              disposeInboxListener = eventHost.on('session/event', (source, event) => {
+                if (source !== dshSession) return;
+                const rec = asObject(event);
+                const splice = asObject(rec?.data);
+                if (rec?.type === 'agent/inbox/spliced' && splice?.target === 'next-step'
+                  && Array.isArray(splice.inserted) && splice.inserted.length > 0) requestSteer();
+              });
+              if (inbox.nextStep?.length) requestSteer();
             }
+            promptRes = await response;
+            promptSettled = true;
+          } catch (err) {
+            if (isTurnDead() || !steerSoftCancelled || !(err instanceof AcpProtocolError) || err.code !== 'ACP_ABORTED') throw err;
+            promptRes = { stopReason: 'cancelled' };
+          } finally {
+            promptPending = false;
+            clearSteerCancelTimer();
+            stopObservingInbox();
+          }
+
+          const cancelledAck = promptRes.stopReason === 'cancelled';
+          turnCancelled ||= cancelledAck;
+          if (!ownsTurn() || (options.signal?.aborted && !cancelledAck)) return;
+          if (!isTurnDead() && awaitingNativeSteer && steerTask) await steerTask;
+          if (!ownsTurn() || (options.signal?.aborted && !cancelledAck)) return;
+          if (steerFailure !== undefined && !isTurnDead()) throw steerFailure;
+
+          // Only a dispatched and settled prompt on the same live session may advance the cache baseline.
+          const canCommitSync = () => promptSettled && ownsTurn() && conn.isAlive && state.conn === conn && state.connAcpSessionId === acpSessionId
+            && (!options.signal?.aborted || cancelledAck);
+          if (canCommitSync() && (!turnCancelled || (cancelledAck && (steerSoftCancelled || options.signal?.aborted)))) {
+            const systemSyncChanged = !state.hasCommittedInitialSync
+              || state.lastSyncedSystemHash !== syncSnapshot.systemHash
+              || state.lastSyncedTeamEnabled !== syncSnapshot.teamEnabled;
+            state.historySynced = true;
+            state.hasCommittedInitialSync = true;
+            state.needsReconnectReminder = false;
+            state.lastSyncedSystemHash = syncSnapshot.systemHash;
+            state.lastSyncedTeamEnabled = syncSnapshot.teamEnabled;
+            state.lastSentMessageCount = options.messages.length + steeredMessageIds.size;
+            const lastMsg = options.messages.at(-1);
+            state.lastSentMessageId = lastNativeSteerId ?? (typeof lastMsg?.id === 'string' && lastMsg.id ? lastMsg.id : null);
+            if (systemSyncChanged) {
+              await appendStateRecord(dshSession, state, canCommitSync);
+              if (isTurnDead()) return;
+            }
+          }
+
+          if (!isTurnDead()) {
             flushPendingText();
-            if (nextBlockIndex === 0) {
+            if (nextBlockIndex === 0 && !steerSoftCancelled) {
               appendDelta('text', state.summary || `${agentConfig.displayName} 已完成本轮操作。`);
             }
             closeOpenBlock();
@@ -4082,21 +2542,21 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
               state.summary = state.errorMessage || '执行出错';
               ensureRecordStarted();
             }
-          } else {
+          } else if (ownsTurn()) {
             turnCancelled = true;
             flushPendingText();
             closeOpenBlock();
-            if (state.turnEpoch === myEpoch) {
-              state.status = 'idle';
-            }
+            state.status = 'idle';
           }
         } finally {
+          clearSteerCancelTimer();
+          stopObservingInbox();
           if (abortListener) {
             options.signal?.removeEventListener('abort', abortListener);
           }
           disposeTurnHandlers?.();
           disposeTurnHandlers = null;
-          if (state.turnEpoch === myEpoch) {
+          if (ownsTurn()) {
             state.turnActive = false;
             state.bridge?.setTurnActive(false);
             state.updatedAt = Date.now();
@@ -4112,13 +2572,19 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
               }
               flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_END, true, stopped ? 'stopped' : undefined);
             }
-            if (turnContextUsageUpdated && state.contextUsage && dshSession && !disposed) {
-              await appendStateRecord(dshSession, state);
+            if (turnContextUsageUpdated && state.contextUsage && dshSession && !isTurnDead()) {
+              await appendStateRecord(dshSession, state, () => !isTurnDead());
             }
-            if (state.conn && !state.conn.isAlive) {
-              void closeSessionConnection(state);
-            } else {
-              armIdleTimer(state);
+            const connectionDirty = promptDispatched && !promptSettled;
+            if (connectionDirty) {
+              state.staleAfterTurn = true;
+              void closeSessionConnection(state, true);
+            } else if (!isTurnDead()) {
+              if ((state.staleAfterTurn && !state.turnActive && state.configUpdateActive === 0) || (state.conn && !state.conn.isAlive)) {
+                void closeSessionConnection(state);
+              } else {
+                armIdleTimer(state);
+              }
             }
           }
           streamDone = true;
@@ -4138,6 +2604,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         await new Promise<void>((resolve) => {
           wakeReader = resolve;
         });
+        if (!ownsTurn()) return;
       }
       if (streamFailure) {
         throw streamFailure;
@@ -4162,6 +2629,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       }
       throw err;
     } finally {
+      clearSteerCancelTimer();
+      stopObservingInbox();
       if (abortListener) {
         options.signal?.removeEventListener('abort', abortListener);
       }
@@ -4176,10 +2645,11 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           if (state.pendingLatch && !state.pendingLatch.isSettled) {
             state.pendingLatch.cancel('Consumer stopped reading');
           }
-          if (connRef && acpSessionIdRef) {
+          if (connRef && acpSessionIdRef && promptPending && !steerSoftCancelled) {
             connRef.cancel(acpSessionIdRef);
           }
         }
+        promptAbortController.abort();
       }
       if (state.turnEpoch === myEpoch) {
         state.turnActive = false;
@@ -4202,7 +2672,11 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           }
           flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_END, true, stopped ? 'stopped' : undefined);
         }
-        if (state.conn && !state.conn.isAlive) {
+        const connectionDirty = promptDispatched && !promptSettled;
+        if (connectionDirty) {
+          state.staleAfterTurn = true;
+          void closeSessionConnection(state, true);
+        } else if ((state.staleAfterTurn && state.configUpdateActive === 0) || (state.conn && !state.conn.isAlive)) {
           void closeSessionConnection(state);
         } else {
           armIdleTimer(state);
@@ -4432,7 +2906,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     state.agentName = agentConfig.displayName;
     state.emblem = agentConfig.emblem;
     state.runId = '';
-    state.steps = [];
+    resetSteps(state, switchingAgent || !state.acpSessionId);
     state.plan = [];
     state.configOptions = validatedConfig;
     if (switchingAgent) {
@@ -4537,7 +3011,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     resetAgentScopedSessionState(state, false);
     state.appliedConfigSignature = null;
     state.runId = '';
-    state.steps = [];
+    resetSteps(state, true);
     state.plan = [];
     state.discoveredOptions = [];
     state.status = 'idle';
@@ -4700,7 +3174,11 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         if (state.processEntry) {
           state.processEntry.lastUsedAt = Date.now();
         }
-        armIdleTimer(state);
+        if (state.staleAfterTurn && !state.turnActive && state.configUpdateActive === 0) {
+          void closeSessionConnection(state);
+        } else {
+          armIdleTimer(state);
+        }
       }
     }
     if (state.discoveredOptions.length === 0 && opts.length > 0) {
@@ -4822,11 +3300,28 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     }
   }
 
+  async function invalidateAgentConnections(agentId: string): Promise<void> {
+    const id = typeof agentId === 'string' ? agentId.trim() : '';
+    if (!id) return;
+    const ops: Promise<unknown>[] = [invalidatePoolAgent(id)];
+    for (const state of sessions.values()) {
+      const matches = state.connAgentId === id || (state.agentId === id && (state.conn !== null || state.processEntry !== null));
+      if (!matches) continue;
+      if (state.turnActive || state.configUpdateActive > 0) {
+        state.staleAfterTurn = true;
+      } else {
+        ops.push(closeSessionConnection(state));
+      }
+    }
+    await Promise.allSettled(ops);
+  }
+
   async function clearSession(sessionId: string): Promise<void> {
     const state = sessions.get(sessionId);
     if (!state) return;
     state.turnEpoch += 1;
     state.turnActive = false;
+    state.injectedSteerMessageIds.clear();
     sessions.delete(sessionId);
     await closeSessionConnection(state);
     scheduleNotify(true);
@@ -4836,19 +3331,13 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     if (disposed) return;
     disposed = true;
     disposePreStep?.();
-    for (const pending of startingProcesses.values()) {
-      pending.controller.abort();
-    }
-    startingProcesses.clear();
     const ops: Promise<unknown>[] = [];
     for (const state of sessions.values()) {
       state.turnEpoch += 1;
       state.turnActive = false;
       ops.push(closeSessionConnection(state));
     }
-    for (const entry of [...processPool]) {
-      ops.push(closeSharedProcessEntry(entry));
-    }
+    ops.push(disposeProcessPool());
     for (const bridge of [...activeBridges]) {
       activeBridges.delete(bridge);
       ops.push(bridge.close().catch(() => undefined));
@@ -4866,6 +3355,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     updateLeadConfig,
     decideLeadPermission,
     syncDiscoveredOptions,
+    invalidateAgentConnections,
     listLeadStates,
     followLeadStates,
     clearSession,

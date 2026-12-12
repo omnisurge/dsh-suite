@@ -20,6 +20,9 @@
     - id: omnisurge-effort-slider
       name: '@omnisurge/dsh-suite/effort-slider'
       config: {}
+    - id: omnisurge-appearance
+      name: '@omnisurge/dsh-suite/appearance'
+      config: {}
     # ADR-062 / ADR-151: agent-teams 拥有自己的行、极限模式 volatile 配置，以及团队模式/极限模式/环境笔记的 Host 运行时。
     - id: omnisurge-agent-teams
       name: '@omnisurge/dsh-suite/agent-teams'

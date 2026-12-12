@@ -31,6 +31,8 @@ export const GROUP={
   'acp/settings-card.js':'client',
   'acp/lead-ui.js':'client',
   'acp/client.js':'client',
+  'appearance/locale.js':'client',
+  'appearance/client.js':'client',
   'teams/client.js':'client',
   'teams/notes-editor.js':'client',
   'teams/notes-approval.js':'client',
@@ -114,6 +116,9 @@ export const GROUP={
   'mcp-disclosure-types.ts':'shared',
   'secret-input-types.ts':'shared',
   'types.ts':'shared',
+  'appearance-types.ts':'shared',
+  'appearance-store.ts':'host',
+  'appearance.ts':'host',
 
   'skills-mcp.ts':'host',
   'agent-teams.ts':'host',
@@ -155,6 +160,9 @@ export const GROUP={
   'acp-shared.ts':'host',
   'acp-service.ts':'host',
   'acp-lead-service.ts':'host',
+  'acp-lead-markdown.ts':'host',
+  'acp-lead-prompt.ts':'host',
+  'acp-lead-pool.ts':'host',
   'acp-tools.ts':'host',
   'mime-sniff.ts':'host',
   // ADR-138: Shared ACP delegation contracts (no node:*, no React, no SDK runtime imports).

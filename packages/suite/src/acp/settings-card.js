@@ -19,6 +19,7 @@ import {
   Switch,
   TextArea,
   TextInput,
+  showConfirm,
   showToast,
 } from '@omnisurge/dsh-ui';
 import { ACP_CREDENTIAL_REF_RE, stripAcpCodePrefix } from '../acp-types.js';
@@ -115,6 +116,15 @@ function agentReadiness(agent) {
 }
 
 function singleRowBadgeSpec(t, agent) {
+  const cli = agent.cliVersion;
+  if (agent.enabled && !agent.hasDanglingCredentials && agent.probeCode !== DANGLING_CODE && cli?.updateStatus === 'update-available') {
+    return {
+      tone: 'warn',
+      label: fillTemplate(t('cliUpdateBadge'), {
+        current: cli.installedVersion ?? t('cliVersionUnknown'), latest: cli.latestVersion ?? t('cliVersionUnknown'),
+      }),
+    };
+  }
   const status = agent.hasDanglingCredentials || agent.probeCode === DANGLING_CODE ? 'dangling'
     : !agent.enabled ? 'disabled' : agentReadiness(agent);
   const { tone, badge } = PROBE_LABELS[status];
@@ -168,6 +178,9 @@ function buildRowMeta(t, agent) {
     );
   }
   const parts = [agent.builtIn ? t('metaBuiltIn') : t('metaCustom'), command];
+  if (agent.cliVersion?.installedVersion && agent.cliVersion.updateStatus !== 'update-available') {
+    parts.push(fillTemplate(t('metaCliVersion'), { version: agent.cliVersion.installedVersion }));
+  }
   const options = agent.discoveredOptions ?? [];
   const defaults = Object.entries(agent.defaultConfigOptions ?? {});
   const mappedKinds = new Set(defaults
@@ -432,6 +445,11 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
   const probeFlights = React.useRef(new Map());
   const [probingIds, setProbingIds] = React.useState(() => new Set());
   const [batchBusy, setBatchBusy] = React.useState(false);
+  const [cliCheckBusy, setCliCheckBusy] = React.useState(false);
+  const [upgradingIds, setUpgradingIds] = React.useState(() => new Set());
+  const cliCheckFlightRef = React.useRef(null);
+  const upgradeFlightsRef = React.useRef(new Map());
+  const upgradeConfirmRef = React.useRef(null);
   const [settingsBusy, setSettingsBusy] = React.useState(false);
   const [settingsDiagnostic, setSettingsDiagnostic] = React.useState('');
   const mountedRef = React.useRef(false);
@@ -444,6 +462,8 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
 
   const syncRemoteEpoch = React.useCallback((currentRemote) => {
     if (remoteSessionRef.current.remote !== currentRemote) {
+      upgradeConfirmRef.current?.close?.();
+      upgradeConfirmRef.current = null;
       remoteSessionRef.current = {
         remote: currentRemote,
         epoch: remoteSessionRef.current.epoch + 1,
@@ -519,8 +539,8 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
         latestSettingsRef.current = { remote, epoch: remoteEpoch, settings: cat.settings };
       }
       setSettingsBusy((settingsPendingCountsRef.current.get(remoteEpoch) ?? 0) > 0);
-      if (cat?.settings?.cardAppearance && liveStore?.setAppearance) {
-        liveStore.setAppearance(cat.settings.cardAppearance, epochs?.appearanceEpoch);
+      if (cat?.settings?.cardAppearance && liveStore?.setLegacyAppearance) {
+        liveStore.setLegacyAppearance(cat.settings.cardAppearance, epochs?.appearanceEpoch);
       }
       if (Array.isArray(cat?.agents) && liveStore?.setCatalogVisuals) {
         liveStore.setCatalogVisuals(cat.agents, epochs?.visualsEpoch);
@@ -555,6 +575,10 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
       catalogTicket.current += 1;
       drawerTicket.current += 1;
       probeFlights.current.clear();
+      cliCheckFlightRef.current = null;
+      upgradeFlightsRef.current.clear();
+      upgradeConfirmRef.current?.close?.();
+      upgradeConfirmRef.current = null;
       discardPreview();
       toastRef.current?.close?.();
     };
@@ -646,8 +670,8 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
         if (!res?.ok || !res.settings) throw remoteFailure(res, 'ACP_SETTINGS_FAILED');
         latestSettingsRef.current = { remote, epoch: remoteEpoch, settings: res.settings };
         setCatalog((prev) => (prev ? { ...prev, settings: res.settings } : prev));
-        if (res.settings.cardAppearance && liveStore?.setAppearance) {
-          liveStore.setAppearance(res.settings.cardAppearance);
+        if (res.settings.cardAppearance && liveStore?.setLegacyAppearance) {
+          liveStore.setLegacyAppearance(res.settings.cardAppearance);
         }
         notify(t('toastSettingsSaved'), 'ok');
       } catch (err) {
@@ -734,6 +758,121 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
     }
   };
 
+  const handleCheckCliUpdates = async () => {
+    const remote = readRemote();
+    if (cliCheckFlightRef.current?.remote === remote) return cliCheckFlightRef.current.promise;
+    const flight = { remote, promise: null };
+    const inScope = () => mountedRef.current && cliCheckFlightRef.current === flight && readRemote() === remote;
+    flight.promise = (async () => {
+      setCliCheckBusy(true);
+      try {
+        const result = await callUnary('checkAcpCliUpdates', { force: true });
+        if (!inScope()) return;
+        if (!result || typeof result.results !== 'object' || result.results === null) {
+          throw remoteFailure({ code: 'ACP_CLI_CHECK_INVALID' }, 'ACP_CLI_CHECK_INVALID');
+        }
+        setCatalog((prev) => prev && {
+          ...prev,
+          agents: prev.agents.map((agent) => result.results[agent.id]
+            ? { ...agent, cliVersion: result.results[agent.id] } : agent),
+        });
+        const values = Object.values(result.results);
+        const updates = values.filter((info) => info?.updateStatus === 'update-available').length;
+        const errors = values.filter((info) => info?.updateStatus === 'error').length;
+        notify(fillTemplate(t('toastCliCheckResult'), { checked: values.length, updates, errors }), errors ? 'warn' : 'ok');
+      } catch {
+        if (inScope()) notify(t('cliCheckFailed'), 'danger');
+      } finally {
+        if (cliCheckFlightRef.current === flight) {
+          cliCheckFlightRef.current = null;
+          if (mountedRef.current) setCliCheckBusy(false);
+        }
+      }
+    })();
+    cliCheckFlightRef.current = flight;
+    return flight.promise;
+  };
+
+  const performCliUpgrade = (id) => {
+    const remote = readRemote();
+    const existing = upgradeFlightsRef.current.get(id);
+    if (existing?.remote === remote) return existing.promise;
+    const flight = { remote, promise: null };
+    const drawerTicketAtStart = drawerTicket.current;
+    const inScope = () => mountedRef.current && upgradeFlightsRef.current.get(id) === flight && readRemote() === remote;
+    flight.promise = (async () => {
+      setUpgradingIds((prev) => new Set(prev).add(id));
+      try {
+        const result = await callUnary('upgradeAcpCli', { id });
+        if (!inScope()) return;
+        if (!result || result.id !== id || typeof result.ok !== 'boolean') {
+          throw remoteFailure({ code: 'ACP_CLI_UPGRADE_FAILED' }, 'ACP_CLI_UPGRADE_FAILED');
+        }
+        if (result.cliVersion) {
+          setCatalog((prev) => prev && {
+            ...prev,
+            agents: prev.agents.map((agent) => agent.id === id ? { ...agent, cliVersion: result.cliVersion } : agent),
+          });
+        }
+        if (!result.ok) {
+          if (drawerTicket.current === drawerTicketAtStart && draft.id === id) {
+            setDrawerIssue({
+              summary: 'cliUpgradeFailed',
+              diagnostic: [result.code, result.diagnostic ?? result.message].filter(Boolean).join(': '),
+            });
+          }
+          notify(t('cliUpgradeFailed'), 'danger');
+          return;
+        }
+        notify(fillTemplate(t('toastCliUpgraded'), {
+          name: allAgents.find((agent) => agent.id === id)?.displayName ?? id,
+          version: result.currentVersion ?? t('cliVersionUnknown'),
+        }), 'ok');
+        await refresh();
+      } catch (err) {
+        if (!inScope()) return;
+        if (drawerTicket.current === drawerTicketAtStart && draft.id === id) {
+          setDrawerIssue({ summary: 'cliUpgradeFailed', diagnostic: failureDiagnostic(err, 'ACP_CLI_UPGRADE_FAILED') });
+        }
+        notify(t('cliUpgradeFailed'), 'danger');
+      } finally {
+        if (upgradeFlightsRef.current.get(id) === flight) {
+          upgradeFlightsRef.current.delete(id);
+          if (mountedRef.current) {
+            setUpgradingIds((prev) => {
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+          }
+        }
+      }
+    })();
+    upgradeFlightsRef.current.set(id, flight);
+    return flight.promise;
+  };
+
+  const handleCliUpgrade = (agent) => {
+    const cli = agent.cliVersion;
+    if (!cli || cli.upgradeMode !== 'managed') return;
+    upgradeConfirmRef.current?.close?.();
+    upgradeConfirmRef.current = showConfirm({
+      title: fillTemplate(t('cliUpgradeConfirmTitle'), { name: agent.displayName }),
+      text: fillTemplate(t('cliUpgradeConfirmText'), {
+        current: cli.installedVersion ?? t('cliVersionUnknown'),
+        target: cli.latestVersion ?? t('cliUpgradeTargetLatest'),
+        command: cli.upgradeHint ?? t('cliUpgradeTargetLatest'),
+      }),
+      items: cli.upgradeHint ? [{ primary: cli.upgradeHint }] : [],
+      cancelLabel: t('cancelAction'),
+      confirmLabel: t('cliUpgradeConfirmAction'),
+      onConfirm: () => {
+        upgradeConfirmRef.current = null;
+        void performCliUpgrade(agent.id);
+      },
+    });
+  };
+
   const resetPreview = () => {
     discardPreview();
     setPreview(null);
@@ -781,6 +920,8 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
   };
 
   const closeEditor = () => {
+    upgradeConfirmRef.current?.close?.();
+    upgradeConfirmRef.current = null;
     drawerTicket.current += 1;
     iconPickTicket.current += 1;
     resetPreview();
@@ -940,7 +1081,6 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
 
   const settings = catalog?.settings ?? {
     leadAgentAutoApproveWorkspace: false,
-    cardAppearance: 'satin',
     mcpBridge: { enabled: false, allowedTools: [], allowedMcpServers: [] },
   };
   const mcpBridge = settings.mcpBridge ?? { enabled: false, allowedTools: [], allowedMcpServers: [] };
@@ -966,6 +1106,14 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
   const danglingInDraft = drawerBindings.filter((binding) => binding.dangling).map((binding) => binding.credentialRef);
   const sourceLabel = DISCOVERY_SOURCE_LABEL[drawerAgent?.detectedSource];
   const installHints = drawerAgent?.builtIn && !drawerAgent.detected ? drawerAgent.installHints ?? [] : [];
+  const cliVersion = drawerAgent?.cliVersion ?? {
+    installedVersion: null, latestVersion: null, updateStatus: 'unknown', upgradeMode: 'unsupported',
+    upgradeHint: null, checkedAt: null, checkCode: null, checkDetail: null,
+  };
+  const cliStatusKey = {
+    unknown: 'cliStatusUnknown', 'up-to-date': 'cliStatusCurrent', 'update-available': 'cliStatusAvailable',
+    manual: 'cliStatusManual', error: 'cliStatusError',
+  }[cliVersion.updateStatus] ?? 'cliStatusUnknown';
   const copyProps = { mono: true, copyLabel: t('copyValue'), copiedLabel: t('copiedValue') };
   const drawerBadge = drawerAgent && singleRowBadgeSpec(t, drawerAgent);
   const installedSummary = summarizeReadiness(t, installedAgents.map(agentReadiness));
@@ -1029,22 +1177,6 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
         void handleSettingsPatch({ leadAgentAutoApproveWorkspace: event.target.checked });
       },
     }),
-    h(
-      Field,
-      { label: t('appearanceLabel'), hint: t('appearanceHint') },
-      h(CapsuleSwitch, {
-        'aria-label': t('appearanceLabel'),
-        value: settings.cardAppearance === 'aurora' ? 'aurora' : 'satin',
-        disabled: storeBlocked || settingsBusy,
-        options: [
-          { id: 'satin', label: t('appearanceSatin') },
-          { id: 'aurora', label: t('appearanceAurora') },
-        ],
-        onChange: (next) => {
-          void handleSettingsPatch({ cardAppearance: next });
-        },
-      }),
-    ),
     h(Switch, {
       label: t('mcpBridgeLabel'),
       description: t('mcpBridgeHint'),
@@ -1075,6 +1207,11 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
         'aria-label': batchBusy ? t('probingInstalled') : undefined,
         'data-testid': 'acp-probe-all', onClick: () => void handleBatchProbe(),
       }, fillTemplate(t('probeInstalled'), { count: installedAgents.length })),
+      h(Button, {
+        variant: 'default', orbit: cliCheckBusy, disabled: storeBlocked || cliCheckBusy || installedAgents.length === 0,
+        'aria-label': cliCheckBusy ? t('checkingCliUpdates') : undefined,
+        'data-testid': 'acp-check-cli-updates', onClick: () => void handleCheckCliUpdates(),
+      }, t('checkCliUpdates')),
       h(Button, {
         variant: 'default', disabled: storeBlocked, 'data-testid': 'acp-add-custom-btn',
         onClick: () => openEditor(null),
@@ -1234,12 +1371,6 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
               value: h(Badge, { tone: drawerBadge.tone }, drawerBadge.label),
               'data-value-testid': 'acp-drawer-readiness',
             },
-            {
-              label: t('discoveryPath'),
-              value: drawerAgent.resolvedCommand,
-              ...copyProps,
-              'data-value-testid': 'acp-drawer-discovery-path',
-            },
             ...(formatProbedAt(drawerAgent.probedAt) ? [{
               label: t('lastProbedLabel'),
               value: formatProbedAt(drawerAgent.probedAt),
@@ -1247,6 +1378,51 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
             }] : []),
           ],
         }),
+        drawerAgent?.detected && h(
+          'div',
+          { className: 'omni-ui-stack', 'data-testid': 'acp-cli-version-section' },
+          h('strong', null, t('cliVersionHeading')),
+          h(KeyValueList, {
+            key: `${drawerAgent.id}-cli-version`,
+            items: [
+              {
+                label: t('cliCurrentVersion'), value: cliVersion.installedVersion ?? t('cliVersionUnknown'),
+                'data-value-testid': 'acp-cli-current-version',
+              },
+              ...(cliVersion.latestVersion ? [{
+                label: t('cliLatestVersion'), value: cliVersion.latestVersion,
+                'data-value-testid': 'acp-cli-latest-version',
+              }] : []),
+              {
+                label: t('cliUpdateStatus'), value: t(cliStatusKey),
+                'data-value-testid': 'acp-cli-update-status',
+              },
+              {
+                label: t('discoveryPath'), value: drawerAgent.resolvedCommand, ...copyProps,
+                'data-value-testid': 'acp-drawer-discovery-path',
+              },
+            ],
+          }),
+          cliVersion.updateStatus === 'error' && h(DiagnosticDisclosure, {
+            title: t('diagnosticTitle'),
+            text: [cliVersion.checkCode, cliVersion.checkDetail].filter(Boolean).join(': ') || t('cliStatusError'),
+            testId: 'acp-cli-update-diagnostic',
+          }),
+          cliVersion.upgradeMode === 'managed' && h(ActionGroup, { align: 'start' },
+            h(Button, {
+              variant: 'default', size: 'sm', orbit: upgradingIds.has(drawerAgent.id),
+              disabled: drawerBusy || upgradingIds.has(drawerAgent.id),
+              'data-testid': 'acp-upgrade-cli-btn', onClick: () => handleCliUpgrade(drawerAgent),
+            }, t('upgradeCliAction')),
+          ),
+          cliVersion.upgradeHint && h(KeyValueList, {
+            key: `${drawerAgent.id}-cli-upgrade-hint`,
+            items: [{
+              label: t('cliUpgradeHint'), value: cliVersion.upgradeHint, ...copyProps,
+              'data-value-testid': 'acp-cli-upgrade-hint',
+            }],
+          }),
+        ),
         installHints.length > 0 && h(
           'div',
           { className: 'omni-ui-stack' },

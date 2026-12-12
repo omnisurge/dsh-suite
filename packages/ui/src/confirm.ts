@@ -92,19 +92,21 @@ function createConfirmController(): (spec: ConfirmSpec) => ConfirmHandle {
 
     const card = document.createElement("div");
     card.className = "omni-ui-confirm";
+    const body = document.createElement("div");
+    body.className = "omni-ui-confirmBody";
 
     const title = document.createElement("h2");
     title.id = titleId;
     title.className = "omni-ui-confirmTitle";
     title.textContent = spec.title;
-    card.appendChild(title);
+    body.appendChild(title);
 
     if (spec.text !== undefined && textId !== undefined) {
       const text = document.createElement("p");
       text.id = textId;
       text.className = "omni-ui-confirmText";
       text.textContent = spec.text;
-      card.appendChild(text);
+      body.appendChild(text);
     }
 
     if (spec.items !== undefined && spec.items.length > 0) {
@@ -131,7 +133,7 @@ function createConfirmController(): (spec: ConfirmSpec) => ConfirmHandle {
         }
         list.appendChild(row);
       }
-      card.appendChild(list);
+      body.appendChild(list);
     }
 
     const actions = document.createElement("div");
@@ -152,7 +154,8 @@ function createConfirmController(): (spec: ConfirmSpec) => ConfirmHandle {
       confirm.setAttribute("aria-busy", "true");
     }
     actions.append(cancel, confirm);
-    card.appendChild(actions);
+    body.appendChild(actions);
+    card.appendChild(body);
     scrim.appendChild(card);
 
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;

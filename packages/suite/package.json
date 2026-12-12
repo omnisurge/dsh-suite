@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -77,6 +77,14 @@
       "types": "./lib/agent-teams.d.ts",
       "default": "./lib/agent-teams.js"
     },
+    "./appearance": {
+      "types": "./lib/appearance.d.ts",
+      "default": "./lib/appearance.js"
+    },
+    "./appearance-types": {
+      "types": "./lib/appearance-types.d.ts",
+      "default": "./lib/appearance-types.js"
+    },
     "./ocr-types": {
       "types": "./lib/ocr-types.d.ts",
       "default": "./lib/ocr-types.js"
@@ -110,6 +118,12 @@
     "lib/acp.js",
     "lib/acp-lead-service.d.ts",
     "lib/acp-lead-service.js",
+    "lib/acp-lead-markdown.d.ts",
+    "lib/acp-lead-markdown.js",
+    "lib/acp-lead-prompt.d.ts",
+    "lib/acp-lead-prompt.js",
+    "lib/acp-lead-pool.d.ts",
+    "lib/acp-lead-pool.js",
     "lib/acp-mcp-bridge.d.ts",
     "lib/acp-mcp-bridge.js",
     "lib/acp-permission.d.ts",
@@ -132,6 +146,12 @@
     "lib/agent-teams.js",
     "lib/ambient.d.ts",
     "lib/ambient.js",
+    "lib/appearance.d.ts",
+    "lib/appearance.js",
+    "lib/appearance-store.d.ts",
+    "lib/appearance-store.js",
+    "lib/appearance-types.d.ts",
+    "lib/appearance-types.js",
     "lib/approval-policy.d.ts",
     "lib/approval-policy.js",
     "lib/build-protocol.d.ts",
@@ -321,7 +341,7 @@
         "win32",
         "linux"
       ],
-      "note": "Suite 0.5.4 stable targets macOS DSH 0.2.2-rc.5; macOS isolated loopback native GUI G5 (verify:gui), deployed read-only upgrade probe, and full release gate receipts are recorded in docs/evidence/release-0.5.4.md. Windows/Linux G6b remain unverified; NAS execution is frozen by ADR-048. Earlier 0.5.4-3, 0.5.4-2, 0.5.4-1, 0.5.3, 0.5.2, 0.5.1, 0.5.0, 0.4.0 and rc.3 results are historical only."
+      "note": "Suite 0.5.5 stable release targets macOS DSH 0.2.2-rc.5; macOS isolated loopback native GUI G5 (verify:gui), real DSH 0.2.2-rc.5 GUI E2E lab, deployed 0.5.5-11 read-only upgrade probe, full release gate receipts, and public release records are recorded in docs/evidence/release-0.5.5.md. Windows/Linux G6b remain unverified; NAS execution is frozen by ADR-048. Earlier 0.5.5-1..0.5.5-11, 0.5.4, 0.5.3, 0.5.2, 0.5.1, 0.5.0, 0.4.0 and rc.3 results are historical only."
     }
   },
   "dependencies": {

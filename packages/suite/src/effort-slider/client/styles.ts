@@ -55,7 +55,9 @@ export const CSS = `
   padding: 0 6px;
   border: 1px solid var(--omni-border, rgba(128, 128, 128, .24));
   border-radius: 999px;
-  background: transparent;
+  background: var(--omni-island-glass-bg, transparent);
+  -webkit-backdrop-filter: var(--omni-island-glass-filter, none);
+  backdrop-filter: var(--omni-island-glass-filter, none);
   color: var(--omni-label-tertiary);
   font: inherit;
   font-size: 10px;
@@ -413,14 +415,31 @@ body[data-omniwc="chat"] .omnieff-model-menu { display: none; }
   right: 0;
   bottom: calc(100% + 8px);
   z-index: 1200;
+  isolation: isolate;
   width: min(312px, calc(100vw - 32px));
   overflow: hidden;
-  border: 1px solid var(--omni-stroke);
-  border-radius: 16px;
+  border: 1px solid var(--omni-floating-border, var(--omni-stroke));
+  border-radius: var(--omni-radius-lg, 16px);
   color: var(--omni-label-primary);
-  background: var(--omni-bg-elevated);
-  box-shadow: 0 14px 42px rgba(18, 24, 42, .18), 0 3px 10px rgba(18, 24, 42, .08);
-  animation: re-menu-in 150ms cubic-bezier(.22,1,.36,1);
+  background: transparent;
+  box-shadow: 0 14px 42px rgba(18, 24, 42, .18), 0 3px 10px rgba(18, 24, 42, .08), var(--omni-floating-rim, inset 0 0 0 transparent);
+  animation: var(--omni-theme-overlay-animation, re-menu-in) 150ms cubic-bezier(.22,1,.36,1);
+}
+.omnieff-model-menu::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background-image: var(--omni-floating-sheen, none);
+  background-color: var(--omni-floating-bg, var(--omni-bg-elevated));
+  -webkit-backdrop-filter: var(--omni-floating-filter, none);
+  backdrop-filter: var(--omni-floating-filter, none);
+  pointer-events: none;
+}
+.omnieff-model-menu::before,
+.omnieff-model-menu > * {
+  animation: var(--omni-theme-overlay-animation, re-menu-fade-in) 150ms cubic-bezier(.22,1,.36,1);
 }
 .omnieff-advanced {
   padding: 10px 12px 8px;
@@ -585,16 +604,19 @@ body[data-omniwc="chat"] .omnieff-model-menu { display: none; }
   transition: transform 170ms cubic-bezier(.22,1,.36,1);
 }
 .omnieff-setting-switch.is-on .omnieff-setting-switch-knob { transform: translateX(16px); }
-body[data-ds-dark-theme] .omnieff-model-menu {
-  border-color: rgba(136, 145, 180, .2);
+[data-ds-dark-theme] .omnieff-model-menu {
+  border-color: var(--omni-floating-border, rgba(136, 145, 180, .2));
   color: var(--omni-label-primary);
-  background: var(--omni-bg-elevated);
-  box-shadow: 0 18px 46px rgba(0,0,0,.48), 0 3px 12px rgba(0,0,0,.32);
+  box-shadow: 0 18px 46px rgba(0,0,0,.48), 0 3px 12px rgba(0,0,0,.32), var(--omni-floating-rim, inset 0 0 0 transparent);
 }
 body[data-ds-dark-theme] .omnieff-model-trigger { color: var(--omni-label-primary); }
 @keyframes re-menu-in {
-  from { opacity: 0; transform: translateY(5px) scale(.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  from { transform: translateY(5px) scale(.98); border-color: transparent; box-shadow: none; }
+  to { transform: translateY(0) scale(1); }
+}
+@keyframes re-menu-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 body:not([data-ds-dark-theme]) .omnieff-effort-slider {
   filter: none;
@@ -852,6 +874,40 @@ body[data-ds-dark-theme] .omnieff-adapt-panel {
     min-height: var(--omni-touch-target, 44px);
   }
 }
+.omnieff-effort[data-track]:not([data-track="nebula"]) .omnieff-effort-track,
+.omnieff-effort[data-track]:not([data-track="nebula"]) .omnieff-effort-slider[data-top] .omnieff-effort-track {
+  background: var(--omnieff-custom-track-bg);
+  box-shadow: inset 0 0 0 1px var(--omnieff-custom-track-border);
+  animation: none;
+}
+.omnieff-effort[data-track]:not([data-track="nebula"]) .omnieff-effort-slider .omnieff-effort-track::after {
+  background: var(--omnieff-custom-track-fill);
+  inset-inline-end: auto;
+  width: var(--omnieff-progress);
+  border-radius: inherit;
+}
+.omnieff-effort[data-track]:not([data-track="nebula"]) .omnieff-effort-track::before,
+.omnieff-effort[data-track]:not([data-track="nebula"]) .omnieff-effort-fx { display: none; }
+.omnieff-effort[data-track="satin"] {
+  --omnieff-custom-track-bg: var(--omni-bg-elevated);
+  --omnieff-custom-track-border: var(--omni-border);
+  --omnieff-custom-track-fill: linear-gradient(90deg, var(--omni-bg-muted), var(--omni-border-strong));
+}
+.omnieff-effort[data-track="accent"] {
+  --omnieff-custom-track-bg: var(--omni-bg-muted);
+  --omnieff-custom-track-border: var(--omni-border);
+  --omnieff-custom-track-fill: linear-gradient(90deg, var(--omni-brand), var(--omni-primary-fill));
+}
+.omnieff-effort[data-track="minimal"] {
+  --omnieff-custom-track-bg: var(--omni-bg-muted);
+  --omnieff-custom-track-border: var(--omni-border-strong);
+  --omnieff-custom-track-fill: var(--omni-border-strong);
+}
+.omnieff-effort[data-motion="off"] .omnieff-effort-slider[data-top] .omnieff-effort-track,
+.omnieff-effort[data-motion="off"].is-chibi .omnieff-effort-knob { animation-play-state: paused; }
+.omnieff-effort[data-motion="off"] .omnieff-effort-knob,
+.omnieff-effort[data-motion="off"] .omnieff-effort-flare,
+.omnieff-effort[data-motion="off"] .omnieff-effort-track::before { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .omnieff-effort-slider[data-top] .omnieff-effort-track,
   body:not([data-ds-dark-theme]) .omnieff-effort-slider[data-top] .omnieff-effort-track { animation: none; }
@@ -865,7 +921,40 @@ body[data-ds-dark-theme] .omnieff-adapt-panel {
   .omnieff-setting-switch,
   .omnieff-setting-switch-knob,
   body:not([data-ds-dark-theme]) .omnieff-effort-track::before { transition: none; }
-  .omnieff-model-menu { animation: none; }
+  .omnieff-model-menu,
+  .omnieff-model-menu::before,
+  .omnieff-model-menu > * { animation: none; }
   .omnieff-effort.is-chibi .omnieff-effort-knob { animation: none; }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .omnieff-model-menu,
+  [data-ds-dark-theme] .omnieff-model-menu {
+    background: var(--omni-bg-elevated);
+    border-color: var(--omni-border);
+    --omni-floating-rim: inset 0 0 0 transparent;
+  }
+  .omnieff-model-menu::before,
+  [data-ds-dark-theme] .omnieff-model-menu::before {
+    background-image: none;
+    background-color: var(--omni-bg-elevated);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .omnieff-skin-switch {
+    background: transparent;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (forced-colors: active) {
+  .omnieff-model-menu,
+  [data-ds-dark-theme] .omnieff-model-menu {
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+  .omnieff-model-menu::before,
+  [data-ds-dark-theme] .omnieff-model-menu::before {
+    background-color: Canvas;
+  }
 }
 `

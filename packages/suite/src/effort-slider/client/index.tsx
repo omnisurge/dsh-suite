@@ -41,6 +41,7 @@ import {
 } from '../shared.js'
 import { remoteSelectAccepted, tryDirectoryFor, unwrapCatalog, type CatalogGroup } from '../directory-bind.js'
 import { injectStyles, showConfirm, showToast, Switch, type ConfirmHandle } from '@omnisurge/dsh-ui'
+import { resolveEffectiveEffortTrack, type AppearanceThemeConfig, type AppearanceThemePatch, type AppearanceThemeUpdateResult } from '../../appearance-types.js'
 import { fillTemplate } from '../../shared/client-copy.js'
 import { CSS } from './styles.js'
 import type { SlotEntry, SlotHost } from './slot-host.js'
@@ -119,6 +120,7 @@ export const en = {
   'skin.chibi': 'Fish',
   'skin.classic': 'Classic',
   'skin.switchAriaLabel': 'Switch slider character, current: {name}',
+  'skin.saveFailed': 'Could not save the slider character. Try again.',
 } as const
 
 export const zh = {
@@ -182,6 +184,7 @@ export const zh = {
   'skin.chibi': '大肥鱼',
   'skin.classic': '经典光点',
   'skin.switchAriaLabel': '切换滑块形象，当前：{name}',
+  'skin.saveFailed': '无法保存滑块形象，请重试。',
 } as const
 
 export type EffortSliderCopyKey = keyof typeof zh
@@ -233,6 +236,20 @@ function resolveEffortDisplayName(
 
 const NOOP_SEAT_SUBSCRIBE = () => () => undefined
 const ZERO_SEAT_REVISION = () => 0
+const NO_THEME = () => null
+
+type SliderAppearanceService = {
+  readonly getSnapshot: () => { loaded: boolean; available: boolean; remoteReady: boolean; config: AppearanceThemeConfig }
+  readonly subscribe: (listener: () => void) => () => void
+  readonly update: (patch: AppearanceThemePatch) => Promise<AppearanceThemeUpdateResult>
+}
+type SliderSeatRegistry = EffortSeatRegistry & {
+  readonly theme?: {
+    readonly getSnapshot: () => AppearanceThemeConfig | null
+    readonly subscribe: (listener: () => void) => () => void
+    readonly selectSkin: (skinId: string) => void
+  }
+}
 
 interface ResolvedSeatEffort {
   readonly provider: EffortControlProvider | null
@@ -368,9 +385,9 @@ function writeThumbSkinPreference(skinId: string): void {
 function resolveSkinLabel(skin: EffortThumbSkin, tr: EffortSliderTranslate): string {
   if (skin.id === DEFAULT_EFFORT_THUMB_SKIN_ID) return tr('skin.chibi')
   if (skin.id === CLASSIC_EFFORT_THUMB_SKIN_ID) return tr('skin.classic')
-  if (typeof skin.label === 'string') return skin.label
+  if (typeof skin.label === 'string') return skin.label || skin.id
   const isEnglish = tr('skin.classic') === en['skin.classic']
-  return isEnglish ? skin.label.en : skin.label.zh
+  return (isEnglish ? skin.label?.en || skin.label?.zh : skin.label?.zh || skin.label?.en) || skin.id
 }
 
 let fallbackThumbSkinId = readThumbSkinPreference()
@@ -544,7 +561,7 @@ function drawRadiation(
   }
 }
 
-function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }: { directory: ModelDirectory; readonly sessionId?: SessionId; readonly seatRegistry?: EffortSeatRegistry; readonly locked?: boolean; readonly t?: EffortSliderTranslate }) {
+function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }: { directory: ModelDirectory; readonly sessionId?: SessionId; readonly seatRegistry?: SliderSeatRegistry; readonly locked?: boolean; readonly t?: EffortSliderTranslate }) {
   const tr = t ?? defaultEffortSliderTranslate
   const directoryState = useSyncExternalStore(
     (notify) => directory.store.subscribe(notify),
@@ -590,18 +607,25 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
     fallbackThumbSkinStore.getSnapshot,
   )
   void seatSkinRevision
+  const binding = seatRegistry?.theme
+  const themeConfig = useSyncExternalStore(binding?.subscribe ?? NOOP_SEAT_SUBSCRIBE, binding?.getSnapshot ?? NO_THEME)
+  const effectiveTrack = themeConfig ? resolveEffectiveEffortTrack(themeConfig) : 'nebula'
+  const motionMode = themeConfig?.motion ?? 'system'
+  const staticTrack = effectiveTrack !== 'nebula' || motionMode === 'off'
   const registrySkins = seatRegistry?.listThumbSkins() ?? []
   const availableSkins = registrySkins.length > 0 ? registrySkins : BUILTIN_THUMB_SKINS
   const activeSkin = (seatRegistry && registrySkins.length > 0
     ? seatRegistry.resolveThumbSkin()
     : availableSkins.find((skin) => skin.id === fallbackSkinId)) ?? availableSkins[0]
   const selectThumbSkin = useCallback((nextSkinId: string) => {
-    if (seatRegistry) {
+    if (binding) {
+      binding.selectSkin(nextSkinId)
+    } else if (seatRegistry) {
       seatRegistry.setActiveThumbSkinId(nextSkinId)
     } else {
       fallbackThumbSkinStore.set(nextSkinId)
     }
-  }, [seatRegistry])
+  }, [binding, seatRegistry])
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const committedRef = useRef(storeEffort)
@@ -657,7 +681,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
   }, [dragging])
 
   useEffect(() => {
-    if (!available) return
+    if (!available || effectiveTrack !== 'nebula') return
     const canvas = canvasRef.current
     if (canvas === null) return
     const context = canvas.getContext('2d')
@@ -684,13 +708,13 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
 
     const loop = (time: number) => {
       frame = 0
-      if (document.hidden || reducedMotion.matches) return
+      if (document.hidden || staticTrack || reducedMotion.matches) return
       draw(time)
       frame = window.requestAnimationFrame(loop)
     }
 
     const startLoop = () => {
-      if (reducedMotion.matches || document.hidden || frame !== 0) return
+      if (staticTrack || reducedMotion.matches || document.hidden || frame !== 0) return
       frame = window.requestAnimationFrame(loop)
     }
 
@@ -720,7 +744,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
     }
 
     const redraw = () => {
-      if (reducedMotion.matches) draw()
+      if (staticTrack || reducedMotion.matches) draw()
     }
 
     const resizeObserver = new ResizeObserver(() => {
@@ -745,7 +769,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
       themeObserver.disconnect()
       redrawRef.current = null
     }
-  }, [available])
+  }, [available, effectiveTrack, staticTrack])
 
   const rollback = useCallback(() => {
     const previous = committedRef.current
@@ -1048,6 +1072,8 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
     <div
       className={'omni-ui-tokens omnieff-effort' + skinClass + (hasCustomThumb ? ' is-custom-skin' : '') + (dragging ? ' is-dragging' : '') + (busy ? ' is-busy' : '') + (error === null ? '' : ' is-error')}
       title={title}
+      data-track={effectiveTrack}
+      data-motion={motionMode}
     >
       <div className="omnieff-effort-head">
         <span className="omnieff-effort-caption">{tr('effort.caption')}</span>
@@ -1402,7 +1428,7 @@ interface ModelSeatProps {
   /** Read-only slot ledger used to put the official ModelSelect and its child entries back. */
   readonly slotHost?: SlotHost
   /** Context-scoped extension registry exposed via Cordis `omnisurgeEffortSeat`. */
-  readonly seatRegistry?: EffortSeatRegistry
+  readonly seatRegistry?: SliderSeatRegistry
 }
 
 function ModelSeat(props: ModelSeatProps) {
@@ -1778,7 +1804,7 @@ function WorkModelRemoteSeat({
       {open ? (
         <div
           ref={menuRef}
-          className="omnieff-model-menu"
+          className="omnieff-model-menu omni-ui-floatingSurface"
           role="menu"
           aria-label={tr('model.menuAriaLabel')}
           aria-busy={busy}
@@ -2012,7 +2038,7 @@ function renderSlotEntries(
   ))
 }
 
-function EffortSliderOption({ controller, sessionId, seatRegistry, locked, t }: { readonly controller?: ModelDirectory; readonly sessionId?: SessionId; readonly seatRegistry?: EffortSeatRegistry; readonly locked: boolean; readonly t?: EffortSliderTranslate }) {
+function EffortSliderOption({ controller, sessionId, seatRegistry, locked, t }: { readonly controller?: ModelDirectory; readonly sessionId?: SessionId; readonly seatRegistry?: SliderSeatRegistry; readonly locked: boolean; readonly t?: EffortSliderTranslate }) {
   if (controller === undefined) return null
   return (
     <div className="omnieff-advanced">
@@ -2484,7 +2510,7 @@ function FallbackWorkModelReady({ controller, sessionId, locked, slotHost, usePr
       {open ? (
         <div
           ref={menuRef}
-          className="omnieff-model-menu"
+          className="omnieff-model-menu omni-ui-floatingSurface"
           role="menu"
           aria-label={tr('model.menuAriaLabel')}
           aria-busy={busy}
@@ -2673,7 +2699,53 @@ export function apply(ctx: ClientContext) {
     const slotHost = createSlotHost(scope, ctx)
     const bindDirectory = (sessionId: SessionId) => tryDirectoryFor((id) => modelDirectories.directoryFor(id), sessionId)
     const initialSkinId = readThumbSkinPreference()
-    const seatRegistry = createEffortSeatRegistry(initialSkinId)
+    const registry = createEffortSeatRegistry(initialSkinId)
+    let appearanceSvc: SliderAppearanceService | undefined
+    let themeConfig: AppearanceThemeConfig | null = null
+    let disposed = false
+    const themeListeners = new Set<() => void>()
+    const syncAppearance = () => {
+      const snapshot = appearanceSvc?.getSnapshot()
+      const next = snapshot?.loaded && snapshot.available ? snapshot.config : null
+      if (next) {
+        const id = next.surfaces.effortSliderThumb
+        registry.setActiveThumbSkinId(id)
+        if (readThumbSkinPreference() !== id) writeThumbSkinPreference(id)
+      }
+      if (themeConfig === next) return
+      themeConfig = next
+      themeListeners.forEach(listener => listener())
+    }
+    const theme: NonNullable<SliderSeatRegistry['theme']> = {
+      getSnapshot: () => themeConfig,
+      subscribe(listener) {
+        themeListeners.add(listener)
+        return () => { themeListeners.delete(listener) }
+      },
+      selectSkin(id) {
+        const service = appearanceSvc
+        const snapshot = service?.getSnapshot()
+        if (!service || !snapshot?.loaded || !snapshot.available || !snapshot.remoteReady) {
+          registry.setActiveThumbSkinId(id)
+          return
+        }
+        // An available theme is authoritative; only a confirmed write changes the seat.
+        void service.update({ surfaces: { effortSliderThumb: id } }).then(result => {
+          if (disposed || appearanceSvc !== service) return
+          syncAppearance()
+          if (!result.ok) showToast({text: t('skin.saveFailed'), tone: 'danger', closeLabel: t('toast.dismiss')})
+        })
+      },
+    }
+    const seatRegistry = Object.assign(registry, { theme })
+    scope.inject(['omnisurgeAppearance'], inner => {
+      const service = (typeof inner.get === 'function' ? inner.get('omnisurgeAppearance') : (inner as unknown as { omnisurgeAppearance?: unknown }).omnisurgeAppearance) as SliderAppearanceService | undefined
+      if (!service) return
+      appearanceSvc = service
+      const unsubscribe = service.subscribe(syncAppearance)
+      syncAppearance()
+      return () => { unsubscribe(); appearanceSvc = undefined; syncAppearance() }
+    })
     for (const skin of BUILTIN_THUMB_SKINS) {
       seatRegistry.service.registerThumbSkin(skin)
     }
@@ -2685,8 +2757,15 @@ export function apply(ctx: ClientContext) {
         writeThumbSkinPreference(nextSkinId)
       }
     })
-    ;(scope as unknown as { provide?: (name: string, value: unknown) => void }).provide?.(EFFORT_SEAT_SERVICE, seatRegistry.service)
+    ;(scope as unknown as { provide?: (name: string, value: unknown) => void }).provide?.(EFFORT_SEAT_SERVICE, {
+      ...seatRegistry.service,
+      setActiveThumbSkinId(skinId: string) {
+        if (typeof skinId === 'string' && skinId.trim()) theme.selectSkin(skinId.trim())
+      },
+    })
     scope.effect(() => () => {
+      disposed = true
+      themeListeners.clear()
       unsubSkinPersist()
       seatRegistry.clear()
     }, 'effort-slider: seat registry')

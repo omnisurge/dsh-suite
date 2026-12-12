@@ -9,6 +9,7 @@ import {
   type AcpBridgeMcpServerInfo,
   type AcpMcpBridgeSettings,
 } from './acp-types.js';
+import { bridgeToolGuidance, type AcpBridgeCatalogSnapshot, type AcpBridgeToolDigestItem } from './acp-lead-prompt.js';
 import { parseMcpToolName } from './mcp-disclosure.js';
 import { resolveImageMediaType, resolveImageMediaTypeFromBase64 } from './mime-sniff.js';
 
@@ -47,6 +48,8 @@ export function buildBridgeInstructions(
   scope: BridgeEndpointScope,
   mode: BridgeMode,
   teamEnabled: boolean,
+  isSubagent = false,
+  catalog?: AcpBridgeCatalogSnapshot,
 ): string {
   if (mode === 'worker') {
     const teamClause = teamEnabled
@@ -59,37 +62,22 @@ export function buildBridgeInstructions(
       teamClause
     );
   }
-  if (scope === 'ui') {
-    const taskClause = teamEnabled ? 'todo_write / team_task_*' : 'todo_write';
-    return (
-      'DSH native interactive UI, visual design, and collaboration tools. ' +
-      'Whenever presenting UI prototypes, motion/sprite comparisons, HTML previews, or visual design iterations to the user, ' +
-      'call omnidesign_open directly instead of replying with raw file links, and use omnidesign_update to refresh the existing canvas in-place. ' +
-      `Use present for direct visual/file delivery, ask_user_question for structured user choices, and ${taskClause} for task tracking.`
-    );
-  }
-  if (scope === 'host') {
-    return (
-      'DSH host runtime capabilities: sandbox-bypassing file reads (read / read_image for ~/.dsh/skills/** or paths outside your local sandbox), ' +
-      'subagent orchestration (subagent, subagent_fork, list_agents, wait_agent, send_message), OCR/document parsing, SSH, web search, and host terminals.'
-    );
-  }
   if (scope === 'downstream') {
     return (
       'External downstream MCP tools mounted inside DSH (named mcp__<server>__<tool>). ' +
       'Invoke directly by name; progressive mcp_search_tools and mcp_load_tools are not used.'
     );
   }
-  const coordClause = teamEnabled ? 'subagent / team_task_*' : 'subagent';
-  return (
-    'Omnisurge DSH bridge exposing native UI, host, and downstream MCP tools. ' +
-    'Whenever presenting UI prototypes, motion/sprite previews, HTML mockups, or visual design iterations to the user, ' +
-    'call omnidesign_open directly instead of replying with raw file links, and use omnidesign_update to iterate in-place on the same canvas. ' +
-    `Use present for direct visual/file delivery, read for DSH skill or sandbox-bypass reads, and ${coordClause} for multi-agent coordination.`
-  );
+  const description = {
+    ui: 'DSH native interactive UI, design and collaboration tools.',
+    host: 'DSH host runtime capabilities.',
+    all: 'Omnisurge DSH bridge for UI, host and downstream MCP tools.',
+  };
+  return [description[scope], bridgeToolGuidance(scope, teamEnabled, isSubagent, catalog)].filter(Boolean).join(' ');
 }
 
 const UI_BRIDGE_EXACT = new Set<string>([
+  'request_secret',
   'present',
   'ask_user_question',
   'todo_write',
@@ -121,9 +109,9 @@ const HARD_DENIED_PREFIXES = [
   'acp_',
 ] as const;
 
+const LEAD_MAIN_SESSION_ONLY_EXACT = new Set<string>(['request_secret', 'run_with_secret']);
+
 const LEAD_HARD_DENIED_EXACT = new Set<string>([
-  'request_secret',
-  'run_with_secret',
   'run_code',
   'suite_upgrade',
   'suite_component',
@@ -138,6 +126,7 @@ const LEAD_HARD_DENIED_EXACT = new Set<string>([
  * `bash` background jobs), and all DSH-exclusive tools.
  */
 const LEAD_REDUNDANT_LOCAL_TOOLS = new Set<string>([
+  'apply_patch',
   'write',
   'edit',
   'glob',
@@ -148,6 +137,7 @@ const LEAD_REDUNDANT_LOCAL_TOOLS = new Set<string>([
 interface ToolDefLike {
   readonly name: string;
   readonly description?: string;
+  readonly timeoutMs?: number;
   readonly parameters?: unknown;
   readonly inputSchema?: unknown;
   readonly output?: {
@@ -177,6 +167,7 @@ export interface AcpMcpBridgeHandle {
   readonly policyFingerprint: string;
   readonly mcpServerEntry: AcpMcpServerEntry;
   readonly mcpServerEntries: readonly AcpMcpServerEntry[];
+  getCatalogSnapshot(signal: AbortSignal, disclosedPurposes?: ReadonlyMap<string, string>): Promise<AcpBridgeCatalogSnapshot>;
   setTurnActive(active: boolean): void;
   close(): Promise<void>;
 }
@@ -199,6 +190,7 @@ export function classifyBridgeToolScope(
 export interface AcpMcpBridgeOptions {
   readonly ctx: Context;
   readonly mode?: 'worker' | 'lead';
+  readonly isSubagent?: boolean;
   readonly agent?: unknown;
   readonly policy: AcpMcpBridgeSettings;
   readonly knownMcpServers?: () => readonly string[];
@@ -231,7 +223,8 @@ export function isHardDeniedLeadBridgeTool(toolName: string): boolean {
 }
 
 /** Decide whether a tool is permitted on the Lead session bridge for the current team mode state. */
-export function isToolAllowedInLeadBridge(toolName: string, teamModeEnabled: boolean): boolean {
+export function isToolAllowedInLeadBridge(toolName: string, teamModeEnabled: boolean, isSubagent = false): boolean {
+  if (isSubagent && LEAD_MAIN_SESSION_ONLY_EXACT.has(toolName)) return false;
   if (isHardDeniedLeadBridgeTool(toolName)) return false;
   if (LEAD_REDUNDANT_LOCAL_TOOLS.has(toolName)) return false;
   if (toolName.toLowerCase().startsWith('team_task') && !teamModeEnabled) {
@@ -327,6 +320,7 @@ async function resolveAllowedBridgeToolMap(
   knownServers?: readonly string[],
   mode: 'worker' | 'lead' = 'worker',
   teamModeEnabled = false,
+  isSubagent = false,
 ): Promise<Map<string, ToolDefLike>> {
   const allowed = new Map<string, ToolDefLike>();
   if (mode === 'worker' && !policy.enabled) return allowed;
@@ -348,7 +342,7 @@ async function resolveAllowedBridgeToolMap(
       for (const def of scopedDefs) {
         if (!def || typeof def.name !== 'string') continue;
         const ok = mode === 'lead'
-          ? isToolAllowedInLeadBridge(def.name, teamModeEnabled)
+          ? isToolAllowedInLeadBridge(def.name, teamModeEnabled, isSubagent)
           : isToolAllowedByBridgePolicy(def.name, policy, knownServers, teamModeEnabled);
         if (ok) allowed.set(def.name, def);
       }
@@ -358,7 +352,7 @@ async function resolveAllowedBridgeToolMap(
         if (!def || typeof def.name !== 'string' || allowed.has(def.name)) continue;
         if (!parseMcpPublicServerName(def.name, knownServers)) continue;
         const ok = mode === 'lead'
-          ? isToolAllowedInLeadBridge(def.name, teamModeEnabled)
+          ? isToolAllowedInLeadBridge(def.name, teamModeEnabled, isSubagent)
           : isToolAllowedByBridgePolicy(def.name, policy, knownServers, teamModeEnabled);
         if (ok) allowed.set(def.name, def);
       }
@@ -402,21 +396,19 @@ export function resolveEffectiveCallTimeoutMs(
   explicitTimeoutMs: number | undefined,
   bridgeMode: 'worker' | 'lead',
   toolArgs: Record<string, unknown>,
+  toolDefTimeoutMs?: number,
 ): number {
   if (typeof explicitTimeoutMs === 'number' && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
     return explicitTimeoutMs;
   }
-  const baseMs = bridgeMode === 'lead' ? BRIDGE_LEAD_DEFAULT_CALL_TIMEOUT_MS : BRIDGE_DEFAULT_CALL_TIMEOUT_MS;
-  if (bridgeMode !== 'lead') {
-    return baseMs;
-  }
-  const rawRequested = typeof toolArgs.timeout_ms === 'number'
-    ? toolArgs.timeout_ms
-    : (typeof toolArgs.timeoutMs === 'number' ? toolArgs.timeoutMs : NaN);
-  if (Number.isFinite(rawRequested) && rawRequested > 0) {
-    return Math.min(BRIDGE_MAX_CALL_TIMEOUT_MS, Math.max(baseMs, Math.ceil(rawRequested) + BRIDGE_CALL_TIMEOUT_GRACE_MS));
-  }
-  return baseMs;
+  if (bridgeMode !== 'lead') return BRIDGE_DEFAULT_CALL_TIMEOUT_MS;
+  const defFloorMs = typeof toolDefTimeoutMs === 'number' && Number.isFinite(toolDefTimeoutMs) && toolDefTimeoutMs > 0
+    ? Math.max(BRIDGE_LEAD_DEFAULT_CALL_TIMEOUT_MS, Math.ceil(toolDefTimeoutMs) + BRIDGE_CALL_TIMEOUT_GRACE_MS)
+    : BRIDGE_LEAD_DEFAULT_CALL_TIMEOUT_MS;
+  const requested = [toolArgs.timeout_ms, toolArgs.timeoutMs].find(
+    (value): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0,
+  );
+  return Math.min(BRIDGE_MAX_CALL_TIMEOUT_MS, Math.max(defFloorMs, requested === undefined ? 0 : Math.ceil(requested) + BRIDGE_CALL_TIMEOUT_GRACE_MS));
 }
 
 async function formatContentBlocks(
@@ -538,6 +530,8 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
     const scrubbed = options.redact(text);
     return scrubbed.includes(token) ? scrubbed.split(token).join('[REDACTED]') : scrubbed;
   };
+  const bridgeMode = options.mode ?? 'worker';
+  const isSubagent = options.isSubagent ?? false;
   const explicitCallTimeoutMs = options.callTimeoutMs;
 
   let turnActive = true;
@@ -598,13 +592,12 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
   };
 
   const resolveCachedToolMap = async (
-    bridgeMode: 'worker' | 'lead',
     teamEnabled: boolean,
     knownServers: readonly string[] | undefined,
     signal: AbortSignal,
     forceRefresh = false,
   ): Promise<Map<string, ToolDefLike>> => {
-    const cacheKey = `${bridgeMode}\0${teamEnabled ? '1' : '0'}\0${(knownServers ?? []).join('\u001f')}`;
+    const cacheKey = `${bridgeMode}\0${isSubagent}\0${teamEnabled ? '1' : '0'}\0${(knownServers ?? []).join('\u001f')}`;
     const myEpoch = cacheEpoch;
     const now = Date.now();
     if (!forceRefresh && toolMapCache && toolMapCache.key === cacheKey && toolMapCache.expiresAt > now) {
@@ -628,6 +621,7 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
       knownServers,
       bridgeMode,
       teamEnabled,
+      isSubagent,
     ).then((map) => {
       const effectiveSignal = effectiveController ? effectiveController.signal : signal;
       if (!effectiveSignal.aborted && !closed && cacheEpoch === myEpoch) {
@@ -659,6 +653,39 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
     return resolvePromise;
   };
 
+  const getCatalogSnapshot = async (signal: AbortSignal, disclosedPurposes?: ReadonlyMap<string, string>): Promise<AcpBridgeCatalogSnapshot> => {
+    const teamEnabled = options.isTeamModeEnabled?.() === true;
+    const knownServers = options.knownMcpServers?.();
+    const map = await resolveCachedToolMap(teamEnabled, knownServers, signal);
+    signal.throwIfAborted();
+    const uiTools: AcpBridgeToolDigestItem[] = [];
+    const hostTools: AcpBridgeToolDigestItem[] = [];
+    const counts = new Map<string, number>();
+    const activeNames = new Set([...map.keys()].sort());
+    for (const name of activeNames) {
+      const scope = classifyBridgeToolScope(name, knownServers);
+      if (scope === 'downstream') {
+        const server = parseMcpPublicServerName(name, knownServers)!;
+        counts.set(server, (counts.get(server) ?? 0) + 1);
+      } else {
+        const description = redactAll(map.get(name)!.description ?? '').replace(/\s+/gu, ' ').trim();
+        const firstSentence = description.split(/(?<=[。！？])|(?<=[.!?])\s/u, 1)[0];
+        const characters = [...firstSentence].slice(0, 96);
+        let summary = characters.join('');
+        if (name === 'request_secret' && !summary.includes('secret-input')) {
+          const prefix = '[secret-input] ';
+          summary = prefix + characters.slice(0, 96 - prefix.length).join('');
+        }
+        (scope === 'ui' ? uiTools : hostTools).push({ name, scope, summary });
+      }
+    }
+    const downstreamServers = [...counts].map(([serverName, toolCount]) => {
+      const purpose = disclosedPurposes?.get(serverName);
+      return { serverName, toolCount, ...(purpose && { purpose: redactAll(purpose) }) };
+    });
+    return { bridgeConnected: true, isSubagent, teamEnabled, uiTools, hostTools, downstreamServers, activeNames };
+  };
+
   const abortControllers = (controllers: Set<AbortController>, reason: string): void => {
     for (const controller of controllers) {
       controller.abort(new Error(reason));
@@ -676,14 +703,10 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
 
   const executeAllowedTool = async (
     toolName: string,
+    def: ToolDefLike | undefined,
     args: Record<string, unknown>,
     signal: AbortSignal,
   ): Promise<{ readonly content: readonly McpToolContentBlock[]; readonly isError: boolean }> => {
-    const bridgeMode = options.mode === 'lead' ? 'lead' : 'worker';
-    const teamEnabled = options.isTeamModeEnabled?.() === true;
-    const knownServers = options.knownMcpServers?.();
-    const allowedMap = await resolveCachedToolMap(bridgeMode, teamEnabled, knownServers, signal, true);
-    const def = allowedMap.get(toolName);
     if (!def) {
       return {
         content: [{ type: 'text', text: `Tool "${toolName}" is unavailable or not permitted by bridge policy.` }],
@@ -828,37 +851,32 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
         return;
       }
 
-      if (rpc.method === 'initialize') {
-        const bridgeMode: BridgeMode = options.mode === 'lead' ? 'lead' : 'worker';
-        const teamEnabled = options.isTeamModeEnabled?.() === true;
-        sendJson(res, 200, {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            protocolVersion: BRIDGE_PROTOCOL_VERSION,
-            capabilities: { tools: {} },
-            serverInfo: { name: endpoint.serverName, version: '1.0.0' },
-            instructions: buildBridgeInstructions(endpoint.scope, bridgeMode, teamEnabled),
-          },
-        });
-        return;
-      }
-
       if (rpc.method === 'ping') {
         sendJson(res, 200, { jsonrpc: '2.0', id, result: {} });
         return;
       }
 
-      if (rpc.method === 'tools/list') {
+      if (rpc.method === 'tools/list' || rpc.method === 'initialize') {
         const listController = new AbortController();
         const onListClose = () => listController.abort(new Error('HTTP client disconnected.'));
         res.once('close', onListClose);
         try {
-          const bridgeMode = options.mode === 'lead' ? 'lead' : 'worker';
           const teamEnabled = options.isTeamModeEnabled?.() === true;
+          if (rpc.method === 'initialize') {
+            const catalog = bridgeMode === 'lead' ? await getCatalogSnapshot(listController.signal) : undefined;
+            sendJson(res, 200, {
+              jsonrpc: '2.0', id,
+              result: {
+                protocolVersion: BRIDGE_PROTOCOL_VERSION,
+                capabilities: { tools: {} },
+                serverInfo: { name: endpoint.serverName, version: '1.0.0' },
+                instructions: buildBridgeInstructions(endpoint.scope, bridgeMode, teamEnabled, isSubagent, catalog),
+              },
+            });
+            return;
+          }
           const knownServers = options.knownMcpServers?.();
           const allowedMap = await resolveCachedToolMap(
-            bridgeMode,
             teamEnabled,
             knownServers,
             listController.signal,
@@ -888,11 +906,10 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
           return;
         }
         const toolName = typeof params?.name === 'string' ? params.name.trim() : '';
-        const bridgeMode = options.mode === 'lead' ? 'lead' : 'worker';
         const teamEnabled = options.isTeamModeEnabled?.() === true;
         const knownServers = options.knownMcpServers?.();
         const permitted = bridgeMode === 'lead'
-          ? isToolAllowedInLeadBridge(toolName, teamEnabled)
+          ? isToolAllowedInLeadBridge(toolName, teamEnabled, isSubagent)
           : isToolAllowedByBridgePolicy(toolName, policy, knownServers, teamEnabled);
         const scopeMatches = endpoint.scope === 'all' || classifyBridgeToolScope(toolName, knownServers) === endpoint.scope;
         if (!toolName || !permitted || !scopeMatches) {
@@ -914,18 +931,16 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
           return;
         }
 
-        const effectiveCallTimeoutMs = resolveEffectiveCallTimeoutMs(explicitCallTimeoutMs, bridgeMode, toolArgs);
         const callController = new AbortController();
         inFlightCallControllers.add(callController);
-        const timer = setTimeout(() => {
-          callController.abort(new Error(`Bridge tool call "${toolName}" timed out after ${effectiveCallTimeoutMs}ms.`));
-        }, effectiveCallTimeoutMs);
-        timer.unref?.();
+        let timer: NodeJS.Timeout | undefined;
         const onSocketClose = () => {
           callController.abort(new Error('HTTP client disconnected.'));
         };
         res.once('close', onSocketClose);
         try {
+          const allowedMap = await resolveCachedToolMap(teamEnabled, knownServers, callController.signal, true);
+          callController.signal.throwIfAborted();
           if (closed || !turnActive || !options.isTurnActive()) {
             sendJson(res, 200, {
               jsonrpc: '2.0',
@@ -934,7 +949,13 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
             });
             return;
           }
-          const result = await executeAllowedTool(toolName, toolArgs, callController.signal);
+          const def = allowedMap.get(toolName);
+          const effectiveCallTimeoutMs = resolveEffectiveCallTimeoutMs(explicitCallTimeoutMs, bridgeMode, toolArgs, def?.timeoutMs);
+          timer = setTimeout(() => {
+            callController.abort(new Error(`Bridge tool call "${toolName}" timed out after ${effectiveCallTimeoutMs}ms.`));
+          }, effectiveCallTimeoutMs);
+          timer.unref?.();
+          const result = await executeAllowedTool(toolName, def, toolArgs, callController.signal);
           sendJson(res, 200, { jsonrpc: '2.0', id, result });
         } catch (err) {
           const message = redactAll(err instanceof Error ? err.message : String(err));
@@ -1032,6 +1053,7 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
     policyFingerprint,
     mcpServerEntry,
     mcpServerEntries,
+    getCatalogSnapshot,
     setTurnActive(active: boolean) {
       turnActive = active;
       cacheEpoch += 1;

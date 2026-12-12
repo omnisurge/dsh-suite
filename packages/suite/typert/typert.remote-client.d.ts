@@ -5,9 +5,10 @@ import type {
   TypertRemoteInfo,
   TypertRemoteMethod,
 } from '@deepseek-ai/dsh-typert-protocol'
-import type { AcpAgentDeleteRequest, AcpAgentDeleteResult, AcpAgentSaveRequest, AcpAgentSaveResult, AcpAgentsCatalog, AcpCancelRunRequest, AcpCancelRunResult, AcpDecidePermissionRequest, AcpDecidePermissionResult, AcpInspectCredentialRefRequest, AcpInspectCredentialRefResult, AcpLeadActivateRequest, AcpLeadConfigUpdateRequest, AcpLeadPermissionDecisionRequest, AcpLeadPermissionDecisionResult, AcpLeadRestoreRequest, AcpLeadSessionView, AcpLeadStreamFrame, AcpProbeAgentRequest, AcpProbeAgentResult, AcpRunsStreamFrame, AcpSettingsUpdateRequest, AcpSettingsUpdateResult } from '@omnisurge/dsh-suite/acp-types'
+import type { AcpAgentDeleteRequest, AcpAgentDeleteResult, AcpAgentSaveRequest, AcpAgentSaveResult, AcpAgentsCatalog, AcpCancelRunRequest, AcpCancelRunResult, AcpCheckCliUpdatesRequest, AcpCheckCliUpdatesResult, AcpDecidePermissionRequest, AcpDecidePermissionResult, AcpInspectCredentialRefRequest, AcpInspectCredentialRefResult, AcpLeadActivateRequest, AcpLeadConfigUpdateRequest, AcpLeadPermissionDecisionRequest, AcpLeadPermissionDecisionResult, AcpLeadRestoreRequest, AcpLeadSessionView, AcpLeadStreamFrame, AcpProbeAgentRequest, AcpProbeAgentResult, AcpRunsStreamFrame, AcpSettingsUpdateRequest, AcpSettingsUpdateResult, AcpUpgradeCliRequest, AcpUpgradeCliResult } from '@omnisurge/dsh-suite/acp-types'
+import type { AppearanceThemeImportRequest, AppearanceThemePatch, AppearanceThemeSnapshot, AppearanceThemeStreamFrame, AppearanceThemeUpdateResult } from '@omnisurge/dsh-suite/appearance-types'
 import type { DocumentParseCapabilities, DocumentParseRequest, DocumentParseResult } from '@omnisurge/dsh-suite/document-parse-types'
-import type { EnvironmentNoteDraft, EnvironmentNoteMigrationDecision, EnvironmentNoteMigrationPreview, EnvironmentNoteMigrationResult, EnvironmentNotesStatePayload } from '@omnisurge/dsh-suite/environment-notes-types'
+import type { EnvironmentNoteDraft, EnvironmentNotesStatePayload } from '@omnisurge/dsh-suite/environment-notes-types'
 import type { McpDisclosureConfigInput, McpDisclosureSnapshot, McpDisclosureWriteResult, McpServerDisclosurePolicy } from '@omnisurge/dsh-suite/mcp-disclosure-types'
 import type { OcrCapabilities, OcrImageAttachment, OcrRecognizeResult, OcrRenderResult } from '@omnisurge/dsh-suite/ocr-types'
 import type { SetupCheck, SetupInspection } from '@omnisurge/dsh-suite/searxng'
@@ -19,6 +20,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     acpAgentsCatalog: () => Promise<RemoteResult<AcpAgentsCatalog>>
     activateAcpLead: (request: AcpLeadActivateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     cancelAcpRun: (request: AcpCancelRunRequest) => Promise<RemoteResult<AcpCancelRunResult>>
+    checkAcpCliUpdates: (request?: AcpCheckCliUpdatesRequest) => Promise<RemoteResult<AcpCheckCliUpdatesResult>>
     decideAcpLeadPermission: (request: AcpLeadPermissionDecisionRequest) => Promise<RemoteResult<AcpLeadPermissionDecisionResult>>
     decideAcpPermission: (request: AcpDecidePermissionRequest) => Promise<RemoteResult<AcpDecidePermissionResult>>
     deleteAcpAgent: (request: AcpAgentDeleteRequest) => Promise<RemoteResult<AcpAgentDeleteResult>>
@@ -31,17 +33,23 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     saveAcpAgent: (request: AcpAgentSaveRequest) => Promise<RemoteResult<AcpAgentSaveResult>>
     updateAcpLeadConfig: (request: AcpLeadConfigUpdateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     updateAcpSettings: (request: AcpSettingsUpdateRequest) => Promise<RemoteResult<AcpSettingsUpdateResult>>
+    upgradeAcpCli: (request: AcpUpgradeCliRequest) => Promise<RemoteResult<AcpUpgradeCliResult>>
   }
   interface TypertRemoteNamespace$6f6d6e6973757267654167656e745465616d73 {
-    applyEnvironmentNotesMigration: (decisions: EnvironmentNoteMigrationDecision[]) => Promise<RemoteResult<EnvironmentNoteMigrationResult>>
     deleteEnvironmentNoteEntry: (id: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     environmentNotes: () => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     limitModeStatus: () => Promise<RemoteResult<LimitModeStatus>>
-    previewEnvironmentNotesMigration: () => Promise<RemoteResult<EnvironmentNoteMigrationPreview>>
     saveEnvironmentNotes: (text: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     saveTeamModeDefault: (enabled: boolean) => Promise<RemoteResult<TeamModeStatus>>
     teamModeStatus: () => Promise<RemoteResult<TeamModeStatus>>
     upsertEnvironmentNoteEntry: (draft: EnvironmentNoteDraft) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
+  }
+  interface TypertRemoteNamespace$6f6d6e697375726765417070656172616e6365 {
+    followAppearanceTheme: (signal?: AbortSignal) => RemoteStreamHandle<AppearanceThemeStreamFrame, never>
+    importAppearanceTheme: (request: AppearanceThemeImportRequest) => Promise<RemoteResult<AppearanceThemeUpdateResult>>
+    readAppearanceTheme: () => Promise<RemoteResult<AppearanceThemeSnapshot>>
+    resetAppearanceTheme: () => Promise<RemoteResult<AppearanceThemeUpdateResult>>
+    updateAppearanceTheme: (patch: AppearanceThemePatch) => Promise<RemoteResult<AppearanceThemeUpdateResult>>
   }
   interface TypertRemoteNamespace$6f6d6e6973757267654566666f7274536c69646572 {
     followEffortSliderState: (signal?: AbortSignal) => RemoteStreamHandle<EffortSliderStateFrame, never>
@@ -120,6 +128,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeAcp/acpAgentsCatalog': () => Promise<RemoteResult<AcpAgentsCatalog>>
     'omnisurgeAcp/activateAcpLead': (request: AcpLeadActivateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     'omnisurgeAcp/cancelAcpRun': (request: AcpCancelRunRequest) => Promise<RemoteResult<AcpCancelRunResult>>
+    'omnisurgeAcp/checkAcpCliUpdates': (request?: AcpCheckCliUpdatesRequest) => Promise<RemoteResult<AcpCheckCliUpdatesResult>>
     'omnisurgeAcp/decideAcpLeadPermission': (request: AcpLeadPermissionDecisionRequest) => Promise<RemoteResult<AcpLeadPermissionDecisionResult>>
     'omnisurgeAcp/decideAcpPermission': (request: AcpDecidePermissionRequest) => Promise<RemoteResult<AcpDecidePermissionResult>>
     'omnisurgeAcp/deleteAcpAgent': (request: AcpAgentDeleteRequest) => Promise<RemoteResult<AcpAgentDeleteResult>>
@@ -132,15 +141,19 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeAcp/saveAcpAgent': (request: AcpAgentSaveRequest) => Promise<RemoteResult<AcpAgentSaveResult>>
     'omnisurgeAcp/updateAcpLeadConfig': (request: AcpLeadConfigUpdateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     'omnisurgeAcp/updateAcpSettings': (request: AcpSettingsUpdateRequest) => Promise<RemoteResult<AcpSettingsUpdateResult>>
-    'omnisurgeAgentTeams/applyEnvironmentNotesMigration': (decisions: EnvironmentNoteMigrationDecision[]) => Promise<RemoteResult<EnvironmentNoteMigrationResult>>
+    'omnisurgeAcp/upgradeAcpCli': (request: AcpUpgradeCliRequest) => Promise<RemoteResult<AcpUpgradeCliResult>>
     'omnisurgeAgentTeams/deleteEnvironmentNoteEntry': (id: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     'omnisurgeAgentTeams/environmentNotes': () => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     'omnisurgeAgentTeams/limitModeStatus': () => Promise<RemoteResult<LimitModeStatus>>
-    'omnisurgeAgentTeams/previewEnvironmentNotesMigration': () => Promise<RemoteResult<EnvironmentNoteMigrationPreview>>
     'omnisurgeAgentTeams/saveEnvironmentNotes': (text: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     'omnisurgeAgentTeams/saveTeamModeDefault': (enabled: boolean) => Promise<RemoteResult<TeamModeStatus>>
     'omnisurgeAgentTeams/teamModeStatus': () => Promise<RemoteResult<TeamModeStatus>>
     'omnisurgeAgentTeams/upsertEnvironmentNoteEntry': (draft: EnvironmentNoteDraft) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
+    'omnisurgeAppearance/followAppearanceTheme': (signal?: AbortSignal) => RemoteStreamHandle<AppearanceThemeStreamFrame, never>
+    'omnisurgeAppearance/importAppearanceTheme': (request: AppearanceThemeImportRequest) => Promise<RemoteResult<AppearanceThemeUpdateResult>>
+    'omnisurgeAppearance/readAppearanceTheme': () => Promise<RemoteResult<AppearanceThemeSnapshot>>
+    'omnisurgeAppearance/resetAppearanceTheme': () => Promise<RemoteResult<AppearanceThemeUpdateResult>>
+    'omnisurgeAppearance/updateAppearanceTheme': (patch: AppearanceThemePatch) => Promise<RemoteResult<AppearanceThemeUpdateResult>>
     'omnisurgeEffortSlider/followEffortSliderState': (signal?: AbortSignal) => RemoteStreamHandle<EffortSliderStateFrame, never>
     'omnisurgeMultimodal/documentParse': (input: DocumentParseRequest, signal?: AbortSignal) => Promise<RemoteResult<DocumentParseResult>>
     'omnisurgeMultimodal/documentParseCapabilities': () => Promise<RemoteResult<DocumentParseCapabilities>>
@@ -204,6 +217,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertRemoteNamespaceMap {
     'omnisurgeAcp': TypertRemoteNamespace$6f6d6e697375726765416370
     'omnisurgeAgentTeams': TypertRemoteNamespace$6f6d6e6973757267654167656e745465616d73
+    'omnisurgeAppearance': TypertRemoteNamespace$6f6d6e697375726765417070656172616e6365
     'omnisurgeEffortSlider': TypertRemoteNamespace$6f6d6e6973757267654566666f7274536c69646572
     'omnisurgeMultimodal': TypertRemoteNamespace$6f6d6e6973757267654d756c74696d6f64616c
     'omnisurgeSearxngSetup': TypertRemoteNamespace$6f6d6e69737572676553656172786e675365747570
@@ -218,6 +232,7 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeAcp/acpAgentsCatalog': TypertRemoteMethod<{  }, AcpAgentsCatalog>
   readonly 'omnisurgeAcp/activateAcpLead': TypertRemoteMethod<{ readonly 'request': AcpLeadActivateRequest }, AcpLeadSessionView>
   readonly 'omnisurgeAcp/cancelAcpRun': TypertRemoteMethod<{ readonly 'request': AcpCancelRunRequest }, AcpCancelRunResult>
+  readonly 'omnisurgeAcp/checkAcpCliUpdates': TypertRemoteMethod<{ readonly 'request'?: AcpCheckCliUpdatesRequest }, AcpCheckCliUpdatesResult>
   readonly 'omnisurgeAcp/decideAcpLeadPermission': TypertRemoteMethod<{ readonly 'request': AcpLeadPermissionDecisionRequest }, AcpLeadPermissionDecisionResult>
   readonly 'omnisurgeAcp/decideAcpPermission': TypertRemoteMethod<{ readonly 'request': AcpDecidePermissionRequest }, AcpDecidePermissionResult>
   readonly 'omnisurgeAcp/deleteAcpAgent': TypertRemoteMethod<{ readonly 'request': AcpAgentDeleteRequest }, AcpAgentDeleteResult>
@@ -230,15 +245,19 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeAcp/saveAcpAgent': TypertRemoteMethod<{ readonly 'request': AcpAgentSaveRequest }, AcpAgentSaveResult>
   readonly 'omnisurgeAcp/updateAcpLeadConfig': TypertRemoteMethod<{ readonly 'request': AcpLeadConfigUpdateRequest }, AcpLeadSessionView>
   readonly 'omnisurgeAcp/updateAcpSettings': TypertRemoteMethod<{ readonly 'request': AcpSettingsUpdateRequest }, AcpSettingsUpdateResult>
-  readonly 'omnisurgeAgentTeams/applyEnvironmentNotesMigration': TypertRemoteMethod<{ readonly 'decisions': EnvironmentNoteMigrationDecision[] }, EnvironmentNoteMigrationResult>
+  readonly 'omnisurgeAcp/upgradeAcpCli': TypertRemoteMethod<{ readonly 'request': AcpUpgradeCliRequest }, AcpUpgradeCliResult>
   readonly 'omnisurgeAgentTeams/deleteEnvironmentNoteEntry': TypertRemoteMethod<{ readonly 'id': string }, EnvironmentNotesStatePayload>
   readonly 'omnisurgeAgentTeams/environmentNotes': TypertRemoteMethod<{  }, EnvironmentNotesStatePayload>
   readonly 'omnisurgeAgentTeams/limitModeStatus': TypertRemoteMethod<{  }, LimitModeStatus>
-  readonly 'omnisurgeAgentTeams/previewEnvironmentNotesMigration': TypertRemoteMethod<{  }, EnvironmentNoteMigrationPreview>
   readonly 'omnisurgeAgentTeams/saveEnvironmentNotes': TypertRemoteMethod<{ readonly 'text': string }, EnvironmentNotesStatePayload>
   readonly 'omnisurgeAgentTeams/saveTeamModeDefault': TypertRemoteMethod<{ readonly 'enabled': boolean }, TeamModeStatus>
   readonly 'omnisurgeAgentTeams/teamModeStatus': TypertRemoteMethod<{  }, TeamModeStatus>
   readonly 'omnisurgeAgentTeams/upsertEnvironmentNoteEntry': TypertRemoteMethod<{ readonly 'draft': EnvironmentNoteDraft }, EnvironmentNotesStatePayload>
+  readonly 'omnisurgeAppearance/followAppearanceTheme': TypertRemoteMethod<{  }, AppearanceThemeStreamFrame, 'stream'>
+  readonly 'omnisurgeAppearance/importAppearanceTheme': TypertRemoteMethod<{ readonly 'request': AppearanceThemeImportRequest }, AppearanceThemeUpdateResult>
+  readonly 'omnisurgeAppearance/readAppearanceTheme': TypertRemoteMethod<{  }, AppearanceThemeSnapshot>
+  readonly 'omnisurgeAppearance/resetAppearanceTheme': TypertRemoteMethod<{  }, AppearanceThemeUpdateResult>
+  readonly 'omnisurgeAppearance/updateAppearanceTheme': TypertRemoteMethod<{ readonly 'patch': AppearanceThemePatch }, AppearanceThemeUpdateResult>
   readonly 'omnisurgeEffortSlider/followEffortSliderState': TypertRemoteMethod<{  }, EffortSliderStateFrame, 'stream'>
   readonly 'omnisurgeMultimodal/documentParse': TypertRemoteMethod<{ readonly 'input': DocumentParseRequest }, DocumentParseResult>
   readonly 'omnisurgeMultimodal/documentParseCapabilities': TypertRemoteMethod<{  }, DocumentParseCapabilities>

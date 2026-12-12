@@ -15,8 +15,9 @@
  * `dialog.omni-ui-drawer` in styles.ts (never here) so runtime footer measurements
  * on `<dialog>` are inherited by nested `.omni-ui-toastHost` without shadowing.
  */
-export const TOKEN_SHEET = `
-.omni-ui,
+export const THEME_OVERRIDE_STYLE_ID = 'omni-ui-theme-overrides';
+
+export const TOKEN_HOST_SELECTOR = `.omni-ui,
 .omni-ui-tokens,
 .omni-ui-page,
 .omni-ui-pageContent,
@@ -55,17 +56,26 @@ export const TOKEN_SHEET = `
 .omni-ui-secretDock,
 .omni-ui-chatTaskCard,
 .omni-ui-sidebarUpdate,
+.omni-ui-sidebarUpdateTooltip,
 .omni-ui-updatePopover,
+.omni-ui-updatePopoverBacking,
 .omni-ui-acpLeadHeaderBadge,
 .omni-ui-acpLeadRowBadge,
 .omni-ui-acpLeadLabel,
 .omni-ui-acpLeadDock,
 .omni-ui-acpLeadDivider,
+.omni-ui-acpLeadDividerPill,
 .omni-ui-acpLeadMenuOption,
 .omni-ui-acpLeadMenuParamsWrap,
 .omni-ui-acpLeadDrawerBody,
 .omni-ui-reloadVeil,
-.omni-ui-heroChip{
+.omni-ui-reloadVeilCard,
+.omni-ui-heroChip,
+.omni-ui-floatingSurface,
+[data-omni-surface]`;
+
+export const TOKEN_SHEET = `
+${TOKEN_HOST_SELECTOR}{
   --omni-label-primary: var(--dsw-alias-label-primary, #0f1115);
   --omni-label-secondary: var(--dsw-alias-label-secondary, #61666b);
   --omni-label-tertiary: var(--dsw-alias-label-tertiary, #81858c);
@@ -86,7 +96,8 @@ export const TOKEN_SHEET = `
   --omni-toast-label: var(--dsw-alias-toast-label, #ffffff);
   --omni-toast-action: var(--dsw-alias-toast-action, #7aaaff);
   --omni-scrim: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, .24));
-  --omni-brand: var(--dsw-alias-brand-primary, var(--dsw-alias-label-primary, #0f1115));
+  --omni-host-brand: var(--dsw-alias-brand-primary, var(--dsw-alias-label-primary, #0f1115));
+  --omni-brand: var(--omni-host-brand);
   --omni-primary-fill: var(--dsw-alias-button-primary-fill, var(--omni-brand));
   --omni-primary-hover: var(--dsw-alias-button-primary-hover, color-mix(in srgb, var(--omni-primary-fill) 86%, var(--omni-bg-base)));
   --omni-fill: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, .06));
@@ -175,12 +186,15 @@ export const TOKEN_SHEET = `
   --omni-ease-exit: cubic-bezier(0.4, 0, 1, 1);
   --omni-capsule-spring: cubic-bezier(.32, 1.24, .62, 1);
   --omni-capsule-ease: cubic-bezier(.22, 1, .36, 1);
-  --omni-update-popover-filter: blur(22px) saturate(140%);
+  --omni-update-popover-bg: var(--dsw-menu-surface-fill, color-mix(in srgb, var(--omni-bg) 88%, transparent));
+  --omni-update-popover-filter: var(--dsw-menu-backdrop-filter, blur(22px) saturate(140%));
   --omni-z-drawer: 8800;
   --omni-z-busy: 8900;
   --omni-z-dialog: 9000;
   --omni-z-toast: 9010;
   --omni-toast-offset-bottom: 88px;
+  --omni-frame-chrome-top: var(--dsh-frame-chrome-top, 0px);
+  --omni-frame-overlay-top: var(--dsh-frame-overlay-top, 0px);
 }
 
 [data-ds-dark-theme] .omni-ui-btn{
@@ -188,8 +202,8 @@ export const TOKEN_SHEET = `
   --omni-orbit-glow: color-mix(in srgb, var(--omni-orbit-color) 55%, transparent);
 }
 
-/* ADR-141: the native modal owns the scrim, while the drawer also has a frosted surface. */
-.omni-ui-drawer,.omni-ui-dialog{
+/* ADR-141 / ADR-152: blocking scrims use frosted blur while macOS vibrancy transparency is dynamically backed by the opaque body:has(...) rule in styles.ts only while blocking scrims are open. */
+.omni-ui-drawer,.omni-ui-dialog,.omni-ui-themePreviewDrawerFrame{
   --omni-scrim-glass: radial-gradient(circle at 22% 18%, rgba(255,255,255,.46), rgba(235,239,246,.32));
   --omni-scrim-filter: blur(14px) saturate(165%) brightness(1.02);
   --omni-scrim-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='.04'/%3E%3C/svg%3E");
@@ -202,7 +216,7 @@ export const TOKEN_SHEET = `
   --omni-drawer-glass-sheen: linear-gradient(132deg, rgba(255,255,255,.22), transparent 38%);
   --omni-drawer-footer-glass: color-mix(in srgb, var(--omni-bg-elevated) 48%, transparent);
 }
-[data-ds-dark-theme] :is(.omni-ui-drawer,.omni-ui-dialog),[data-ds-dark-theme]:is(.omni-ui-drawer,.omni-ui-dialog){
+[data-ds-dark-theme] :is(.omni-ui-drawer,.omni-ui-dialog,.omni-ui-themePreviewDrawerFrame),[data-ds-dark-theme]:is(.omni-ui-drawer,.omni-ui-dialog,.omni-ui-themePreviewDrawerFrame){
   --omni-scrim-glass: radial-gradient(circle at 22% 18%, rgba(34,42,58,.46), rgba(10,12,17,.58));
   --omni-scrim-filter: blur(16px) saturate(175%) brightness(.96);
   --omni-scrim-sheen: linear-gradient(132deg, rgba(255,255,255,.07), rgba(160,185,235,.03) 34%, transparent 60%);
@@ -624,6 +638,15 @@ export const TOKEN_SHEET = `
 }
 `;
 
+/** Primary button fills keep white text at AA; light/dark inks serve text and focus rings. */
+export const THEME_ACCENT_PALETTES = {
+  cobalt: { fill: '#1d4ed8', hover: '#1e40af', light: '#1d4ed8', dark: '#93baff' },
+  indigo: { fill: '#4338ca', hover: '#3730a3', light: '#4338ca', dark: '#b8b0ff' },
+  emerald: { fill: '#047857', hover: '#065f46', light: '#047857', dark: '#6ee7b7' },
+  amber: { fill: '#92400e', hover: '#78350f', light: '#92400e', dark: '#fcd34d' },
+  rose: { fill: '#be123c', hover: '#9f1239', light: '#be123c', dark: '#fda4af' },
+} as const;
+
 export const HOST_TOKEN_NAMES = [
   "--dsw-alias-label-primary",
   "--dsw-alias-label-secondary",
@@ -680,4 +703,8 @@ export const HOST_TOKEN_NAMES = [
   "--ds-transition-duration",
   "--ds-transition-duration-slow",
   "--ds-ease-in-out",
+  "--dsw-menu-surface-fill",
+  "--dsw-menu-backdrop-filter",
+  "--dsh-frame-chrome-top",
+  "--dsh-frame-overlay-top",
 ] as const;

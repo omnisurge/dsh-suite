@@ -126,7 +126,8 @@ export {
 } from "./lightbox.js";
 export { UI_SHEET_VERSION, uiSheetWins } from "./sheet-version.js";
 export { TOKEN_SHEET_ID, injectStyles } from "./styles.js";
-export { HOST_TOKEN_NAMES, TOKEN_SHEET } from "./tokens.js";
+export { HOST_TOKEN_NAMES, TOKEN_HOST_SELECTOR, TOKEN_SHEET } from "./tokens.js";
+export { THEME_OVERRIDE_STYLE_ID, applyThemeOverrideSheet, compileThemeOverrideSheet, removeThemeOverrideSheet, type ThemeOverrideOptions } from "./theme.js";
 export {
   registerSettingsPluginCard,
   officialPluginSlotHost,

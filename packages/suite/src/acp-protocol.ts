@@ -1035,6 +1035,8 @@ export class AcpClientConnection {
     const sessionCaps = asObject(caps?.sessionCapabilities);
     const mcpCaps = asObject(caps?.mcpCapabilities);
     const promptCaps = asObject(caps?.promptCapabilities);
+    const steering = asObject(asObject(res?._meta)?.steering)?.supported === true
+      || asObject(asObject(caps?._meta)?.steering)?.supported === true;
     const capabilities: AcpAgentCapabilitiesView = {
       loadSession: caps?.loadSession === true,
       resumeSession: Boolean(sessionCaps?.resume),
@@ -1042,6 +1044,7 @@ export class AcpClientConnection {
       mcpHttp: mcpCaps?.http === true,
       mcpSse: mcpCaps?.sse === true,
       ...(promptCaps?.image === true ? { promptImage: true } : {}),
+      ...(steering ? { steering: true } : {}),
     };
     this.protocolVersion = protocolVersion;
     this.capabilities = capabilities;
@@ -1224,6 +1227,24 @@ export class AcpClientConnection {
     signal?: AbortSignal,
   ): Promise<AcpPromptResult> {
     return this.promptBlocks(acpSessionId, [{ type: 'text', text }], signal);
+  }
+
+  async steerSession(
+    acpSessionId: string,
+    prompt: readonly AcpPromptBlock[],
+    options?: { readonly idleBehavior?: 'promptRequired' | 'startTurn'; readonly timeoutMs?: number; readonly signal?: AbortSignal },
+  ): Promise<{ readonly outcome: 'injected' | 'promptRequired' | 'startedNewTurn' | 'failed'; readonly message?: string }> {
+    const result = asObject(await this.request('_session/steering', {
+      sessionId: acpSessionId,
+      prompt: [...prompt],
+      _meta: { steering: { idleBehavior: options?.idleBehavior ?? 'promptRequired' } },
+    }, { timeoutMs: options?.timeoutMs ?? 15_000, signal: options?.signal }));
+    const outcome = result?.outcome;
+    if (outcome !== 'injected' && outcome !== 'promptRequired' && outcome !== 'startedNewTurn' && outcome !== 'failed') {
+      throw new AcpProtocolError('ACP_STEERING_INVALID', '_session/steering returned an invalid outcome.');
+    }
+    const message = acpWireText(result?.message, this.secretValues, 240);
+    return { outcome, ...(message ? { message } : {}) };
   }
 
   cancel(acpSessionId: string): void {

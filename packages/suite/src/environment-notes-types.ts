@@ -96,98 +96,10 @@ export interface EnvironmentNotePreviewResult {
   fingerprint?: string;
 }
 
-export type EnvironmentNoteMigrationAction =
-  | 'keep'
-  | 'move-to-project-docs'
-  | 'archive'
-  | 'convert-to-convention'
-  | 'convert-to-path'
-  | 'migrate-to-ssh'
-  | 'delete';
-
-export type EnvironmentNoteMigrationReasonCode =
-  | 'SERVER_RETIRED_SSH_CANDIDATE'
-  | 'SERVER_RETIRED_SSH_MATCH'
-  | 'SERVER_RETIRED_HISTORICAL'
-  | 'SERVER_RETIRED_NO_SSH_FIELDS'
-  | 'LEGACY_HISTORICAL'
-  | 'LEGACY_PROJECT_OR_LONG'
-  | 'LEGACY_OVER_BLOCK_BYTES'
-  | 'LEGACY_REUSABLE_V2';
-
-export interface EnvironmentNoteMigrationSshDraft {
-  id?: string;
-  label: string;
-  host: string;
-  port: number;
-  user: string;
-  purpose: string;
-}
-
-export interface EnvironmentNoteSshCandidate {
-  canCreate: boolean;
-  matchedExisting: boolean;
-  existingConnectionId?: string;
-  hasInlineSecretHint: boolean;
-  suggestedDraft?: EnvironmentNoteMigrationSshDraft;
-  missingFields: string[];
-}
-
-export interface EnvironmentNoteMigrationItem {
-  id: string;
-  kind: EnvironmentNoteKind;
-  name: string;
-  scope: string;
-  format: 'v2' | 'legacy';
-  recommendedAction: EnvironmentNoteMigrationAction;
-  reason: string;
-  reasonCode?: EnvironmentNoteMigrationReasonCode;
-  preview: string;
-  sshCandidate?: EnvironmentNoteSshCandidate;
-}
-
-export interface EnvironmentNoteMigrationPreview {
-  available: boolean;
-  code: string | null;
-  totalLegacy: number;
-  retiredServerCount?: number;
-  migrationNeededCount?: number;
-  items: EnvironmentNoteMigrationItem[];
-}
-
-export interface EnvironmentNoteMigrationDecision {
-  id: string;
-  action: EnvironmentNoteMigrationAction;
-  targetScope?: string;
-  sshDraft?: EnvironmentNoteMigrationSshDraft;
-}
-
-export interface EnvironmentNoteMigrationResult {
-  available: boolean;
-  code: string | null;
-  backupName: string | null;
-  applied: number;
-  text: string;
-  bytes: number;
-  entries: EnvironmentNoteReadEntry[];
-  preamble: string;
-  legacyCount: number;
-  retiredServerCount?: number;
-  migrationNeededCount?: number;
-  sshConnections?: EnvironmentNoteSshOption[];
-  migratedSshIds?: string[];
-  deletedCount?: number;
-  failedEntryId?: string;
-  failedEntryName?: string;
-  message?: string;
-}
-
 export interface EnvironmentNotesDocument {
   preamble: string;
   entries: EnvironmentNoteEntry[];
   legacyCount: number;
-  retiredServerCount?: number;
-  migrationNeededCount?: number;
 }
 
 export interface EnvironmentNoteDeleteResult {
@@ -198,8 +110,6 @@ export interface EnvironmentNoteDeleteResult {
   entries: EnvironmentNoteEntry[];
   preamble: string;
   legacyCount: number;
-  retiredServerCount?: number;
-  migrationNeededCount?: number;
   message?: string;
 }
 
@@ -211,8 +121,6 @@ export interface EnvironmentNotesStatePayload {
   entries: EnvironmentNoteReadEntry[];
   preamble: string;
   legacyCount: number;
-  retiredServerCount?: number;
-  migrationNeededCount?: number;
   sshConnections?: EnvironmentNoteSshOption[];
   id?: string;
   message?: string;

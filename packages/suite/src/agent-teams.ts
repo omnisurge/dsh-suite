@@ -4,14 +4,14 @@ import z from '@deepseek-ai/schemastery';
 // 同一份 JSON 声明（与 limit-mode.ts 共用），不再有两处常量。
 import limits from './limits.json' with {type:'json'};
 import {agentTeamsRowOf} from './agent-teams-row.js';
-import {ENVIRONMENT_NOTES_ORDER,ENVIRONMENT_NOTES_SECTION,applyEnvironmentNotesMigration,auditEnvironmentNotesMigration,attachEnvironmentNoteSshLinks,deleteEnvironmentNote,notesPathOf,notesSectionTextSync,parseEnvironmentNotes,previewEnvironmentNoteDelete,previewEnvironmentNoteWrite,readEnvironmentNotesEntries,readNotes,upsertEnvironmentNote,writeNotes} from './environment-notes.js';
+import {ENVIRONMENT_NOTES_ORDER,ENVIRONMENT_NOTES_SECTION,attachEnvironmentNoteSshLinks,deleteEnvironmentNote,notesPathOf,notesSectionTextSync,parseEnvironmentNotes,previewEnvironmentNoteDelete,previewEnvironmentNoteWrite,readEnvironmentNotesEntries,readNotes,upsertEnvironmentNote,writeNotes} from './environment-notes.js';
 import {LIMIT_MODE_ORDER,LIMIT_MODE_SECTION,firstReadableSelection,limitModeSectionText,matchesLimitModels,normalizeLimitMode,selectionOf} from './limit-mode.js';
 import type {LimitModeConfig} from './limit-mode.js';
 import type {SshService} from './ssh-service.js';
 import {TEAM_MODE_ORDER,TEAM_MODE_SECTION,officialAgentTeamEntryOf,teamModeSectionText} from './team-mode.js';
 import type {AgentTeamEntryLike} from './team-mode.js';
 import {registerEnvironmentTool} from './tool.js';
-import type {EnvironmentNoteDraft,EnvironmentNoteMigrationDecision,EnvironmentNoteMigrationPreview,EnvironmentNoteMigrationResult,EnvironmentNoteReadEntry,EnvironmentNoteReadFilter,EnvironmentNoteReadResult,EnvironmentNoteRememberResult,EnvironmentNoteSshOption,EnvironmentNotesStatePayload,LimitModeStatus,TeamModeStatus} from './types.js';
+import type {EnvironmentNoteDraft,EnvironmentNoteReadEntry,EnvironmentNoteReadFilter,EnvironmentNoteReadResult,EnvironmentNoteRememberResult,EnvironmentNoteSshOption,EnvironmentNotesStatePayload,LimitModeStatus,TeamModeStatus} from './types.js';
 
 /** 卡片自己的行（ADR-060 D1 / ADR-062 / ADR-151）：这张设置卡编辑的事实（极限模式）就住在这行的配置里，
  * 并且极限模式、团队模式与环境笔记的运行时业务也归属这一个独立 Host 插件。 */
@@ -47,7 +47,7 @@ export class AgentTeamsHost extends TypertRemoteService {
  readonly version:string='__OMNISURGE_PACKAGE_VERSION__';
  /** ADR-058：极限模式的配置快照读取器。volatile 配置每一步重读，不在构造时冻结。 */
  private readonly limitModeConfig:()=>LimitModeConfig;
- /** ADR-151: optional SSH service provided by `@omnisurge/dsh-suite/ssh` for environment notes links & migration. */
+ /** ADR-151: optional SSH service provided by `@omnisurge/dsh-suite/ssh` for environment note links. */
  private sshServiceRef:SshService|null=null;
 
  constructor(ctx:Context,config?:AgentTeamsConfig){
@@ -74,7 +74,7 @@ export class AgentTeamsHost extends TypertRemoteService {
   }),'omnisurge: environment notes agent tools');
  }
 
- /** 环境笔记的读：文件是权威，读失败如实报不可用；附带解析后条目、legacy 与退役 server 计数。 */
+ /** 环境笔记的读：文件是权威，读失败如实报不可用；附带解析后条目与 legacy 计数。 */
  @Remote
  async environmentNotes():Promise<EnvironmentNotesStatePayload>{
   return this.buildEnvironmentNotesPayload();
@@ -120,8 +120,6 @@ export class AgentTeamsHost extends TypertRemoteService {
  @Remote
  async deleteEnvironmentNoteEntry(id:string):Promise<EnvironmentNotesStatePayload>{
   const res=await deleteEnvironmentNote(notesPathOf(this.profileDir()),id);
-  const retiredServerCount=res.retiredServerCount??res.entries.filter(item=>item.kind==='server').length;
-  const migrationNeededCount=res.migrationNeededCount??res.entries.filter(item=>item.format==='legacy'||item.kind==='server').length;
   const sshConnections=await this.readSshOptionsIfAvailable();
   const entries:EnvironmentNoteReadEntry[]=sshConnections!==undefined
    ?attachEnvironmentNoteSshLinks(res.entries,sshConnections)
@@ -135,8 +133,6 @@ export class AgentTeamsHost extends TypertRemoteService {
     entries,
     preamble:res.preamble,
     legacyCount:res.legacyCount,
-    retiredServerCount,
-    migrationNeededCount,
     ...(sshConnections!==undefined?{sshConnections}:{}),
     ...(res.message!==undefined?{message:res.message}:{}),
    };
@@ -149,58 +145,6 @@ export class AgentTeamsHost extends TypertRemoteService {
    entries,
    preamble:res.preamble,
    legacyCount:res.legacyCount,
-   retiredServerCount,
-   migrationNeededCount,
-   ...(sshConnections!==undefined?{sshConnections}:{}),
-  };
- }
-
- /** ADR-119 / ADR-129 / ADR-131：只读扫描 legacy 与退役 server 环境笔记，产出建议迁移动作与 SSH 预览，不写磁盘。 */
- @Remote
- async previewEnvironmentNotesMigration():Promise<EnvironmentNoteMigrationPreview>{
-  const notes=await readNotes(notesPathOf(this.profileDir()));
-  if(!notes.available){
-   return {available:false,code:notes.code,totalLegacy:0,retiredServerCount:0,migrationNeededCount:0,items:[]};
-  }
-  const sshService=this.sshServiceRef;
-  const catalog=sshService?await sshService.listConnections().catch(()=>null):null;
-  const existingSsh=catalog&&catalog.available?catalog.connections:[];
-  const preview=auditEnvironmentNotesMigration(notes.text,existingSsh);
-  if((!catalog||!catalog.available)&&(preview.retiredServerCount??0)>0){
-   return {available:false,code:catalog?.code??'ENVIRONMENT_NOTE_SSH_SERVICE_UNAVAILABLE',totalLegacy:0,retiredServerCount:0,migrationNeededCount:0,items:[]};
-  }
-  return preview;
- }
-
- /** ADR-119 / ADR-129 / ADR-131：执行已选定的环境笔记迁移计划（落盘前必须生成同目录备份，支持原子迁移至 SSH）。 */
- @Remote
- async applyEnvironmentNotesMigration(decisions:EnvironmentNoteMigrationDecision[]):Promise<EnvironmentNoteMigrationResult>{
-  const sshService=this.sshServiceRef;
-  const result=await applyEnvironmentNotesMigration(notesPathOf(this.profileDir()),decisions,sshService?{
-   listConnections:async()=>{
-    const catalog=await sshService.listConnections();
-    if(!catalog.available)throw new Error(catalog.code??'SSH_REGISTRY_UNAVAILABLE');
-    return catalog.connections;
-   },
-   createConnection:(draft)=>sshService.saveConnection({
-    id:draft.id,
-    label:draft.label,
-    host:draft.host,
-    port:draft.port,
-    user:draft.user,
-    purpose:draft.purpose,
-    agentAccess:'off',
-    privateKeySource:'keep',
-   },'create'),
-   deleteConnection:(id)=>sshService.deleteConnection(id),
-  }:undefined);
-  const sshConnections=await this.readSshOptionsIfAvailable();
-  const entries:EnvironmentNoteReadEntry[]=sshConnections!==undefined
-   ?attachEnvironmentNoteSshLinks(result.entries,sshConnections)
-   :result.entries;
-  return {
-   ...result,
-   entries,
    ...(sshConnections!==undefined?{sshConnections}:{}),
   };
  }
@@ -355,8 +299,6 @@ export class AgentTeamsHost extends TypertRemoteService {
     entries:[],
     preamble:'',
     legacyCount:0,
-    retiredServerCount:0,
-    migrationNeededCount:0,
     ...(extra?.id!==undefined?{id:extra.id}:{}),
     ...(extra?.message!==undefined?{message:extra.message}:{}),
    };
@@ -374,8 +316,6 @@ export class AgentTeamsHost extends TypertRemoteService {
    entries,
    preamble:doc.preamble,
    legacyCount:doc.legacyCount,
-   retiredServerCount:doc.retiredServerCount??doc.entries.filter(item=>item.kind==='server').length,
-   migrationNeededCount:doc.migrationNeededCount??doc.entries.filter(item=>item.format==='legacy'||item.kind==='server').length,
    ...(sshConnections!==undefined?{sshConnections}:{}),
    ...(extra?.id!==undefined?{id:extra.id}:{}),
    ...(extra?.message!==undefined?{message:extra.message}:{}),

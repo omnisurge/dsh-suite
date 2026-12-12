@@ -266,6 +266,21 @@ export interface AcpAgentCapabilitiesView {
   readonly mcpHttp?: boolean;
   readonly mcpSse?: boolean;
   readonly promptImage?: boolean;
+  readonly steering?: boolean;
+}
+
+export type AcpCliUpdateStatus = 'unknown' | 'up-to-date' | 'update-available' | 'manual' | 'error';
+export type AcpCliUpgradeMode = 'managed' | 'manual' | 'unsupported';
+
+export interface AcpCliVersionInfo {
+  readonly installedVersion: string | null;
+  readonly latestVersion: string | null;
+  readonly updateStatus: AcpCliUpdateStatus;
+  readonly upgradeMode: AcpCliUpgradeMode;
+  readonly upgradeHint: string | null;
+  readonly checkedAt: number | null;
+  readonly checkCode: string | null;
+  readonly checkDetail: string | null;
 }
 
 export interface AcpAgentView extends AcpProbeState {
@@ -293,6 +308,7 @@ export interface AcpAgentView extends AcpProbeState {
   readonly danglingRefs: string[];
   readonly probe: AcpProbeStatus;
   readonly probeMessage: string | null;
+  readonly cliVersion?: AcpCliVersionInfo;
 }
 
 export interface AcpMcpBridgeSettings {
@@ -528,6 +544,35 @@ export interface AcpProbeAgentResult extends AcpProbeState {
   readonly detected: boolean;
   readonly resolvedCommand: string | null;
   readonly detectedSource: AcpBinarySource | null;
+  readonly cliVersion?: AcpCliVersionInfo;
+}
+
+export interface AcpCheckCliUpdatesRequest {
+  readonly ids?: string[];
+  readonly force?: boolean;
+}
+
+export interface AcpCheckCliUpdatesResult {
+  readonly ok: boolean;
+  readonly checkedAt: number;
+  readonly results: Record<string, AcpCliVersionInfo>;
+  readonly code?: string;
+  readonly message?: string;
+}
+
+export interface AcpUpgradeCliRequest {
+  readonly id: string;
+}
+
+export interface AcpUpgradeCliResult {
+  readonly ok: boolean;
+  readonly id: string;
+  readonly previousVersion: string | null;
+  readonly currentVersion: string | null;
+  readonly cliVersion?: AcpCliVersionInfo;
+  readonly code?: string;
+  readonly message?: string;
+  readonly diagnostic?: string;
 }
 
 export interface AcpInspectCredentialRefRequest {

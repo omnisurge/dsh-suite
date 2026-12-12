@@ -1,5 +1,6 @@
 import { injectStyles, registerSettingsPluginCard, showConfirm, showToast } from '@omnisurge/dsh-ui';
 import { ACP_HANDOFF_NODE_KIND, ACP_LEAD_PROVIDER, ACP_SETTINGS_CARD_ID, ACP_SETTINGS_ORDER, resolveAcpReasoningControl } from '../acp-types.js';
+import { resolveEffectiveAcpTaskCard } from '../appearance-types.js';
 import { EFFORT_SEAT_SERVICE } from '../effort-slider/shared.js';
 import { fillTemplate } from '../shared/client-copy.js';
 import { unwrapRemoteResult } from '../shared/client-remote.js';
@@ -29,6 +30,8 @@ export function createAcpLiveStore() {
     leadLoaded: false,
     remoteReady: false,
     enhancedEffortMounted: false,
+    legacyAppearance: 'satin',
+    themeConfig: null,
     appearance: 'satin',
     runsById: new Map(),
     agentVisualsById: new Map(),
@@ -118,14 +121,21 @@ export function createAcpLiveStore() {
         emit();
       }
     },
-    setAppearance(nextAppearance, expectedEpoch) {
+    setLegacyAppearance(nextAppearance, expectedEpoch) {
       if (expectedEpoch !== undefined && expectedEpoch !== appearanceEpoch) return;
       appearanceEpoch += 1;
       const normalized = nextAppearance === 'aurora' ? 'aurora' : 'satin';
-      if (state.appearance !== normalized) {
-        state = { ...state, appearance: normalized };
+      if (state.legacyAppearance !== normalized) {
+        const appearance = state.themeConfig ? resolveEffectiveAcpTaskCard(state.themeConfig, normalized) : normalized;
+        state = { ...state, legacyAppearance: normalized, appearance };
         emit();
       }
+    },
+    setThemeConfig(themeConfig) {
+      if (state.themeConfig === themeConfig) return;
+      const appearance = themeConfig ? resolveEffectiveAcpTaskCard(themeConfig, state.legacyAppearance) : state.legacyAppearance;
+      state = { ...state, themeConfig, appearance };
+      emit();
     },
     setCatalogVisuals(agents, expectedEpoch) {
       if (expectedEpoch !== undefined && expectedEpoch !== visualsEpoch) return;
@@ -288,6 +298,17 @@ export function applyAcpClient(ctx) {
 
   const t = ctx.locale.bind(ACP_LOCALE_NS);
   const liveStore = createAcpLiveStore();
+  ctx.inject(['omnisurgeAppearance'], inner => {
+    const service = typeof inner?.get === 'function' ? inner.get('omnisurgeAppearance') : inner?.omnisurgeAppearance;
+    if (!service) return;
+    const sync = () => {
+      const snapshot = service.getSnapshot();
+      liveStore.setThemeConfig(snapshot.loaded && snapshot.available ? snapshot.config : null);
+    };
+    const unsubscribe = service.subscribe(sync);
+    sync();
+    return () => {unsubscribe(); liveStore.setThemeConfig(null);};
+  });
   let remoteNamespace = null;
 
   const readRemote = () => remoteNamespace;
@@ -486,7 +507,7 @@ export function applyAcpClient(ctx) {
           const cat = unwrapRemoteResult(await remoteNamespace.acpAgentsCatalog());
           if (disposed || !cat) return;
           if (cat.settings?.cardAppearance) {
-            liveStore.setAppearance(cat.settings.cardAppearance, epochs.appearanceEpoch);
+            liveStore.setLegacyAppearance(cat.settings.cardAppearance, epochs.appearanceEpoch);
           }
           if (Array.isArray(cat.agents)) {
             liveStore.setCatalogVisuals(cat.agents, epochs.visualsEpoch);

@@ -1,7 +1,7 @@
 import { constants as fsConstants } from 'node:fs';
-import { access, lstat, readFile, readdir, stat } from 'node:fs/promises';
+import { access, lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, extname, isAbsolute, join, resolve } from 'node:path';
+import { delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { ACP_BUILT_IN_PRESETS, type AcpBinarySource, type AcpPresetDefinition } from './acp-types.js';
 import { resolveDshHome } from './dsh-home.js';
 
@@ -232,4 +232,47 @@ export async function resolveAcpBinary(
   }
 
   return { found: false, resolvedPath: null, source: null };
+}
+
+const CLI_VERSION_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/;
+
+export function isAcpCliVersion(value: unknown): value is string {
+  return typeof value === 'string' && CLI_VERSION_RE.test(value);
+}
+
+export function extractAcpCliVersion(output: string): string | null {
+  for (const match of output.matchAll(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/gu)) {
+    if (isAcpCliVersion(match[0])) return match[0];
+  }
+  return null;
+}
+
+/** Read version metadata only; this never executes the resolved CLI or accesses the network. */
+export async function readPassiveAcpCliVersion(agentId: string, resolvedPath: string | null): Promise<string | null> {
+  if (!resolvedPath) return null;
+  const realPath = await realpath(resolvedPath).catch(() => null);
+  if (!realPath) return null;
+  if (agentId === 'antigravity') {
+    try {
+      const record = JSON.parse(await readFile(join(dirname(realPath), '.install-complete.json'), 'utf8')) as { version?: unknown };
+      return isAcpCliVersion(record.version) ? record.version : null;
+    } catch {
+      return null;
+    }
+  }
+  const npmLayout = agentId === 'claude-code' || agentId === 'codex' || realPath.split(/[\\/]/u).includes('node_modules');
+  if (!npmLayout) return null;
+  let directory = dirname(realPath);
+  for (let depth = 0; depth <= 4; depth += 1) {
+    try {
+      const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8')) as { version?: unknown };
+      if (isAcpCliVersion(manifest.version)) return manifest.version;
+    } catch {
+      // Continue through the bounded package layout; absent metadata means unknown, not a failure.
+    }
+    const parent = dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  return null;
 }

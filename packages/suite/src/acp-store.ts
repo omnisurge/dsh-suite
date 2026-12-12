@@ -31,6 +31,7 @@ import {
   type AcpAgentConfig,
   type AcpAuthMethod,
   type AcpCardAppearance,
+  type AcpCliVersionInfo,
   type AcpConfigChoice,
   type AcpConfigFallbackKind,
   type AcpConfigGroup,
@@ -812,6 +813,8 @@ export interface AcpPersistedProbeEntry {
   readonly credentialRefs: readonly string[];
   readonly resolvedPath: string | null;
   readonly state: AcpProbeState;
+  readonly cliFingerprint?: string;
+  readonly cliVersion?: AcpCliVersionInfo;
 }
 
 const VALID_READINESS = new Set<AcpReadiness>([
@@ -970,6 +973,30 @@ function sanitizeProbeState(raw: unknown): AcpProbeState | null {
   };
 }
 
+const CLI_VERSION_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
+const CLI_UPDATE_STATUSES = new Set(['unknown', 'up-to-date', 'update-available', 'manual', 'error']);
+const CLI_UPGRADE_MODES = new Set(['managed', 'manual', 'unsupported']);
+
+function sanitizeCliVersion(raw: unknown): AcpCliVersionInfo | null {
+  const rec = asPlainObject(raw);
+  if (!rec || typeof rec.updateStatus !== 'string' || !CLI_UPDATE_STATUSES.has(rec.updateStatus) ||
+    typeof rec.upgradeMode !== 'string' || !CLI_UPGRADE_MODES.has(rec.upgradeMode)) return null;
+  const version = (value: unknown) => typeof value === 'string' && CLI_VERSION_RE.test(value) ? value : null;
+  const updateStatus = rec.updateStatus as AcpCliVersionInfo['updateStatus'];
+  const checkedAt = typeof rec.checkedAt === 'number' && Number.isFinite(rec.checkedAt) && rec.checkedAt > 0
+    ? Math.trunc(rec.checkedAt) : null;
+  return {
+    installedVersion: version(rec.installedVersion),
+    latestVersion: version(rec.latestVersion),
+    updateStatus,
+    upgradeMode: rec.upgradeMode as AcpCliVersionInfo['upgradeMode'],
+    upgradeHint: scrubProbeText(rec.upgradeHint, 512),
+    checkedAt,
+    checkCode: updateStatus === 'error' ? scrubProbeText(rec.checkCode, 96) : null,
+    checkDetail: updateStatus === 'error' ? scrubProbeText(rec.checkDetail, ACP_MAX_OUTPUT_CHARS) : null,
+  };
+}
+
 function sanitizePersistedEntry(raw: unknown): AcpPersistedProbeEntry | null {
   const rec = asPlainObject(raw);
   if (!rec) return null;
@@ -985,7 +1012,13 @@ function sanitizePersistedEntry(raw: unknown): AcpPersistedProbeEntry | null {
     : [];
   const state = sanitizeProbeState(rec.state);
   if (!state) return null;
-  return { fingerprint, credentialRefs: [...new Set(credentialRefs)].sort(), resolvedPath, state };
+  const cliVersion = sanitizeCliVersion(rec.cliVersion);
+  const cliFingerprint = typeof rec.cliFingerprint === 'string' && /^[a-f0-9]{64}$/u.test(rec.cliFingerprint)
+    ? rec.cliFingerprint : null;
+  return {
+    fingerprint, credentialRefs: [...new Set(credentialRefs)].sort(), resolvedPath, state,
+    ...(cliVersion && cliFingerprint ? { cliVersion, cliFingerprint } : {}),
+  };
 }
 
 export function computeAcpAgentFingerprint(
@@ -1012,6 +1045,10 @@ export function computeAcpAgentFingerprint(
       danglingRefs: sortedDangling,
     }))
     .digest('hex');
+}
+
+export function computeAcpCliFingerprint(agentId: string, resolvedPath: string): string {
+  return createHash('sha256').update(JSON.stringify({ agentId, resolvedPath })).digest('hex');
 }
 
 export class AcpProbeCacheStore {

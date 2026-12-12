@@ -34,61 +34,9 @@ const h = React.createElement;
 const NS_TOAST = 'omnisurge-agent-teams-notes';
 
 const NOTE_KINDS = ['cli', 'path', 'convention', 'project'];
-const MIGRATION_ACTIONS = [
-  'keep',
-  'convert-to-convention',
-  'convert-to-path',
-  'move-to-project-docs',
-  'migrate-to-ssh',
-  'archive',
-  'delete',
-];
-
-const REASON_CODE_KEYS = new Map([
-  ['SERVER_RETIRED_SSH_CANDIDATE', ['notesMigrationReasonSshCandidate', 'kind=server is retired in favor of SSH Connections; migrate directly to SSH.']],
-  ['SERVER_RETIRED_SSH_MATCH', ['notesMigrationReasonSshMatch', 'Matches existing SSH connection; confirm migration to remove duplicate server note.']],
-  ['SERVER_RETIRED_HISTORICAL', ['notesMigrationReasonServerHistorical', 'Historical retired server note without complete SSH address fields; archive or delete.']],
-  ['SERVER_RETIRED_NO_SSH_FIELDS', ['notesMigrationReasonServerNoSsh', 'Retired server category; complete SSH fields to migrate or convert to convention.']],
-  ['LEGACY_HISTORICAL', ['notesMigrationReasonLegacyHistorical', 'Historical record details; archive as historical convention.']],
-  ['LEGACY_PROJECT_OR_LONG', ['notesMigrationReasonLegacyProject', 'Project-specific or lengthy text belongs in project docs.']],
-  ['LEGACY_OVER_BLOCK_BYTES', ['notesMigrationReasonLegacyOverBytes', 'Formatted entry exceeds the 900-byte single-note limit; move to project docs or archive.']],
-  ['LEGACY_REUSABLE_V2', ['notesMigrationReasonLegacyKeep', 'Reusable cross-project fact suitable for keeping as structured format.']],
-]);
-
 function tf(t, key, fallback) {
   const val = typeof t === 'function' ? t(key) : '';
   return typeof val === 'string' && val.length > 0 && val !== key ? val : fallback;
-}
-
-function migrationReasonText(t, item) {
-  if (item && typeof item.reasonCode === 'string') {
-    const entry = REASON_CODE_KEYS.get(item.reasonCode);
-    if (entry) return tf(t, entry[0], item.reason || entry[1]);
-  }
-  return item?.reason || undefined;
-}
-
-function defaultSshDraftForItem(item) {
-  const suggested = item?.sshCandidate?.suggestedDraft;
-  return {
-    id: typeof suggested?.id === 'string' ? suggested.id : '',
-    label: typeof suggested?.label === 'string' ? suggested.label : String(item?.name ?? ''),
-    host: typeof suggested?.host === 'string' ? suggested.host : '',
-    port: typeof suggested?.port === 'number' && Number.isFinite(suggested.port) ? String(suggested.port) : '22',
-    user: typeof suggested?.user === 'string' ? suggested.user : '',
-    purpose: typeof suggested?.purpose === 'string' ? suggested.purpose : String(item?.preview ?? item?.name ?? ''),
-  };
-}
-
-function defaultActionForItem(item) {
-  const rec = item?.recommendedAction;
-  if (MIGRATION_ACTIONS.includes(rec) && !(item?.kind === 'server' && rec === 'keep')) {
-    return rec;
-  }
-  if (item?.kind === 'server') {
-    return item?.sshCandidate?.canCreate ? 'migrate-to-ssh' : 'convert-to-convention';
-  }
-  return 'keep';
 }
 
 const FIELD_KEYS = [
@@ -129,8 +77,6 @@ const ERROR_CODE_KEYS = new Map([
   ['ENVIRONMENT_NOTE_INVALID_FIELDS', 'notesErrInvalidFields'],
   ['ENVIRONMENT_NOTE_CONFLICT', 'notesErrConflict'],
   ['ENVIRONMENT_NOTE_SSH_SERVICE_UNAVAILABLE', 'notesErrSshServiceUnavailable'],
-  ['ENVIRONMENT_NOTE_SSH_INVALID_DRAFT', 'notesErrSshInvalidDraft'],
-  ['ENVIRONMENT_NOTE_SSH_CREATE_FAILED', 'notesErrSshCreateFailed'],
   ['ENVIRONMENT_NOTES_TOO_LARGE', 'notesTooLarge'],
 ]);
 
@@ -174,9 +120,7 @@ function extractFailureInfo(err) {
       ? (directCode && err.detail !== directCode ? `${directCode}\n${err.detail}` : err.detail)
       : (typeof err.message === 'string' && err.message.length > 0 ? err.message : String(err)));
   const resolvedCode = detailCode ?? (directCode && ERROR_CODE_KEYS.has(directCode) ? directCode : null) ?? extractCodeFromText(raw) ?? directCode;
-  const failedEntryId = typeof err.failedEntryId === 'string' && err.failedEntryId.length > 0 ? err.failedEntryId : null;
-  const failedEntryName = typeof err.failedEntryName === 'string' && err.failedEntryName.length > 0 ? err.failedEntryName : null;
-  return { code: resolvedCode, raw, failedEntryId, failedEntryName };
+  return { code: resolvedCode, raw };
 }
 
 function extractCodeFromText(text) {
@@ -463,15 +407,11 @@ export function NotesStructuredView({
   t,
   entries = [],
   preamble = '',
-  legacyCount,
-  retiredServerCount,
-  migrationNeededCount,
   editingEntryId = null,
   busy = false,
   onAdd,
   onEdit,
   onDelete,
-  onOpenMigration,
 }) {
   const safeEntries = Array.isArray(entries) ? entries : [];
   const activeEntries = safeEntries.filter((entry) => entry && entry.status !== 'historical');
@@ -521,33 +461,11 @@ export function NotesStructuredView({
       }),
     })),
   ];
-  const computedLegacyCount = safeEntries.filter((entry) => entry && entry.format === 'legacy').length;
-  const computedRetiredServerCount = safeEntries.filter((entry) => entry && entry.kind === 'server').length;
-  const deduplicatedEntriesCount = safeEntries.length > 0
-    ? safeEntries.filter((entry) => entry && (entry.format === 'legacy' || entry.kind === 'server')).length
-    : null;
-  const effectiveLegacyCount = typeof legacyCount === 'number' ? legacyCount : computedLegacyCount;
-  const effectiveRetiredServerCount = typeof retiredServerCount === 'number' ? retiredServerCount : computedRetiredServerCount;
-  const hasMigrationNeeded =
-    (typeof migrationNeededCount === 'number' && migrationNeededCount > 0)
-    || effectiveLegacyCount > 0
-    || effectiveRetiredServerCount > 0;
-  const migrationBannerCount = typeof migrationNeededCount === 'number'
-    ? migrationNeededCount
-    : (deduplicatedEntriesCount !== null ? deduplicatedEntriesCount : effectiveLegacyCount + effectiveRetiredServerCount);
-
   const renderRow = (entry, { allowInlineDelete = false } = {}) => {
     const isRetiredServer = entry?.kind === 'server';
     const summaryText = entrySummaryText(t, entry);
     const primaryAction = isRetiredServer
-      ? h(Button, {
-          key: 'migrate',
-          variant: 'ghost',
-          size: 'sm',
-          disabled: busy,
-          'data-testid': `notes-entry-migrate-${entry.id}`,
-          onClick: (event) => onOpenMigration?.(event.currentTarget),
-        }, t('notesEntryMigrateAction'))
+      ? null
       : h(Button, {
           key: 'edit',
           variant: 'ghost',
@@ -593,18 +511,6 @@ export function NotesStructuredView({
           'data-testid': 'notes-add-entry',
           onClick: (event) => onAdd?.(event.currentTarget),
         }, t('notesAddEntry')))),
-    hasMigrationNeeded
-      ? h(Banner, { tone: 'warn', role: 'status', 'data-testid': 'notes-migration-banner' },
-          h('p', null, fill(t('notesMigrationBanner'), { count: String(migrationBannerCount) })),
-          h(ActionGroup, { align: 'start' },
-            h(Button, {
-              variant: 'default',
-              size: 'sm',
-              disabled: busy,
-              'data-testid': 'notes-open-migration',
-              onClick: (event) => onOpenMigration?.(event.currentTarget),
-            }, t('notesOpenMigration'))))
-      : null,
     danglingActiveEntries.length > 0
       ? h(Banner, { tone: 'warn', role: 'status', 'data-testid': 'notes-dangling-ssh-banner' },
           h('p', null, fill(t('notesDanglingSshBanner'), {
@@ -1159,421 +1065,4 @@ export function NotesEntryDrawer({
       'data-testid': 'notes-field-body',
       onChange: (event) => updateForm('body', event.target.value),
     }))));
-}
-
-/** Legacy notes migration wizard Drawer. Mounts Drawer only when open. */
-export function NotesMigrationDrawer({
-  open,
-  t,
-  returnFocusTo = null,
-  onClose,
-  onApplied,
-  previewMigration,
-  applyMigration,
-}) {
-  const [phase, setPhase] = React.useState('loading');
-  const [items, setItems] = React.useState([]);
-  const [decisions, setDecisions] = React.useState({});
-  const [sshDrafts, setSshDrafts] = React.useState({});
-  const [issue, setIssue] = React.useState(null);
-  const [applying, setApplying] = React.useState(false);
-  const [failedHighlightId, setFailedHighlightId] = React.useState(null);
-
-  const openerRef = React.useRef(null);
-  const wasOpenRef = React.useRef(false);
-  const seqRef = React.useRef(0);
-  const listRef = React.useRef(null);
-  const unmountedRef = React.useRef(false);
-  const previewMigrationRef = React.useRef(previewMigration);
-  previewMigrationRef.current = previewMigration;
-  const tRef = React.useRef(t);
-  tRef.current = t;
-  const returnFocusToRef = React.useRef(returnFocusTo);
-  returnFocusToRef.current = returnFocusTo;
-
-  React.useEffect(() => {
-    unmountedRef.current = false;
-    return () => {
-      unmountedRef.current = true;
-    };
-  }, []);
-
-  const clearEntryError = React.useCallback((entryId) => {
-    setFailedHighlightId((prev) => (prev === entryId ? null : prev));
-    setIssue((prev) => (prev && prev.failedEntryId === entryId ? null : prev));
-  }, []);
-
-  const locateFailedEntry = React.useCallback((targetId) => {
-    if (!targetId) return;
-    setFailedHighlightId(targetId);
-    const testId = `notes-migration-item-${targetId}`;
-    let rowEl = null;
-    const listEl = listRef.current;
-    if (listEl && listEl.children) {
-      for (const child of listEl.children) {
-        if (child && typeof child.getAttribute === 'function' && child.getAttribute('data-testid') === testId) {
-          rowEl = child;
-          break;
-        }
-      }
-    }
-    if (!rowEl && typeof document !== 'undefined') {
-      for (const el of document.querySelectorAll('[data-testid]')) {
-        if (el.getAttribute('data-testid') === testId) {
-          rowEl = el;
-          break;
-        }
-      }
-    }
-    if (!rowEl) return;
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    rowEl.scrollIntoView?.({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' });
-    const selectTestId = `notes-migration-action-${targetId}`;
-    let selectEl = null;
-    for (const candidate of rowEl.querySelectorAll?.('select, [data-testid]') ?? []) {
-      if (candidate.getAttribute?.('data-testid') === selectTestId) {
-        selectEl = candidate;
-        break;
-      }
-    }
-    if (!selectEl && typeof rowEl.querySelector === 'function') {
-      selectEl = rowEl.querySelector('select');
-    }
-    if (selectEl && typeof selectEl.focus === 'function') {
-      selectEl.focus({ preventScroll: true });
-    }
-  }, []);
-
-  const loadPreview = React.useCallback(async () => {
-    const seq = (seqRef.current += 1);
-    setPhase('loading');
-    setIssue(null);
-    setFailedHighlightId(null);
-    try {
-      const res = await previewMigrationRef.current?.();
-      if (unmountedRef.current || seqRef.current !== seq) return;
-      if (!res || res.available === false) {
-        setPhase('failed');
-        setIssue({
-          sentence: tRef.current('notesMigrationPreviewFailed'),
-          raw: String(res?.code ?? 'ENVIRONMENT_NOTES_UNREADABLE'),
-        });
-        return;
-      }
-      const nextItems = Array.isArray(res.items) ? res.items : [];
-      const initialDecisions = {};
-      const initialSshDrafts = {};
-      for (const item of nextItems) {
-        if (!item || typeof item.id !== 'string') continue;
-        initialDecisions[item.id] = defaultActionForItem(item);
-        if (item.kind === 'server') {
-          initialSshDrafts[item.id] = defaultSshDraftForItem(item);
-        }
-      }
-      setItems(nextItems);
-      setDecisions(initialDecisions);
-      setSshDrafts(initialSshDrafts);
-      setPhase('ready');
-    } catch (err) {
-      if (unmountedRef.current || seqRef.current !== seq) return;
-      setPhase('failed');
-      setIssue({
-        sentence: tRef.current('notesMigrationPreviewFailed'),
-        raw: extractFailureInfo(err).raw,
-      });
-    }
-  }, []);
-
-  React.useEffect(() => {
-    if (open) {
-      if (!wasOpenRef.current) {
-        openerRef.current = captureOpener(returnFocusToRef.current);
-        wasOpenRef.current = true;
-        void loadPreview();
-      }
-      return;
-    }
-    if (!wasOpenRef.current) return;
-    wasOpenRef.current = false;
-    seqRef.current += 1;
-    setApplying(false);
-    setFailedHighlightId(null);
-    const opener = openerRef.current;
-    openerRef.current = null;
-    restoreOpenerFocus(opener);
-  }, [open, loadPreview]);
-
-  if (!open) return null;
-
-  const requestClose = () => {
-    if (applying) return;
-    onClose?.();
-  };
-
-  const handleApply = async () => {
-    if (applying || phase !== 'ready' || items.length === 0) return;
-    setApplying(true);
-    setIssue(null);
-    setFailedHighlightId(null);
-    const payload = items.map((item) => {
-      const action = decisions[item.id] ?? defaultActionForItem(item);
-      const entry = {
-        id: item.id,
-        action,
-        ...(typeof item.scope === 'string' && item.scope.startsWith('project:') ? { targetScope: item.scope } : {}),
-      };
-      if (action === 'migrate-to-ssh') {
-        const draft = sshDrafts[item.id] ?? defaultSshDraftForItem(item);
-        const suggested = item?.sshCandidate?.suggestedDraft;
-        const parsedPort = Number.parseInt(String(draft.port ?? '').trim(), 10);
-        const unchangedId = suggested
-          && suggested.label === String(draft.label ?? '').trim()
-          && suggested.host === String(draft.host ?? '').trim()
-          && !item?.sshCandidate?.matchedExisting
-          && typeof suggested.id === 'string' && suggested.id.length > 0;
-        entry.sshDraft = {
-          ...(unchangedId ? { id: suggested.id } : {}),
-          label: String(draft.label ?? '').trim(),
-          host: String(draft.host ?? '').trim(),
-          port: Number.isFinite(parsedPort) ? parsedPort : 0,
-          user: String(draft.user ?? '').trim(),
-          purpose: String(draft.purpose ?? '').trim(),
-        };
-      }
-      return entry;
-    });
-    try {
-      const res = await applyMigration?.(payload);
-      if (unmountedRef.current) return;
-      if (res && res.available === false) {
-        const failure = new Error(typeof res.message === 'string' && res.message.length > 0 ? res.message : String(res.code ?? 'ENVIRONMENT_NOTES_WRITE_FAILED'));
-        failure.code = res.code;
-        failure.failedEntryId = res.failedEntryId;
-        failure.failedEntryName = res.failedEntryName;
-        throw failure;
-      }
-      await onApplied?.(res);
-      if (unmountedRef.current) return;
-      const appliedCount = typeof res?.applied === 'number' ? res.applied : payload.length;
-      showToast({
-        kind: NS_TOAST,
-        text: typeof res?.backupName === 'string' && res.backupName.length > 0
-          ? fill(t('notesMigrationDoneWithBackup'), { count: String(appliedCount), backup: res.backupName })
-          : fill(t('notesMigrationDone'), { count: String(appliedCount) }),
-        tone: 'ok',
-        closeLabel: t('closeToast'),
-      });
-      onClose?.();
-    } catch (err) {
-      if (!unmountedRef.current) {
-        const banner = resolveErrorBanner(t, err, 'notesMigrationApplyFailed');
-        const info = extractFailureInfo(err);
-        setIssue({
-          sentence: banner.sentence,
-          raw: banner.raw,
-          failedEntryId: info.failedEntryId,
-          failedEntryName: info.failedEntryName,
-        });
-        setFailedHighlightId(info.failedEntryId ?? null);
-      }
-    } finally {
-      if (!unmountedRef.current) setApplying(false);
-    }
-  };
-
-  const canLocateFailed = Boolean(
-    phase === 'ready' &&
-    issue?.failedEntryId &&
-    items.some((item) => item.id === issue.failedEntryId),
-  );
-
-  const renderIssueBanner = () => (
-    issue !== null
-      ? h(Banner, { tone: 'err', role: 'alert', 'data-testid': 'notes-migration-error' },
-          h('div', { className: 'omni-ui-stack' },
-            h('p', null, issue.sentence),
-            issue.failedEntryId
-              ? h('p', { 'data-testid': 'notes-migration-failed-entry' },
-                  fill(tf(t, 'notesMigrationFailedEntry', 'Failed entry: {name} ({id})'), {
-                    name: issue.failedEntryName ?? issue.failedEntryId,
-                    id: issue.failedEntryId,
-                  }))
-              : null,
-            canLocateFailed
-              ? h(ActionGroup, { align: 'start' },
-                  h(Button, {
-                    variant: 'default',
-                    size: 'sm',
-                    'data-testid': 'notes-migration-locate-failed',
-                    onClick: () => locateFailedEntry(issue.failedEntryId),
-                  }, tf(t, 'notesMigrationLocateFailed', 'Locate failed entry')))
-              : null,
-            issue.raw
-              ? h(DiagnosticDisclosure, {
-                  testId: 'notes-migration-error-raw',
-                  title: t('rawDetails'),
-                  text: issue.raw,
-                })
-              : null,
-            phase === 'failed'
-              ? h(ActionGroup, { align: 'start' },
-                  h(Button, {
-                    variant: 'default',
-                    size: 'sm',
-                    'data-testid': 'notes-migration-retry',
-                    onClick: () => void loadPreview(),
-                  }, t('reload')))
-              : null))
-      : null
-  );
-
-  return h(Drawer, {
-    open: true,
-    size: 'lg',
-    placement: 'right',
-    onClose: requestClose,
-    title: t('notesMigrationTitle'),
-    description: t('notesMigrationDesc'),
-    eyebrow: t('notesTitle'),
-    closeLabel: t('notesCloseDrawer'),
-    dismissible: !applying,
-    busy: applying,
-    loading: phase === 'loading',
-    'data-testid': 'notes-migration-drawer',
-    footerNotice: phase === 'ready' && issue !== null ? renderIssueBanner() : undefined,
-    footer: h(ActionGroup, { align: 'end' },
-      h(Button, {
-        variant: 'ghost',
-        disabled: applying,
-        'data-testid': 'notes-migration-cancel',
-        onClick: requestClose,
-      }, t('cancel')),
-      h(Button, {
-        variant: 'primary',
-        busy: applying,
-        disabled: applying || phase !== 'ready' || items.length === 0,
-        'data-testid': 'notes-migration-apply',
-        onClick: () => void handleApply(),
-      }, applying ? t('saving') : t('notesMigrationApply'))),
-  },
-  h('div', { className: 'omni-ui-stack' },
-    h(Banner, { tone: 'neutral', role: 'note', 'data-testid': 'notes-migration-safety-banner' },
-      h('p', null, t('notesMigrationSafetyNotice'))),
-    phase === 'failed' ? renderIssueBanner() : null,
-    phase === 'ready' && items.length === 0
-      ? h(EmptyState, {
-          surface: 'inline',
-          align: 'start',
-          title: t('notesMigrationEmptyTitle'),
-          description: t('notesMigrationEmptyDesc'),
-          'data-testid': 'notes-migration-empty',
-        })
-      : phase === 'ready'
-        ? h('ul', { ref: listRef, className: 'omni-ui-list omni-ui-list--flush', 'data-testid': 'notes-migration-list' },
-            items.map((item) => {
-              const selectedAction = decisions[item.id] ?? defaultActionForItem(item);
-              const sshDraft = sshDrafts[item.id] ?? defaultSshDraftForItem(item);
-              const isHighlighted = failedHighlightId === item.id;
-              const updateSshDraft = (field, val) => {
-                clearEntryError(item.id);
-                setSshDrafts((prev) => ({
-                  ...prev,
-                  [item.id]: { ...(prev[item.id] ?? defaultSshDraftForItem(item)), [field]: val },
-                }));
-              };
-              return h(ListRow, {
-                key: item.id,
-                'data-testid': `notes-migration-item-${item.id}`,
-                error: isHighlighted,
-                title: item.name,
-                badge: isHighlighted
-                  ? h(Badge, { tone: 'err', 'data-testid': `notes-migration-failed-badge-${item.id}` }, tf(t, 'notesMigrationFailedBadge', 'Needs adjustment'))
-                  : h(Badge, { tone: 'muted' }, kindDisplay(t, item.kind)),
-                description: item.preview || undefined,
-                meta: migrationReasonText(t, item),
-              },
-                h('div', { className: 'omni-ui-stack' },
-                  h(Field, { label: t('notesMigrationActionLabel') },
-                    h(Select, {
-                      value: selectedAction,
-                      disabled: applying,
-                      'data-testid': `notes-migration-action-${item.id}`,
-                      onChange: (event) => {
-                        const nextAction = event.target.value;
-                        clearEntryError(item.id);
-                        setDecisions((prev) => ({ ...prev, [item.id]: nextAction }));
-                        if (nextAction === 'migrate-to-ssh' && !sshDrafts[item.id]) {
-                          setSshDrafts((prev) => ({ ...prev, [item.id]: defaultSshDraftForItem(item) }));
-                        }
-                      },
-                    },
-                    item.kind === 'server' ? null : h('option', { value: 'keep' }, t('notesMigrationActionKeep')),
-                    item.kind === 'server'
-                      ? h('option', { value: 'migrate-to-ssh' }, tf(t, 'notesMigrationActionMigrateSsh', 'Migrate to SSH connection'))
-                      : null,
-                    h('option', { value: 'convert-to-convention' }, t('notesMigrationActionConvertConvention')),
-                    h('option', { value: 'convert-to-path' }, t('notesMigrationActionConvertPath')),
-                    h('option', { value: 'move-to-project-docs' }, t('notesMigrationActionMove')),
-                    h('option', { value: 'archive' }, t('notesMigrationActionArchive')),
-                    h('option', { value: 'delete' }, tf(t, 'notesMigrationActionDelete', 'Delete note')))),
-                  item.kind === 'server' && selectedAction === 'migrate-to-ssh'
-                    ? h('div', { className: 'omni-ui-stack', 'data-testid': `notes-migration-ssh-fields-${item.id}` },
-                        (() => {
-                          const suggested = item.sshCandidate?.suggestedDraft;
-                          const draftPort = Number.parseInt(String(sshDraft.port ?? '').trim(), 10);
-                          const sameEndpoint = Boolean(
-                            suggested
-                            && String(sshDraft.host ?? '').trim() === suggested.host
-                            && draftPort === suggested.port
-                            && String(sshDraft.user ?? '').trim() === suggested.user,
-                          );
-                          return item.sshCandidate?.matchedExisting && item.sshCandidate?.existingConnectionId && sameEndpoint
-                            ? h('p', { className: 'omni-ui-hint', 'data-testid': `notes-migration-ssh-match-${item.id}` },
-                                fill(tf(t, 'notesMigrationSshExistingMatch', 'Matches existing SSH connection ({id}); confirm migration to remove duplicate server note.'), { id: item.sshCandidate.existingConnectionId }))
-                            : null;
-                        })(),
-                        h(FormGrid, { columns: 2 },
-                          h(Field, { label: tf(t, 'notesMigrationSshLabel', 'Display label'), required: true },
-                            h(TextInput, {
-                              value: sshDraft.label,
-                              disabled: applying,
-                              'data-testid': `notes-migration-ssh-label-${item.id}`,
-                              onChange: (event) => updateSshDraft('label', event.target.value),
-                            })),
-                          h(Field, { label: tf(t, 'notesMigrationSshHost', 'Host address'), required: true },
-                            h(TextInput, {
-                              value: sshDraft.host,
-                              disabled: applying,
-                              'data-testid': `notes-migration-ssh-host-${item.id}`,
-                              onChange: (event) => updateSshDraft('host', event.target.value),
-                            })),
-                          h(Field, { label: tf(t, 'notesMigrationSshUser', 'Username'), required: true },
-                            h(TextInput, {
-                              value: sshDraft.user,
-                              disabled: applying,
-                              'data-testid': `notes-migration-ssh-user-${item.id}`,
-                              onChange: (event) => updateSshDraft('user', event.target.value),
-                            })),
-                          h(Field, { label: tf(t, 'notesMigrationSshPort', 'Port'), required: true },
-                            h(TextInput, {
-                              value: sshDraft.port,
-                              disabled: applying,
-                              'data-testid': `notes-migration-ssh-port-${item.id}`,
-                              onChange: (event) => updateSshDraft('port', event.target.value),
-                            }))),
-                        h(Field, { label: tf(t, 'notesMigrationSshPurpose', 'Purpose'), required: true },
-                          h(TextInput, {
-                            value: sshDraft.purpose,
-                            disabled: applying,
-                            'data-testid': `notes-migration-ssh-purpose-${item.id}`,
-                            onChange: (event) => updateSshDraft('purpose', event.target.value),
-                          })),
-                        h('p', { className: 'omni-ui-hint' },
-                          tf(t, 'notesMigrationSshSecretReminder', 'Only non-secret address fields are migrated here; configure keys or passphrases later under Capabilities & Connections → SSH.')))
-                    : null));
-            }))
-        : null));
 }

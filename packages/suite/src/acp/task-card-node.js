@@ -9,6 +9,31 @@ import { mergeDurableAndLiveRun } from './event-projection.js';
 
 const h = React.createElement;
 
+export const ACP_SILENCE_HINT_MS = 30_000;
+const REAL_EPOCH_MS_FLOOR = 1_000_000_000_000;
+
+function isRealEpochMs(ts) {
+  return typeof ts === 'number' && Number.isFinite(ts) && ts >= REAL_EPOCH_MS_FLOOR;
+}
+
+function formatWaitDuration(t, elapsedMs) {
+  const totalSec = Math.max(1, Math.floor(elapsedMs / 1_000));
+  if (totalSec < 60) {
+    return fillTemplate(t('waitingDurationSec'), { sec: String(totalSec) });
+  }
+  const totalMin = Math.floor(totalSec / 60);
+  if (totalMin < 60) {
+    return fillTemplate(t('waitingDurationMin'), {
+      min: String(totalMin),
+      sec: String(totalSec % 60),
+    });
+  }
+  return fillTemplate(t('waitingDurationHour'), {
+    hour: String(Math.floor(totalMin / 60)),
+    min: String(totalMin % 60),
+  });
+}
+
 function formatDisplayOutputTail(raw, truncated) {
   if (typeof raw !== 'string' || !raw) return '';
   if (!truncated) return raw;
@@ -47,6 +72,7 @@ function waitingBadgeSpec(t, waitingKind, hardguard) {
 
 export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
   const [, setVersion] = React.useState(0);
+  const [, setClockTick] = React.useState(0);
   const [actionBusy, setActionBusy] = React.useState(false);
   const [actionError, setActionError] = React.useState('');
 
@@ -104,6 +130,10 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
         errorCode: leadView.errorCode ?? durable?.errorCode,
         errorMessage: leadView.errorMessage ?? durable?.errorMessage,
         updatedAt: leadView.updatedAt || durable?.updatedAt || 0,
+        lastEventAt: Math.max(
+          typeof leadView.updatedAt === 'number' ? leadView.updatedAt : 0,
+          typeof durable?.lastEventAt === 'number' ? durable.lastEventAt : 0,
+        ),
       }
     : undefined;
   const liveRun = (runId && snapshot.runsById ? snapshot.runsById.get(runId) : undefined) ?? syntheticLeadRun;
@@ -159,6 +189,14 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
     if (status === 'done' || status === 'error' || status === 'stopped') {
       setActionError('');
     }
+  }, [status]);
+
+  React.useEffect(() => {
+    if (status !== 'running') return undefined;
+    const timer = setInterval(() => {
+      setClockTick((tick) => tick + 1);
+    }, 1_000);
+    return () => clearInterval(timer);
   }, [status]);
 
   if (!merged) return null;
@@ -293,6 +331,66 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
 
   const steps = Array.isArray(merged.steps) ? merged.steps : [];
   const summary = typeof merged.summary === 'string' ? merged.summary : '';
+  const nowMs = Date.now();
+  const lastActivityAt = Math.max(
+    isRealEpochMs(merged.lastEventAt) ? merged.lastEventAt : 0,
+    isRealEpochMs(merged.updatedAt) ? merged.updatedAt : 0,
+  );
+  const silenceMs = status === 'running' && lastActivityAt > 0
+    ? Math.max(0, nowMs - lastActivityAt)
+    : 0;
+  const showSilenceHint = status === 'running' && silenceMs >= ACP_SILENCE_HINT_MS;
+  let activeRunningStepIndex = -1;
+  if (status === 'running') {
+    for (let idx = steps.length - 1; idx >= 0; idx -= 1) {
+      if (steps[idx]?.status === 'running') {
+        activeRunningStepIndex = idx;
+        break;
+      }
+    }
+  }
+  let displaySummary = summary;
+  let displaySteps = steps;
+  if (showSilenceHint) {
+    if (activeRunningStepIndex >= 0) {
+      const activeStep = steps[activeRunningStepIndex];
+      const activeStepWaitMs = isRealEpochMs(activeStep?.startedAt)
+        ? Math.max(silenceMs, nowMs - activeStep.startedAt)
+        : silenceMs;
+      const stepLabel = (typeof activeStep?.detail === 'string' && activeStep.detail)
+        || (typeof activeStep?.kind === 'string' && activeStep.kind)
+        || summary;
+      displaySummary = stepLabel
+        ? fillTemplate(t('progressWaitingStep'), {
+            detail: stepLabel,
+            duration: formatWaitDuration(t, activeStepWaitMs),
+          })
+        : fillTemplate(t('progressWaitingNoUpdate'), {
+            duration: formatWaitDuration(t, silenceMs),
+          });
+      displaySteps = steps.map((step, idx) => {
+        if (step?.status !== 'running') return step;
+        const stepWaitMs = isRealEpochMs(step.startedAt)
+          ? Math.max(0, nowMs - step.startedAt)
+          : (idx === activeRunningStepIndex ? silenceMs : 0);
+        if (idx !== activeRunningStepIndex && stepWaitMs < ACP_SILENCE_HINT_MS) return step;
+        const effectiveWaitMs = idx === activeRunningStepIndex
+          ? Math.max(silenceMs, stepWaitMs)
+          : stepWaitMs;
+        const waitMeta = fillTemplate(t('stepWaitingMeta'), {
+          duration: formatWaitDuration(t, effectiveWaitMs),
+        });
+        return {
+          ...step,
+          meta: typeof step.meta === 'string' && step.meta ? `${step.meta} · ${waitMeta}` : waitMeta,
+        };
+      });
+    } else {
+      displaySummary = fillTemplate(t('progressWaitingNoUpdate'), {
+        duration: formatWaitDuration(t, silenceMs),
+      });
+    }
+  }
 
   const stopControl =
     !isLeadRun && (status === 'running' || status === 'waiting')
@@ -320,7 +418,7 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
         }
       : undefined;
 
-  const summaryMuted = !summary && activeStatus
+  const summaryMuted = !displaySummary && activeStatus
     ? merged.activityPhase === 'thinking'
       ? t('progressThinking')
       : t('progressPlaceholder')
@@ -365,12 +463,12 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
     collapseLabel: t('collapseDetails'),
     stopControl,
     progressLabel: t('expandDetails'),
-    summary: isLeadRun && status === 'done' ? '' : summary,
+    summary: isLeadRun && status === 'done' ? '' : displaySummary,
     summaryMuted: isLeadRun && status === 'done' ? undefined : summaryMuted,
     stepCount: fillTemplate(t('stepCount'), { count: String(steps.length) }),
     approval: approvalProp,
     stepsTitle: t('stepsTitle'),
-    steps,
+    steps: displaySteps,
     outputTitle: isLeadRun ? undefined : t('outputTitle'),
     outputMeta: isLeadRun ? undefined : (isOutputTruncated ? t('outputTailNotice') : undefined),
     output: isLeadRun ? '' : displayOutput,

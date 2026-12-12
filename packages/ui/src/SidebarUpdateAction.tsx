@@ -19,33 +19,59 @@ export interface SidebarUpdateActionProps {
   readonly popoverTestId?: string;
 }
 
-/** Anchor against the viewport, not a potentially transformed/clipping sidebar. */
+/** Anchor against the viewport and keep a body-level darwin vibrancy backing synced to the floating box. */
 function anchorSurface(trigger: HTMLButtonElement, surface: HTMLDivElement): () => void {
-  const view = trigger.ownerDocument.defaultView!;
+  const doc = trigger.ownerDocument;
+  const view = doc.defaultView!;
   const tooltip = surface.getAttribute("role") === "tooltip";
   if (typeof surface.showPopover === "function") {
     surface.setAttribute("popover", "manual");
     surface.showPopover();
   }
+  const backing = doc.createElement("div");
+  backing.className = "omni-ui-updatePopoverBacking";
+  backing.setAttribute("aria-hidden", "true");
+  if (tooltip) backing.dataset.tooltip = "true";
+  doc.body.appendChild(backing);
   const position = () => {
     const bounds = trigger.getBoundingClientRect();
     const wide = !tooltip && trigger.parentElement?.dataset.wide === "true";
     const edge = 8;
-    const left = wide ? bounds.left : bounds.right + 12;
-    const bottom = view.innerHeight - (tooltip ? (bounds.top + bounds.bottom + surface.offsetHeight) / 2 : wide ? bounds.top - edge : bounds.bottom);
-    surface.style.setProperty("--omni-update-left", `${Math.max(edge, Math.min(left, view.innerWidth - surface.offsetWidth - edge))}px`);
-    surface.style.setProperty("--omni-update-bottom", `${Math.max(edge, Math.min(bottom, view.innerHeight - edge * 2))}px`);
+    const width = surface.offsetWidth;
+    const height = surface.offsetHeight;
+    const computed = view.getComputedStyle(surface);
+    const chromeTop = parseFloat(computed.getPropertyValue("--omni-frame-chrome-top")) || 0;
+    const overlayTop = parseFloat(computed.getPropertyValue("--omni-frame-overlay-top")) || 0;
+    const topClearance = Math.max(edge, overlayTop, chromeTop + edge);
+    const left = `${Math.max(edge, Math.min(wide ? bounds.left : bounds.right + 12, view.innerWidth - width - edge))}px`;
+    const bottom = `${Math.max(edge, Math.min(view.innerHeight - (tooltip ? (bounds.top + bounds.bottom + height) / 2 : wide ? bounds.top - edge : bounds.bottom), view.innerHeight - topClearance - edge))}px`;
+    surface.style.setProperty("--omni-update-left", left);
+    surface.style.setProperty("--omni-update-bottom", bottom);
+    const hidden = surface.closest("[hidden]") !== null || computed.display === "none";
+    if (backing.hidden !== hidden) backing.hidden = hidden;
+    backing.style.setProperty("--omni-update-left", left);
+    backing.style.setProperty("--omni-update-bottom", bottom);
+    backing.style.setProperty("--omni-update-width", `${width}px`);
+    backing.style.setProperty("--omni-update-height", `${height}px`);
   };
   position();
   const observer = view.ResizeObserver ? new view.ResizeObserver(position) : undefined;
   observer?.observe(trigger);
   observer?.observe(surface);
+  const mutations = view.MutationObserver
+    ? new view.MutationObserver((records) => {
+        if (records.some((record) => record.target !== backing)) position();
+      })
+    : undefined;
+  mutations?.observe(doc.body, { attributes: true, subtree: true, attributeFilter: ["hidden"] });
   view.addEventListener("resize", position);
   view.addEventListener("scroll", position, true);
   return () => {
     view.removeEventListener("resize", position);
     view.removeEventListener("scroll", position, true);
+    mutations?.disconnect();
     observer?.disconnect();
+    backing.remove();
   };
 }
 
@@ -134,19 +160,21 @@ export function SidebarUpdateAction({ label, title, wide = true, tone = "warn", 
       {open ? (
         <div ref={popoverRef} id={id} role="dialog" tabIndex={-1} className="omni-ui-updatePopover" data-testid={popoverTestId}
           aria-labelledby={`${id}-title`} aria-describedby={description != null ? `${id}-description` : undefined}>
-          <div className="omni-ui-updatePopoverHeader">
-            <strong id={`${id}-title`}>{title}</strong>{badge}
-          </div>
-          {version != null ? <div className="omni-ui-updatePopoverVersion omni-ui-mono">{version}</div> : null}
-          {progress !== undefined ? (
-            <div role="progressbar" aria-label={progressLabel ?? label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentage}
-              className="omni-ui-updateProgress">
-              <div className="omni-ui-updateProgressFill" data-indeterminate={percentage === undefined || undefined}
-                style={percentage === undefined ? undefined : { width: `${percentage}%` }} />
+          <div className="omni-ui-updatePopoverBody">
+            <div className="omni-ui-updatePopoverHeader">
+              <strong id={`${id}-title`}>{title}</strong>{badge}
             </div>
-          ) : null}
-          {description != null ? <div id={`${id}-description`} className="omni-ui-hint">{description}</div> : null}
-          {typeof children === "function" ? children(close) : children}
+            {version != null ? <div className="omni-ui-updatePopoverVersion omni-ui-mono">{version}</div> : null}
+            {progress !== undefined ? (
+              <div role="progressbar" aria-label={progressLabel ?? label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentage}
+                className="omni-ui-updateProgress">
+                <div className="omni-ui-updateProgressFill" data-indeterminate={percentage === undefined || undefined}
+                  style={percentage === undefined ? undefined : { width: `${percentage}%` }} />
+              </div>
+            ) : null}
+            {description != null ? <div id={`${id}-description`} className="omni-ui-hint">{description}</div> : null}
+            {typeof children === "function" ? children(close) : children}
+          </div>
         </div>
       ) : null}
     </div>

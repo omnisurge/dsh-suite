@@ -12,6 +12,8 @@ import {
  type AcpAgentsCatalog,
  type AcpCancelRunRequest,
  type AcpCancelRunResult,
+ type AcpCheckCliUpdatesRequest,
+ type AcpCheckCliUpdatesResult,
  type AcpDecidePermissionRequest,
  type AcpDecidePermissionResult,
  type AcpInspectCredentialRefRequest,
@@ -28,6 +30,8 @@ import {
  type AcpRunsStreamFrame,
  type AcpSettingsUpdateRequest,
  type AcpSettingsUpdateResult,
+ type AcpUpgradeCliRequest,
+ type AcpUpgradeCliResult,
 } from './acp-types.js';
 import {MANAGED_ROW_PREFIX,discoverManagedAuthority,managedCatalog} from './mcp-managed.js';
 import {mcpRowsOf,type LoaderLike} from './mcp-servers.js';
@@ -56,6 +60,7 @@ export class AcpHost extends TypertRemoteService {
    profileDir:()=>this.profileDir(),
    credentials:()=>ctx.get('credentials') as AcpCredentialProviderLike|undefined,
    knownMcpServers:()=>this.knownMcpServerNames(),
+   onCliMutated:agentId=>this.acpLeadService.invalidateAgentConnections(agentId),
   });
   this.acpLeadService=createAcpLeadService({
    ctx,
@@ -156,6 +161,20 @@ export class AcpHost extends TypertRemoteService {
    (this.ctx as unknown as {emit?:(event:string,...args:unknown[])=>void}).emit?.('llm/adapters-updated');
   }
   return res;
+ }
+
+ @Remote
+ async checkAcpCliUpdates(request?:AcpCheckCliUpdatesRequest):Promise<AcpCheckCliUpdatesResult>{
+  return this.acpService.checkAcpCliUpdates(request);
+ }
+
+ @Remote
+ async upgradeAcpCli(request:AcpUpgradeCliRequest):Promise<AcpUpgradeCliResult>{
+  const result=await this.acpService.upgradeAcpCli(request);
+  if(result.ok){
+   (this.ctx as unknown as {emit?:(event:string,...args:unknown[])=>void}).emit?.('llm/adapters-updated');
+  }
+  return result;
  }
 
  @Remote

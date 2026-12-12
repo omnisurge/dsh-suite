@@ -1,5 +1,6 @@
+export * from './appearance-types.js';
 import type {EnvironmentNoteReadEntry,EnvironmentNotesSshOption} from './environment-notes-types.js';
-export type {EnvironmentNoteDeleteResult,EnvironmentNoteDraft,EnvironmentNoteEntry,EnvironmentNoteKind,EnvironmentNoteMigrationAction,EnvironmentNoteMigrationDecision,EnvironmentNoteMigrationItem,EnvironmentNoteMigrationPreview,EnvironmentNoteMigrationResult,EnvironmentNotePreviewResult,EnvironmentNoteReadEntry,EnvironmentNoteReadFilter,EnvironmentNoteReadResult,EnvironmentNoteRememberResult,EnvironmentNoteServerAuth,EnvironmentNoteSshLink,EnvironmentNoteSshOption,EnvironmentNotesDocument,EnvironmentNotesSshOption,EnvironmentNotesStatePayload,EnvironmentNoteStatus,EnvironmentNoteWritableKind} from './environment-notes-types.js';
+export type {EnvironmentNoteDeleteResult,EnvironmentNoteDraft,EnvironmentNoteEntry,EnvironmentNoteKind,EnvironmentNotePreviewResult,EnvironmentNoteReadEntry,EnvironmentNoteReadFilter,EnvironmentNoteReadResult,EnvironmentNoteRememberResult,EnvironmentNoteServerAuth,EnvironmentNoteSshLink,EnvironmentNoteSshOption,EnvironmentNotesDocument,EnvironmentNotesSshOption,EnvironmentNotesStatePayload,EnvironmentNoteStatus,EnvironmentNoteWritableKind} from './environment-notes-types.js';
 export type {McpDisclosureConfigInput,McpDisclosureMode,McpDisclosureSnapshot,McpDisclosureSummary,McpDisclosureUnreadable,McpDisclosureUnreadableCode,McpDisclosureWriteFailureDetail,McpDisclosureWriteResult,McpLoadToolsResult,McpParsedToolName,McpSearchToolEntry,McpSearchToolsResult,McpServerDisclosurePolicy} from './mcp-disclosure-types.js';
 // The carried web-search module's Remote boundary types are part of the Suite's public type
 // surface: the Remote generator requires every boundary type on a public non-root subpath.
@@ -83,8 +84,6 @@ export interface EnvironmentNotesState {
  entries?:EnvironmentNoteReadEntry[];
  preamble?:string;
  legacyCount?:number;
- retiredServerCount?:number;
- migrationNeededCount?:number;
  sshConnections?:EnvironmentNotesSshOption[];
  id?:string;
  message?:string;

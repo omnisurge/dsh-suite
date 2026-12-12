@@ -377,7 +377,7 @@ export interface EffortThumbRenderProps {
 /** Pluggable effort slider character / thumb skin descriptor. */
 export interface EffortThumbSkin {
   readonly id: string;
-  readonly label: string | { readonly zh: string; readonly en: string };
+  readonly label?: string | { readonly zh?: string; readonly en?: string };
   /** Lower values appear first in the switcher; registration order breaks ties. */
   readonly priority?: number;
   /** Optional class added to `.omnieff-effort` when this skin is active (e.g. `'is-chibi'`). */
@@ -390,6 +390,8 @@ export interface EffortSeatService {
   readonly registerEffortProvider: (provider: EffortControlProvider) => () => void;
   readonly registerSelectInterceptor: (interceptor: ModelSelectInterceptor) => () => void;
   readonly registerThumbSkin: (skin: EffortThumbSkin) => () => void;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly getRevision: () => number;
   readonly listThumbSkins: () => readonly EffortThumbSkin[];
   readonly getActiveThumbSkinId: () => string;
   readonly setActiveThumbSkinId: (skinId: string) => void;
@@ -581,20 +583,17 @@ export function createEffortSeatRegistry(initialActiveSkinId = DEFAULT_EFFORT_TH
     listThumbSkins,
     getActiveThumbSkinId,
     setActiveThumbSkinId,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    getRevision: () => revision,
   };
 
   return {
     service,
-    subscribe(listener) {
-      if (typeof listener !== 'function') return () => undefined;
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    getRevision() {
-      return revision;
-    },
+    subscribe: service.subscribe,
+    getRevision: service.getRevision,
     resolveEffortProvider(sessionId, current) {
       if (disposed || effortProviders.size === 0) return null;
       const ordered = [...effortProviders.values()].sort(

@@ -2,6 +2,7 @@ import type {Context} from '@deepseek-ai/cordis';
 import {Remote,TypertRemoteService} from '@deepseek-ai/dsh-typert-protocol';
 import {resolveMultimodalConfig,normalizeUpdateSource} from './config.js';
 import {createSecretInputService,type CredentialsServiceLike as SecretCredentialsServiceLike,type SecretInputService} from './secret-input-service.js';
+import {isChildSessionScope,SECRET_INPUT_PROMPT} from './acp-lead-prompt.js';
 import {registerSecretInputTools} from './secret-input-tool.js';
 import {SECRET_POSIX_REF_RE} from './secret-input-types.js';
 import type {SecretInspectRefResponse,SecretManagedPreset,SecretRejectRequest,SecretRejectResponse,SecretRequestsStreamFrame,SecretSubmitRequest,SecretSubmitResponse} from './types.js';
@@ -18,6 +19,18 @@ export class SecretInputHost extends TypertRemoteService {
   this.secretInputService=createSecretInputService({credentials:()=>ctx.get('credentials') as SecretCredentialsServiceLike|undefined,managedPresets:()=>this.managedPresets()});
   ctx.effect(()=>()=>this.secretInputService.dispose());
   ctx.effect(()=>registerSecretInputTools(ctx,this.secretInputService));
+  ctx.inject(['systemPrompt'], promptCtx => {
+   promptCtx.effect(() => promptCtx.systemPrompt.section({
+    name: 'omnisurge:secret-input',
+    order: 3050,
+    interpolate: false,
+    text: (assembleCtx) => {
+     if (isChildSessionScope(assembleCtx?.agent) || isChildSessionScope(assembleCtx?.scope)) return '';
+     if (typeof ctx.tools?.get === 'function' && ctx.tools.get('request_secret', assembleCtx?.scope) === undefined) return '';
+     return SECRET_INPUT_PROMPT;
+    },
+   }));
+  });
   ctx.on('session/disposed' as never,(session:unknown)=>{
    const rec=session as {id?:unknown;header?:{id?:unknown}}|undefined;
    const sessionId=typeof rec?.header?.id==='string'&&rec.header.id.trim().length>0?rec.header.id.trim():(typeof rec?.id==='string'?rec.id.trim():'');

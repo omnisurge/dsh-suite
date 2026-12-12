@@ -1,8 +1,9 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-credentials';
@@ -14,11 +15,12 @@ import {
   resolveMainSessionPermissionMode,
   resolvePathRealSafe,
 } from './acp-permission.js';
-import { getBuiltInAcpPreset, resolveAcpBinary } from './acp-presets.js';
+import { extractAcpCliVersion, getBuiltInAcpPreset, isAcpCliVersion, readPassiveAcpCliVersion, resolveAcpBinary } from './acp-presets.js';
 import { AcpClientConnection, AcpProtocolError, acpConfigKind, redactAcpSecrets, type AcpInitializeResult, type AcpLaunchEnvironment, type AcpMcpServerEntry, type AcpPromptResult } from './acp-protocol.js';
 import { computeBridgePolicyFingerprint, createAcpMcpBridge, inspectAvailableBridgeCapabilities, type AcpMcpBridgeHandle } from './acp-mcp-bridge.js';
-import { asObject, isAgentTeamEnabled, pushBoundedStep, redactPermissionEvaluation } from './acp-shared.js';
-import { AcpAgentStore, AcpProbeCacheStore, AcpStoreError, computeAcpAgentFingerprint, validateAcpConfigOptions, type AcpPersistedProbeEntry } from './acp-store.js';
+import { applyAcpToolCallUpdate, asObject, isAgentTeamEnabled, pushBoundedStep, redactPermissionEvaluation } from './acp-shared.js';
+import { AcpAgentStore, AcpProbeCacheStore, AcpStoreError, computeAcpAgentFingerprint, computeAcpCliFingerprint, validateAcpConfigOptions, type AcpPersistedProbeEntry } from './acp-store.js';
+import { compareVersions } from './upgrade.js';
 import {
   ACP_AGENT_ID_RE,
   ACP_BUILT_IN_PRESETS,
@@ -49,6 +51,11 @@ import {
   type AcpAgentView,
   type AcpBinarySource,
   type AcpCancelRunResult,
+  type AcpCheckCliUpdatesRequest,
+  type AcpCheckCliUpdatesResult,
+  type AcpCliUpdateStatus,
+  type AcpCliUpgradeMode,
+  type AcpCliVersionInfo,
   type AcpConfigFallbackKind,
   type AcpConfigOptions,
   type AcpCredentialBindingView,
@@ -71,6 +78,8 @@ import {
   type AcpSettingsUpdateRequest,
   type AcpSettingsUpdateResult,
   type AcpStepEntry,
+  type AcpUpgradeCliRequest,
+  type AcpUpgradeCliResult,
   type AcpUsageInfo,
   type AcpWaitingKind,
 } from './acp-types.js';
@@ -117,6 +126,39 @@ export interface AcpCredentialProviderLike {
   describe?: (ref: string) => Promise<{ readonly configured?: boolean; readonly writable?: boolean } | undefined>;
 }
 
+export interface AcpCliCommandResult {
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly timedOut?: boolean;
+}
+
+export type AcpCliCommandRunner = (
+  command: string,
+  args: readonly string[],
+  options: { readonly shell: false; readonly timeout: number },
+) => Promise<AcpCliCommandResult>;
+
+export interface AcpCliFetchResponse {
+  readonly ok: boolean;
+  readonly status: number;
+  json(): Promise<unknown>;
+}
+
+function runAcpCliCommand(command: string, args: readonly string[], options: { shell: false; timeout: number }): Promise<AcpCliCommandResult> {
+  return new Promise((resolveResult) => {
+    execFile(command, [...args], {
+      shell: false, timeout: options.timeout, windowsHide: true, encoding: 'utf8', maxBuffer: 1024 * 1024,
+    }, (error, stdout, stderr) => {
+      const code = typeof error?.code === 'number' ? error.code : error ? null : 0;
+      resolveResult({
+        code, stdout: String(stdout), stderr: String(stderr || error?.message || ''),
+        ...(error && 'killed' in error && error.killed ? { timedOut: true } : {}),
+      });
+    });
+  });
+}
+
 export interface AcpServiceDeps {
   readonly ctx: Context;
   readonly profileDir: () => string | null;
@@ -135,6 +177,12 @@ export interface AcpServiceDeps {
   readonly steerSettleTimeoutMs?: number;
   readonly graceEofMs?: number;
   readonly graceTermMs?: number;
+  readonly fetchImpl?: (url: string, init: { readonly signal: AbortSignal; readonly headers: Record<string, string> }) => Promise<AcpCliFetchResponse>;
+  readonly execVersion?: AcpCliCommandRunner;
+  readonly runUpgradeCommand?: AcpCliCommandRunner;
+  readonly onCliMutated?: (agentId: string) => Promise<void> | void;
+  readonly resolveBinary?: typeof resolveAcpBinary;
+  readonly realpathImpl?: (filePath: string) => Promise<string>;
 }
 
 export class AcpServiceError extends Error {
@@ -243,6 +291,7 @@ interface InternalRunState {
   activityPhase: AcpActivityPhase;
   summary: string;
   steps: AcpStepEntry[];
+  seenStepIds: Set<string>;
   outputTail: string;
   outputTruncated: boolean;
   errorCode?: string;
@@ -316,14 +365,6 @@ function resolveAgentByIdOrAlias(agents: readonly AcpAgentConfig[], rawQuery: st
 function truncateTail(text: string, maxChars = ACP_MAX_OUTPUT_CHARS): string {
   if (text.length <= maxChars) return text;
   return text.slice(text.length - maxChars);
-}
-
-function mapToolStatus(raw: unknown): AcpStepEntry['status'] {
-  const s = typeof raw === 'string' ? raw.toLowerCase() : '';
-  if (s === 'completed' || s === 'done' || s === 'ok') return 'ok';
-  if (s === 'failed' || s === 'error') return 'err';
-  if (s === 'cancelled' || s === 'canceled') return 'warn';
-  return 'running';
 }
 
 function resolveActivityPhase(run: InternalRunState): AcpActivityPhase {
@@ -510,6 +551,50 @@ export async function resolveAcpAgentSecrets(
   return resolved;
 }
 
+function classifyOpencodeInstall(canonicalPath: string | null): 'npm' | 'homebrew' | 'manual' {
+  if (!canonicalPath) return 'manual';
+  if (canonicalPath.split(/[\\/]/u).includes('node_modules')) return 'npm';
+  if (/^\/(?:opt\/homebrew|usr\/local|home\/linuxbrew\/\.linuxbrew)\/(?:Cellar|opt)\//u.test(canonicalPath)) {
+    return 'homebrew';
+  }
+  return 'manual';
+}
+
+function cliUpgradeSummary(agentId: string, canonicalPath: string | null): { mode: AcpCliUpgradeMode; hint: string | null } {
+  switch (agentId) {
+    case 'claude-code':
+      return { mode: 'managed', hint: 'npm install -g @agentclientprotocol/claude-agent-acp@latest' };
+    case 'codex':
+      return { mode: 'managed', hint: 'npm install -g @agentclientprotocol/codex-acp@latest' };
+    case 'opencode': {
+      const layout = classifyOpencodeInstall(canonicalPath);
+      return {
+        mode: layout === 'manual' ? 'manual' : 'managed',
+        hint: layout === 'npm' ? 'npm install -g @opencode/cli@latest' : 'brew upgrade opencode',
+      };
+    }
+    case 'devin': return { mode: 'managed', hint: 'devin update' };
+    case 'cursor-agent': return { mode: 'unsupported', hint: 'curl https://cursor.com/install -fsS | bash' };
+    default: return { mode: 'unsupported', hint: null };
+  }
+}
+
+function compareCliStatus(installedVersion: string | null, latestVersion: string | null): AcpCliUpdateStatus {
+  if (!installedVersion || !latestVersion) return 'unknown';
+  return compareVersions(latestVersion, installedVersion) > 0 ? 'update-available' : 'up-to-date';
+}
+
+function redactCliDiagnostic(raw: unknown, maxChars = ACP_MAX_OUTPUT_CHARS): string {
+  const text = raw instanceof Error ? raw.message : String(raw ?? '');
+  const redacted = text
+    .replace(/\b(?:Bearer|Basic)\s+\S+/giu, '[REDACTED]')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+:[^/\s@]+)@/giu, '$1[REDACTED]@')
+    .replace(/(\/\/(?:[^/\s]+\/)?:_authToken=)[^\s]+/giu, '$1[REDACTED]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|AKIA[0-9A-Z]{16}|npm_[A-Za-z0-9]{16,})\b/gu, '[REDACTED]');
+  const cleaned = sanitizeAcpDisplayText(redacted, Math.max(1, redacted.length));
+  return cleaned.length <= maxChars ? cleaned : '…' + cleaned.slice(-(maxChars - 1));
+}
+
 export function createAcpService(deps: AcpServiceDeps) {
   const store = new AcpAgentStore(deps.profileDir);
   let resolvedAppendRecord: AppendPluginRecordFn | null = deps.appendRecord ?? null;
@@ -531,6 +616,17 @@ export function createAcpService(deps: AcpServiceDeps) {
   const probeCache = new Map<string, ProbeTicket>();
   const probeCacheStore = new AcpProbeCacheStore(deps.profileDir);
   const persistedProbeCache = new Map<string, AcpPersistedProbeEntry>();
+  const cliUpdateCache = new Map<string, { fingerprint: string; resolvedPath: string; info: AcpCliVersionInfo }>();
+  const upgradingAgents = new Set<string>();
+  const execVersion = deps.execVersion ?? runAcpCliCommand;
+  const runUpgradeCommand = deps.runUpgradeCommand ?? runAcpCliCommand;
+  const fetchImpl = deps.fetchImpl ?? ((url: string, init: { signal: AbortSignal; headers: Record<string, string> }) => fetch(url, init));
+  const resolveBinary = deps.resolveBinary ?? resolveAcpBinary;
+  const realpathImpl = deps.realpathImpl ?? realpath;
+  async function canonicalizeCliPath(resolvedPath: string | null): Promise<string | null> {
+    if (!resolvedPath) return null;
+    return realpathImpl(resolvedPath).catch(() => resolvedPath);
+  }
   let persistedCacheLoaded = false;
   let persistedCachePromise: Promise<void> | null = null;
   const preLoadInvalidatedIds = new Set<string>();
@@ -544,6 +640,11 @@ export function createAcpService(deps: AcpServiceDeps) {
           if (preLoadInvalidatedIds.has(entryId)) continue;
           if (entry.credentialRefs.some((credRef) => preLoadInvalidatedRefs.has(credRef))) continue;
           if (!persistedProbeCache.has(entryId)) persistedProbeCache.set(entryId, entry);
+          if (entry.cliVersion && entry.cliFingerprint && entry.resolvedPath) {
+            cliUpdateCache.set(entryId, {
+              fingerprint: entry.cliFingerprint, resolvedPath: entry.resolvedPath, info: entry.cliVersion,
+            });
+          }
         }
         persistedCacheLoaded = true;
       }).catch(() => {
@@ -770,7 +871,7 @@ export function createAcpService(deps: AcpServiceDeps) {
   }
 
   function pushStep(run: InternalRunState, step: AcpStepEntry): void {
-    pushBoundedStep(run.steps, step, ACP_MAX_STEPS);
+    pushBoundedStep(run.steps, step, ACP_MAX_STEPS, run.seenStepIds);
   }
 
   function warmKeyOf(parentSessionId: string, agentId: string, acpSessionId: string): string {
@@ -921,11 +1022,15 @@ export function createAcpService(deps: AcpServiceDeps) {
   ): Promise<void> {
     if (disposed || !resolvedPath) return;
     const fingerprint = computeAcpAgentFingerprint(agent, resolvedPath, []);
+    const cachedCli = cliUpdateCache.get(agent.id);
+    const cliFingerprint = computeAcpCliFingerprint(agent.id, resolvedPath);
     const entry: AcpPersistedProbeEntry = {
       fingerprint,
       credentialRefs: [...new Set(credentialRefs)].sort(),
       resolvedPath,
       state,
+      ...(cachedCli?.fingerprint === cliFingerprint && cachedCli.resolvedPath === resolvedPath
+        ? { cliFingerprint, cliVersion: cachedCli.info } : {}),
     };
     persistedProbeCache.set(agent.id, entry);
     const current = probeCache.get(agent.id);
@@ -942,10 +1047,67 @@ export function createAcpService(deps: AcpServiceDeps) {
     await probeCacheStore.setEntry(agent.id, entry);
   }
 
+  function currentCliVersion(
+    agent: AcpAgentConfig,
+    resolvedPath: string,
+    installedVersion: string | null,
+    canonicalPath: string | null = resolvedPath,
+  ): AcpCliVersionInfo {
+    const recipe = cliUpgradeSummary(agent.id, canonicalPath);
+    const fingerprint = computeAcpCliFingerprint(agent.id, resolvedPath);
+    const cached = cliUpdateCache.get(agent.id);
+    const matched = cached?.fingerprint === fingerprint && cached.resolvedPath === resolvedPath ? cached.info : undefined;
+    const latestVersion = matched?.latestVersion ?? null;
+    const preserved = matched?.updateStatus === 'error' || matched?.updateStatus === 'manual';
+    return {
+      installedVersion,
+      latestVersion,
+      updateStatus: matched && preserved ? matched.updateStatus : compareCliStatus(installedVersion, latestVersion),
+      upgradeMode: recipe.mode,
+      upgradeHint: recipe.hint,
+      checkedAt: matched?.checkedAt ?? null,
+      checkCode: matched?.updateStatus === 'error' ? matched.checkCode : null,
+      checkDetail: matched?.updateStatus === 'error' ? matched.checkDetail : null,
+    };
+  }
+
+  async function readActiveCliVersion(agent: AcpAgentConfig, resolvedPath: string): Promise<string | null> {
+    const passive = await readPassiveAcpCliVersion(agent.id, resolvedPath);
+    if (passive) return passive;
+    try {
+      const result = await execVersion(resolvedPath, ['--version'], { shell: false, timeout: 4_000 });
+      return extractAcpCliVersion(`${result.stdout}\n${result.stderr}`);
+    } catch {
+      // Version fallback is supplementary; an unreadable local version stays unknown.
+      return null;
+    }
+  }
+
+  async function persistCliVersion(
+    agent: AcpAgentConfig,
+    resolvedPath: string,
+    info: AcpCliVersionInfo,
+  ): Promise<void> {
+    if (disposed) return;
+    const cliFingerprint = computeAcpCliFingerprint(agent.id, resolvedPath);
+    cliUpdateCache.set(agent.id, { fingerprint: cliFingerprint, resolvedPath, info });
+    const prior = persistedProbeCache.get(agent.id);
+    const entry: AcpPersistedProbeEntry = {
+      fingerprint: computeAcpAgentFingerprint(agent, resolvedPath, []),
+      credentialRefs: prior?.credentialRefs ?? agent.credentialBindings.map(binding => binding.credentialRef),
+      resolvedPath,
+      state: prior?.resolvedPath === resolvedPath ? prior.state : uncheckedProbe('unverified'),
+      cliFingerprint,
+      cliVersion: info,
+    };
+    persistedProbeCache.set(agent.id, entry);
+    await probeCacheStore.setEntry(agent.id, entry);
+  }
+
   async function buildAgentView(agent: AcpAgentConfig): Promise<AcpAgentView> {
     await ensurePersistedCacheLoaded();
     const preset = getBuiltInAcpPreset(agent.id);
-    const detected = await resolveAcpBinary(agent.command, { agentId: agent.id });
+    const detected = await resolveBinary(agent.command, { agentId: agent.id });
     const credentialBindings: AcpCredentialBindingView[] = [];
     const danglingRefs: string[] = [];
     for (const binding of agent.credentialBindings) {
@@ -978,6 +1140,12 @@ export function createAcpService(deps: AcpServiceDeps) {
       lastError: rawState.lastError ?? null,
       recoveryHint: rawState.recoveryHint ?? acpRecoveryHintFor(rawState.probeCode, rawState.readiness),
     };
+    const [installedVersion, canonicalPath] = detected.resolvedPath
+      ? await Promise.all([
+          readPassiveAcpCliVersion(agent.id, detected.resolvedPath),
+          canonicalizeCliPath(detected.resolvedPath),
+        ])
+      : [null, null];
     return {
       ...agent,
       aliases: [...(agent.aliases ?? [])],
@@ -992,6 +1160,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       ...state,
       probe: legacyProbeStatus(state.readiness),
       probeMessage: state.probeDetail ?? (state.readiness === 'ready' ? 'ACP session created successfully.' : null),
+      ...(detected.resolvedPath ? { cliVersion: currentCliVersion(agent, detected.resolvedPath, installedVersion, canonicalPath) } : {}),
     };
   }
 
@@ -1035,6 +1204,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       preLoadInvalidatedIds.add(saved.id);
       probeCache.delete(saved.id);
       persistedProbeCache.delete(saved.id);
+      cliUpdateCache.delete(saved.id);
       await invalidateWorkersForAgent(saved.id);
       await probeCacheStore.deleteEntry(saved.id);
       return {
@@ -1061,6 +1231,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       preLoadInvalidatedIds.add(id);
       probeCache.delete(id);
       persistedProbeCache.delete(id);
+      cliUpdateCache.delete(id);
       await invalidateWorkersForAgent(id);
       await probeCacheStore.deleteEntry(id);
       return { ok: true };
@@ -1108,6 +1279,248 @@ export function createAcpService(deps: AcpServiceDeps) {
     }
   }
 
+  const CLI_UPDATE_TTL_MS = 24 * 60 * 60 * 1000;
+  const CLI_REMOTE_SOURCES: Readonly<Record<string, { url: string; field: 'version' | 'tag_name' }>> = {
+    'claude-code': { url: 'https://registry.npmjs.org/@agentclientprotocol%2Fclaude-agent-acp/latest', field: 'version' },
+    codex: { url: 'https://registry.npmjs.org/@agentclientprotocol%2Fcodex-acp/latest', field: 'version' },
+    opencode: { url: 'https://api.github.com/repos/anomalyco/opencode/releases/latest', field: 'tag_name' },
+  };
+
+  async function fetchLatestCliVersion(agentId: string): Promise<string> {
+    const source = CLI_REMOTE_SOURCES[agentId];
+    if (!source) throw new AcpServiceError('ACP_CLI_CHECK_INVALID', 'No remote version source is declared for this assistant.');
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 10_000);
+    timer.unref?.();
+    try {
+      const response = await fetchImpl(source.url, {
+        signal: controller.signal,
+        headers: { accept: 'application/json', 'user-agent': 'omnisurge-dsh-suite' },
+      });
+      if (!response.ok || response.status < 200 || response.status >= 300) {
+        throw new AcpServiceError('ACP_CLI_CHECK_HTTP_' + response.status, 'Version endpoint returned HTTP ' + response.status + '.');
+      }
+      let payload: unknown;
+      try {
+        payload = await response.json();
+      } catch {
+        throw new AcpServiceError('ACP_CLI_CHECK_INVALID', 'Version endpoint returned invalid JSON.');
+      }
+      const record = asObject(payload);
+      const rawVersion = record?.[source.field];
+      const latest = typeof rawVersion === 'string'
+        ? source.field === 'tag_name' ? rawVersion.replace(/^v/u, '') : rawVersion.trim()
+        : null;
+      if (!isAcpCliVersion(latest)) {
+        throw new AcpServiceError('ACP_CLI_CHECK_INVALID', 'Version endpoint did not return a valid semantic version.');
+      }
+      return latest;
+    } catch (error) {
+      if (error instanceof AcpServiceError) throw error;
+      if (timedOut) throw new AcpServiceError('ACP_CLI_CHECK_TIMEOUT', 'Version endpoint timed out.');
+      throw new AcpServiceError('ACP_CLI_CHECK_NETWORK', redactCliDiagnostic(error, 512) || 'Version endpoint is unreachable.');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function checkAcpCliUpdates(request: AcpCheckCliUpdatesRequest = {}): Promise<AcpCheckCliUpdatesResult> {
+    await ensurePersistedCacheLoaded();
+    const checkedAt = Date.now();
+    const loaded = await store.load();
+    if (!loaded.ok) {
+      return { ok: false, checkedAt, results: {}, code: loaded.code ?? 'ACP_STORE_CORRUPT', message: loaded.message };
+    }
+    const generation = configGeneration;
+    const requested = request.ids === undefined ? null : new Set(request.ids);
+    const agents = loaded.state.agents.filter(agent => requested === null || requested.has(agent.id));
+    const entries = await Promise.all(agents.map(async (agent): Promise<readonly [string, AcpCliVersionInfo]> => {
+      const detected = await resolveBinary(agent.command, { agentId: agent.id });
+      const path = detected.resolvedPath;
+      const canonicalPath = await canonicalizeCliPath(path);
+      const recipe = cliUpgradeSummary(agent.id, canonicalPath);
+      if (!path) {
+        return [agent.id, {
+          installedVersion: null, latestVersion: null, updateStatus: 'unknown', upgradeMode: recipe.mode,
+          upgradeHint: recipe.hint, checkedAt, checkCode: null, checkDetail: null,
+        }];
+      }
+      const passive = await readPassiveAcpCliVersion(agent.id, path);
+      const fingerprint = computeAcpCliFingerprint(agent.id, path);
+      const cached = cliUpdateCache.get(agent.id);
+      const age = cached ? checkedAt - (cached.info.checkedAt ?? 0) : Infinity;
+      if (!forceRequest(request) && cached?.fingerprint === fingerprint && cached.resolvedPath === path &&
+        cached.info.checkedAt !== null && age >= 0 && age < CLI_UPDATE_TTL_MS) {
+        return [agent.id, currentCliVersion(agent, path, passive ?? cached.info.installedVersion, canonicalPath)];
+      }
+      const installedVersion = passive ?? await readActiveCliVersion(agent, path);
+      let info: AcpCliVersionInfo;
+      if (!CLI_REMOTE_SOURCES[agent.id]) {
+        info = {
+          installedVersion, latestVersion: null, updateStatus: 'manual', upgradeMode: recipe.mode,
+          upgradeHint: recipe.hint, checkedAt, checkCode: null, checkDetail: null,
+        };
+      } else {
+        try {
+          const latestVersion = await fetchLatestCliVersion(agent.id);
+          info = {
+            installedVersion, latestVersion, updateStatus: compareCliStatus(installedVersion, latestVersion),
+            upgradeMode: recipe.mode, upgradeHint: recipe.hint, checkedAt, checkCode: null, checkDetail: null,
+          };
+        } catch (error) {
+          const code = error instanceof AcpServiceError ? error.code : 'ACP_CLI_CHECK_NETWORK';
+          info = {
+            installedVersion, latestVersion: null, updateStatus: 'error', upgradeMode: recipe.mode,
+            upgradeHint: recipe.hint, checkedAt, checkCode: code,
+            checkDetail: redactCliDiagnostic(error, 1024) || code,
+          };
+        }
+      }
+      if (!disposed && configGeneration === generation) await persistCliVersion(agent, path, info);
+      return [agent.id, info];
+    }));
+    const results = Object.fromEntries(entries);
+    const failed = Object.values(results).some(info => info.updateStatus === 'error');
+    return {
+      ok: !failed, checkedAt, results,
+      ...(failed ? { code: 'ACP_CLI_CHECK_FAILED', message: 'One or more CLI update checks failed.' } : {}),
+    };
+  }
+
+  function forceRequest(request: AcpCheckCliUpdatesRequest): boolean {
+    return request.force === true;
+  }
+
+  async function findUpgradeExecutable(name: string, siblingDir?: string, allowPath = true): Promise<string | null> {
+    if (siblingDir) {
+      const sibling = await resolveBinary(join(siblingDir, name), { usePresetCandidates: false });
+      if (sibling.resolvedPath) return sibling.resolvedPath;
+    }
+    if (!allowPath) return null;
+    return (await resolveBinary(name, { usePresetCandidates: false })).resolvedPath;
+  }
+
+  async function resolveUpgradeRecipe(
+    agent: AcpAgentConfig,
+    resolvedPath: string,
+    canonicalPath: string | null,
+  ): Promise<{ command: string; args: readonly string[]; hint: string } | { code: string; hint: string | null }> {
+    if (!agent.builtIn) return { code: 'ACP_CLI_UPGRADE_UNSUPPORTED', hint: null };
+    if (agent.id === 'claude-code' || agent.id === 'codex') {
+      const pkg = agent.id === 'claude-code' ? '@agentclientprotocol/claude-agent-acp' : '@agentclientprotocol/codex-acp';
+      const hint = 'npm install -g ' + pkg + '@latest';
+      const npm = await findUpgradeExecutable('npm', dirname(resolvedPath));
+      return npm ? { command: npm, args: ['install', '-g', pkg + '@latest'], hint } : { code: 'ACP_CLI_UPGRADE_MANUAL_ONLY', hint };
+    }
+    if (agent.id === 'opencode') {
+      const layout = classifyOpencodeInstall(canonicalPath);
+      if (layout === 'npm') {
+        const canonicalDir = canonicalPath ? dirname(canonicalPath) : undefined;
+        const npm = await findUpgradeExecutable('npm', dirname(resolvedPath), false)
+          ?? (canonicalDir && canonicalDir !== dirname(resolvedPath)
+            ? await findUpgradeExecutable('npm', canonicalDir, false)
+            : null);
+        return npm ? { command: npm, args: ['install', '-g', '@opencode/cli@latest'], hint: 'npm install -g @opencode/cli@latest' }
+          : { code: 'ACP_CLI_UPGRADE_MANUAL_ONLY', hint: 'npm install -g @opencode/cli@latest' };
+      }
+      if (layout === 'homebrew') {
+        const brew = await findUpgradeExecutable('brew', dirname(resolvedPath));
+        return brew ? { command: brew, args: ['upgrade', 'opencode'], hint: 'brew upgrade opencode' }
+          : { code: 'ACP_CLI_UPGRADE_MANUAL_ONLY', hint: 'brew upgrade opencode' };
+      }
+      return { code: 'ACP_CLI_UPGRADE_MANUAL_ONLY', hint: 'brew upgrade opencode' };
+    }
+    if (agent.id === 'devin') return { command: resolvedPath, args: ['update'], hint: 'devin update' };
+    return { code: 'ACP_CLI_UPGRADE_UNSUPPORTED', hint: cliUpgradeSummary(agent.id, canonicalPath).hint };
+  }
+
+  async function upgradeAcpCli(request: AcpUpgradeCliRequest): Promise<AcpUpgradeCliResult> {
+    const id = typeof request.id === 'string' ? request.id.trim() : '';
+    if (upgradingAgents.has(id)) {
+      return { ok: false, id, previousVersion: null, currentVersion: null, code: 'ACP_CLI_UPGRADE_IN_PROGRESS', message: 'This CLI upgrade is already running.' };
+    }
+    upgradingAgents.add(id);
+    try {
+      await ensurePersistedCacheLoaded();
+      const loaded = await store.load();
+      const agent = loaded.ok ? loaded.state.agents.find(item => item.id === id) : undefined;
+      if (!agent) return { ok: false, id, previousVersion: null, currentVersion: null, code: 'ACP_AGENT_NOT_FOUND', message: 'ACP agent was not found.' };
+      const generation = configGeneration;
+      const detected = await resolveBinary(agent.command, { agentId: agent.id });
+      const path = detected.resolvedPath;
+      if (!path) return { ok: false, id, previousVersion: null, currentVersion: null, code: 'ACP_BINARY_NOT_FOUND', message: 'CLI executable was not found.' };
+      const canonicalPath = await canonicalizeCliPath(path);
+      const previousVersion = await readPassiveAcpCliVersion(agent.id, path) ?? await readActiveCliVersion(agent, path);
+      const previousInfo = currentCliVersion(agent, path, previousVersion, canonicalPath);
+      const recipe = await resolveUpgradeRecipe(agent, path, canonicalPath);
+      if ('code' in recipe) {
+        return {
+          ok: false, id, previousVersion, currentVersion: previousVersion, cliVersion: previousInfo,
+          code: recipe.code, message: recipe.hint ? 'Run the documented manual command instead: ' + recipe.hint : 'This CLI cannot be upgraded by the plugin.',
+        };
+      }
+
+      let commandResult: AcpCliCommandResult;
+      let commandError: unknown = null;
+      try {
+        commandResult = await runUpgradeCommand(recipe.command, recipe.args, { shell: false, timeout: 180_000 });
+      } catch (error) {
+        commandError = error;
+        commandResult = { code: null, stdout: '', stderr: redactCliDiagnostic(error, 1024) };
+      }
+      const output = redactCliDiagnostic([commandResult.stdout, commandResult.stderr].filter(Boolean).join('\n')) ||
+        (commandError ? redactCliDiagnostic(commandError) : '');
+      const failureCode = commandResult.timedOut ? 'ACP_CLI_UPGRADE_TIMEOUT'
+        : commandResult.code === 0 && !commandError ? null : 'ACP_CLI_UPGRADE_FAILED';
+
+      probeCache.delete(id);
+      persistedProbeCache.delete(id);
+      cliUpdateCache.delete(id);
+      preLoadInvalidatedIds.add(id);
+      await probeCacheStore.deleteEntry(id);
+      await invalidateWorkersForAgent(id);
+      await deps.onCliMutated?.(id);
+      const currentVersion = await readActiveCliVersion(agent, path);
+      const nextCanonicalPath = await canonicalizeCliPath(path);
+      const nextRecipe = cliUpgradeSummary(agent.id, nextCanonicalPath);
+      const hasRemoteSource = Boolean(CLI_REMOTE_SOURCES[agent.id]);
+      const cliVersion: AcpCliVersionInfo = {
+        installedVersion: currentVersion,
+        latestVersion: hasRemoteSource ? previousInfo.latestVersion : null,
+        updateStatus: !hasRemoteSource
+          ? 'manual'
+          : failureCode && previousInfo.updateStatus === 'error'
+            ? 'error'
+            : compareCliStatus(currentVersion, previousInfo.latestVersion),
+        upgradeMode: nextRecipe.mode,
+        upgradeHint: nextRecipe.hint,
+        checkedAt: previousInfo.checkedAt,
+        checkCode: hasRemoteSource && failureCode && previousInfo.updateStatus === 'error' ? previousInfo.checkCode : null,
+        checkDetail: hasRemoteSource && failureCode && previousInfo.updateStatus === 'error' ? previousInfo.checkDetail : null,
+      };
+      if (!disposed && configGeneration === generation) await persistCliVersion(agent, path, cliVersion);
+      if (failureCode) {
+        return {
+          ok: false, id, previousVersion, currentVersion, cliVersion, code: failureCode,
+          message: commandResult.timedOut ? 'CLI upgrade timed out.' : 'CLI upgrade command failed.', diagnostic: output || failureCode,
+        };
+      }
+      return { ok: true, id, previousVersion, currentVersion, cliVersion, diagnostic: output || undefined };
+    } catch (error) {
+      return {
+        ok: false, id, previousVersion: null, currentVersion: null,
+        code: error instanceof AcpServiceError ? error.code : 'ACP_CLI_UPGRADE_FAILED',
+        message: 'CLI upgrade could not be completed.', diagnostic: redactCliDiagnostic(error),
+      };
+    } finally {
+      upgradingAgents.delete(id);
+    }
+  }
+
   async function probeAgent(rawId: string, previewModel?: string): Promise<AcpProbeAgentResult> {
     await ensurePersistedCacheLoaded();
     const id = typeof rawId === 'string' ? rawId.trim() : '';
@@ -1119,6 +1532,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     let secrets: Record<string, string> = {};
     let stage: 'startup' | 'authentication' | 'session' | 'options' = 'startup';
     let resolvedAgent: AcpAgentConfig | null = null;
+    let cliVersion: AcpCliVersionInfo | undefined;
     const validId = ACP_AGENT_ID_RE.test(id);
     const previous = !preview ? probeCache.get(id) : undefined;
     const ticket: ProbeTicket = { credentialRefs: previous?.credentialRefs ?? [], observation: previous?.observation };
@@ -1139,10 +1553,16 @@ export function createAcpService(deps: AcpServiceDeps) {
       if (!agent) throw new AcpServiceError('ACP_AGENT_NOT_FOUND', 'ACP agent was not found.');
       resolvedAgent = agent;
       ticket.credentialRefs = agent.credentialBindings.map(binding => binding.credentialRef);
-      const detected = await resolveAcpBinary(agent.command, { agentId: agent.id });
+      const detected = await resolveBinary(agent.command, { agentId: agent.id });
       path = detected.resolvedPath;
       source = detected.source;
       if (!path) throw new AcpServiceError('ACP_BINARY_NOT_FOUND', 'Command was not found on PATH or standard install locations.');
+      const [activeVersion, canonicalPath] = await Promise.all([
+        readActiveCliVersion(agent, path),
+        canonicalizeCliPath(path),
+      ]);
+      cliVersion = currentCliVersion(agent, path, activeVersion, canonicalPath);
+      await persistCliVersion(agent, path, cliVersion);
       secrets = await resolveAgentSecretsOrThrow(agent);
       if (disposed) throw new AcpServiceError('ACP_DISPOSED', 'ACP service has been disposed.');
 
@@ -1254,6 +1674,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       detected: path !== null,
       resolvedCommand: path,
       detectedSource: source,
+      ...(cliVersion ? { cliVersion } : {}),
     };
   }
 
@@ -1261,19 +1682,39 @@ export function createAcpService(deps: AcpServiceDeps) {
     run: InternalRunState,
     params: Record<string, unknown>,
     redact: (text: string) => string,
-  ): void {
-    if (run.cancelling || run.status === 'stopped') return;
+  ): boolean {
+    if (run.cancelling || run.status === 'stopped') return false;
     const rawUpdate = asObject(params.update) ?? params;
     const kind = typeof rawUpdate.sessionUpdate === 'string' ? rawUpdate.sessionUpdate : '';
     const now = Date.now();
+
+    let meaningful = false;
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
+      const projected = applyAcpToolCallUpdate({
+        eventKind: kind,
+        rawUpdate,
+        steps: run.steps,
+        seenStepIds: run.seenStepIds,
+        redact,
+        sanitizeDisplayText: sanitizeAcpDisplayText,
+        now,
+      });
+      if (!projected.applied) {
+        return false;
+      }
+      run.activityPhase = 'tool';
+      meaningful = true;
+      if (projected.summary !== undefined) {
+        run.summary = projected.summary;
+      }
+    }
+
     run.lastEventAt = now;
     run.lastEventKind = sanitizeAcpDisplayText(redact(kind), 40) || undefined;
     run.eventCount += 1;
     if (kind === 'agent_thought_chunk' || kind === 'plan') run.activityPhase = 'thinking';
-    else if (kind === 'tool_call' || kind === 'tool_call_update') run.activityPhase = 'tool';
     else if (kind === 'agent_message_chunk') run.activityPhase = 'responding';
 
-    let meaningful = false;
     if (kind === 'agent_message_chunk') {
       const content = asObject(rawUpdate.content);
       const rawChunk = typeof content?.text === 'string'
@@ -1306,33 +1747,6 @@ export function createAcpService(deps: AcpServiceDeps) {
       if (thought && run.steps.every((s) => s.status !== 'running')) {
         run.summary = thought;
       }
-    } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-      meaningful = true;
-      const callId = typeof rawUpdate.toolCallId === 'string'
-        ? redact(rawUpdate.toolCallId)
-        : `step-${run.steps.length + 1}`;
-      const existing = run.steps.find((s) => s.id === callId);
-      const rawTitle = typeof rawUpdate.title === 'string'
-        ? redact(rawUpdate.title)
-        : '';
-      const title = sanitizeAcpDisplayText(rawTitle, 120) || existing?.detail || '执行动作';
-      const stepKind = sanitizeAcpDisplayText(typeof rawUpdate.kind === 'string' ? redact(rawUpdate.kind) : '', 24) || existing?.kind || '步骤';
-      // A tool_call_update that only appends output omits status; keep the last known state instead of
-      // resetting a finished or failed step back to running.
-      const status = typeof rawUpdate.status === 'string' && rawUpdate.status.trim()
-        ? mapToolStatus(rawUpdate.status)
-        : (existing?.status ?? 'running');
-      const startedAt = existing?.startedAt ?? now;
-      const elapsedMs = existing?.elapsedMs ?? (status === 'running' ? undefined : Math.max(0, now - startedAt));
-      pushStep(run, {
-        id: callId,
-        status,
-        kind: stepKind,
-        detail: title,
-        startedAt,
-        ...(elapsedMs !== undefined ? { elapsedMs } : {}),
-      });
-      run.summary = title;
     } else if (kind === 'plan' && Array.isArray(rawUpdate.entries)) {
       meaningful = true;
       const entries: AcpPlanEntry[] = [];
@@ -1364,6 +1778,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     run.revision += 1;
     scheduleStreamNotify(meaningful);
     flushDurableUpdate(run, meaningful, ACP_PLUGIN_RECORD_UPDATE);
+    return true;
   }
 
   function createPermissionHandler(
@@ -1712,8 +2127,9 @@ export function createAcpService(deps: AcpServiceDeps) {
         conn.setHandlers({
           onSessionUpdate: params => {
             if (!turnIsCurrent()) return;
-            turnHadActivity = true;
-            applySessionUpdate(run, params, connRedact);
+            if (applySessionUpdate(run, params, connRedact)) {
+              turnHadActivity = true;
+            }
           },
           onPermissionRequest: createPermissionHandler(run, connRedact, loadSettings, isTurnDead, () => {
             turnHadActivity = true;
@@ -2027,6 +2443,7 @@ export function createAcpService(deps: AcpServiceDeps) {
         activityPhase: 'thinking',
         summary: '正在启动外部编程助手…',
         steps: [],
+        seenStepIds: new Set<string>(),
         outputTail: '',
         outputTruncated: false,
         pendingLatch: null,
@@ -2691,6 +3108,8 @@ export function createAcpService(deps: AcpServiceDeps) {
     saveAgent,
     deleteAgent,
     updateSettings,
+    checkAcpCliUpdates,
+    upgradeAcpCli,
     probeAgent,
     inspectCredentialRef,
     startDelegate,

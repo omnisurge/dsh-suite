@@ -6,6 +6,7 @@ import {apply as applySearchClient, inject as SEARCH_CLIENT_INJECT} from './src/
 import {applyToolsPanel} from './src/tools/client.js';
 import {applySecretInputClient, SECRET_INPUT_CAPABILITY} from './src/secret-input/client.js';
 import {applyAcpClient} from './src/acp/client.js';
+import {applyAppearanceClient} from './src/appearance/client.js';
 import {apply as applyTeamsCard, inject as TEAMS_CARD_INJECT} from './src/teams/client.js';
 import {applyCompactionBudgetCard, BUDGET_CARD_INJECT} from './src/compaction-budget/client.js';
 import {apply as applyOcrCard, inject as OCR_CARD_INJECT} from './src/ocr/client.js';
@@ -206,6 +207,8 @@ export default {
     // ADR-104: optional parameter editing is independent of the Suite management surface.
     guard('budget settings card',()=>rootCtx.effect(()=>{const contribution=rootCtx.inject(BUDGET_CARD_INJECT,inner=>{applyCompactionBudgetCard(inner);});return()=>contribution.dispose();},'omnisurge: budget card contribution'));
     guard('ocr settings card',()=>rootCtx.effect(()=>{const contribution=rootCtx.inject(OCR_CARD_INJECT,inner=>{applyOcrCard(inner);});return()=>contribution.dispose();},'omnisurge: ocr card contribution'));
+    const remoteState={mountError:null};
+    const refreshAppearance=guard('appearance client',()=>applyAppearanceClient(rootCtx,{mountError:()=>remoteState.mountError}));
     // ADR-088 / ADR-151: shadow the official conversation.input.model seat at priority -100 only while
     // `omnisurge-effort-slider` Host stream is active. The official ui-model-selection plugin stays loaded:
     // it owns modelDirectories and /model; disposing the child scope tears down the seat & `omnisurgeEffortSeat`
@@ -307,10 +310,10 @@ export default {
     // skills · MCP panel read remote.omnisurgeSuiteDev, so it is mounted once, here, at the top level of apply.
     // Mounting twice is refused by validation while the first mount stays in force; the outcome is evidence
     // (not a swallowed log line) that each surface quotes in its own failure sentence.
-    const remoteState={mountError:null};
     guard('owned remote mount',()=>rootCtx.effect(async()=>{
      try{await rootCtx.remote.$mount(REMOTE);remoteState.mountError=null;}
      catch(issue){remoteState.mountError=String((issue&&issue.message)??issue);console.error('[suite] owned Remote mount failed: '+remoteState.mountError);}
+     finally{refreshAppearance?.();}
     },'omnisurge: mount the owned Remote'));
     // The skills · MCP panel is its own contribution with its own owner: the sidebar entry, the main page,
     // both locale pairs, the token sheet and the namespace handle all follow this inject scope, so removing
