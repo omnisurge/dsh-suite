@@ -405,6 +405,7 @@ function bridgeToolGuidanceRules(scope: 'all' | 'ui' | 'host', teamEnabled: bool
     if (agents.length) scoped.push(`omnisurge-dsh-host 的 ${agents.join(' / ')}`);
     if (tasks.length) scoped.push(`omnisurge-dsh-ui 的 ${tasks.join(' / ')}`);
     if (scoped.length) rules.push(`团队模式已启用：通过 ${scoped.join(' 与 ')} 协同 DSH 子代理与共享任务板，避免创建脱离任务板的后台代理。`);
+    if (agents.includes('wait_agent')) rules.push('wait_agent 返回 timedOut: false 时，请结束当前回复，让 DSH 在下一步投递待处理消息，不要重复等待。');
   }
   if (!isSubagent && active('request_secret')) {
     rules.push(secretInputInstructions(

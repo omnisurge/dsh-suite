@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -330,10 +330,6 @@
   "omnisurge": {
     "verifiedRuntimes": [
       {
-        "version": "0.2.2-rc.5",
-        "gateScope": "G1-G5 (isolated loopback native GUI)"
-      },
-      {
         "version": "0.3.0-rc.1",
         "gateScope": "G1-G5 (macOS arm64, isolated loopback native GUI)"
       }
@@ -347,14 +343,14 @@
         "win32",
         "linux"
       ],
-      "note": "N-1 macOS verification is recorded in ADR-158. The published 0.5.5 release and earlier iterations retain their original evidence. Windows and Linux remain unverified. NAS execution is frozen by ADR-048."
+      "note": "See release-0.5.7 for 0.3.0-rc.1 macOS verification. The published 0.5.6 N-1 release and earlier iterations retain their original evidence. Windows and Linux remain unverified. NAS execution is frozen by ADR-048."
     }
   },
   "dependencies": {
     "zod": "4.4.3"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.1.0 || 4.2.0",
+    "@deepseek-ai/cordis": "4.2.0",
     "@deepseek-ai/dsh-api-gateway": ">=0.2.0-rc.2 <1.0.0",
     "@deepseek-ai/dsh-app-boot": ">=0.2.0-rc.2 <1.0.0",
     "@deepseek-ai/dsh-credentials": ">=0.2.0-rc.2 <1.0.0",
@@ -362,7 +358,7 @@
     "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <1.0.0",
     "@deepseek-ai/dsh-typert-protocol": ">=0.2.0-rc.2 <1.0.0",
     "@deepseek-ai/dsh-web": ">=0.2.0-rc.2 <1.0.0",
-    "@deepseek-ai/schemastery": "3.19.0 || 3.20.0"
+    "@deepseek-ai/schemastery": "3.20.0"
   },
   "engines": {
     "dsh": ">=0.2.0-rc.2 <1.0.0"

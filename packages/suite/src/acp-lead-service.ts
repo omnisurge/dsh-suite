@@ -2039,7 +2039,17 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       });
     };
 
-    const flushPendingText = () => {
+    // Antigravity may split its cancel acknowledgement across message chunks.
+    // Hold only a possible receipt after our own cancel, never an ordinary answer.
+    const cancelReceipt = 'The request was cancelled by the client.';
+    let receiptPrefix = '';
+    const emitText = (text: string) => {
+      const normalized = textLinkNormalizer.push(text);
+      if (normalized) appendDelta('text', normalized);
+    };
+    const flushPendingText = (cancelled = false) => {
+      if (receiptPrefix && !(cancelled && receiptPrefix.trim() === cancelReceipt)) emitText(receiptPrefix);
+      receiptPrefix = '';
       const tail = textLinkNormalizer.flush();
       if (tail) appendDelta('text', tail);
     };
@@ -2125,6 +2135,9 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           const pending = inbox?.nextStep?.filter((message) => !steeredMessageIds.has(message.id) && !state.injectedSteerMessageIds.has(message.id));
           if (!pending?.length) return;
           if (conn.capabilities.steering !== true) {
+            // Background notifications wake the host inbox and are claimed on the next step.
+            // Recheck the live queue here, including after approval or a failed native steer.
+            if (!pending.some(message => asObject(message.source)?.kind === 'user')) return;
             steerSoftCancelled = true;
             conn.cancel(acpSessionId);
             clearSteerCancelTimer();
@@ -2295,8 +2308,20 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
               ? rawUpdate.text
               : '';
           const cleaned = redact(rawText);
-          const normalized = textLinkNormalizer.push(cleaned);
-          if (normalized) appendDelta('text', normalized);
+          if (steerSoftCancelled) {
+            // A final answer chunk may itself be a prefix (e.g. " The"). If the
+            // combined text no longer matches, reconsider this chunk on its own.
+            const possibleReceipt = (text: string) => text.length <= cancelReceipt.length + 8 && cancelReceipt.startsWith(text.trim());
+            if (receiptPrefix && !possibleReceipt(receiptPrefix + cleaned)) {
+              emitText(receiptPrefix);
+              receiptPrefix = '';
+            }
+            if (possibleReceipt(receiptPrefix + cleaned)) {
+              receiptPrefix += cleaned;
+              return;
+            }
+          }
+          emitText(cleaned);
           const now = Date.now();
           if (now - lastTextNotifyAt >= 5_000) {
             lastTextNotifyAt = now;
@@ -2478,7 +2503,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           }
 
           const cancelledAck = promptRes.stopReason === 'cancelled';
-          turnCancelled ||= cancelledAck;
+          turnCancelled ||= cancelledAck && !steerSoftCancelled;
           if (!ownsTurn() || (options.signal?.aborted && !cancelledAck)) return;
           if (!isTurnDead() && awaitingNativeSteer && steerTask) await steerTask;
           if (!ownsTurn() || (options.signal?.aborted && !cancelledAck)) return;
@@ -2506,7 +2531,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           }
 
           if (!isTurnDead()) {
-            flushPendingText();
+            flushPendingText(cancelledAck && steerSoftCancelled);
             if (nextBlockIndex === 0 && !steerSoftCancelled) {
               appendDelta('text', state.summary || `${agentConfig.displayName} 已完成本轮操作。`);
             }
@@ -2523,7 +2548,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             state.waitingKind = undefined;
             state.steps = state.steps.map((s) => (
               s.status === 'running'
-                ? { ...s, status: turnCancelled ? 'warn' : 'ok' }
+                ? { ...s, status: cancelledAck || turnCancelled ? 'warn' : 'ok' }
                 : s
             ));
             state.summary = durableStarted
@@ -2697,8 +2722,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       return undefined;
     },
     imageRequestTarget(_provider: string, _model: string, image: { readonly width: number; readonly height: number; readonly bytes: number }) {
-      // Both SDKs preserve normalized images. The newer contract splits the hard and preferred byte budgets.
-      return { width: image.width, height: image.height, maxBytes: image.bytes, maxImageBytes: image.bytes, imageTargetBytes: image.bytes };
+      return { width: image.width, height: image.height, maxImageBytes: image.bytes, imageTargetBytes: image.bytes };
     },
     async listModels(provider: string) {
       const loaded = await store.load();

@@ -433,7 +433,8 @@ function tryPackageDir(dir: unknown): string | null {
 }
 
 /** Use the installation's own Session implementation: appendPluginRecord uses a class-private method. */
-export function resolveHostSessionModuleUrl(ctx: Context, name: '@deepseek-ai/dsh-session' | '@deepseek-ai/dsh-session-store' = '@deepseek-ai/dsh-session'): string | null {
+export function resolveHostSessionModuleUrl(ctx: Context): string | null {
+  const name = '@deepseek-ai/dsh-session-store';
   const get = typeof ctx?.get === 'function' ? (key: string) => ctx.get(key as never) : undefined;
   const profile = get?.('profileContext') as { installAnchor?: unknown } | undefined;
   const installAnchor =
@@ -493,22 +494,17 @@ export function createAppendPluginRecordLoader(
     if (loading) return loading;
     loading = (async () => {
       try {
-        const hostUrl = resolveHostSessionModuleUrl(ctx);
-        // The split SDK moved Session and its appender together into the store package. Only
-        // consult it when the installation's original package no longer owns the function.
-        const legacy = hostUrl ? await import(hostUrl) : undefined;
-        const storeUrl = typeof legacy?.appendPluginRecord === 'function'
-          ? null : resolveHostSessionModuleUrl(ctx, '@deepseek-ai/dsh-session-store');
-        const mod = storeUrl ? await import(storeUrl) : legacy ?? await import('@deepseek-ai/dsh-session');
+        const storeUrl = resolveHostSessionModuleUrl(ctx);
+        const mod = storeUrl ? await import(storeUrl) : await import('@deepseek-ai/dsh-session-store');
         const fn = (mod as { appendPluginRecord?: unknown })?.appendPluginRecord;
         if (typeof fn === 'function') {
           resolved = fn as AppendPluginRecordFn;
           return resolved;
         }
-        ctx.logger?.warn?.('acp: host session module does not export appendPluginRecord');
+        ctx.logger?.warn?.('acp: host session-store module does not export appendPluginRecord');
         return null;
       } catch (err) {
-        ctx.logger?.warn?.('acp: failed to load host @deepseek-ai/dsh-session', {
+        ctx.logger?.warn?.('acp: failed to load host @deepseek-ai/dsh-session-store', {
           error: err instanceof Error ? err.message : String(err),
         });
         return null;

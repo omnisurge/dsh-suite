@@ -3177,7 +3177,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_acpAgentsCatalog_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":128,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":131,"column":8},
     },
     'omnisurgeAcp/activateAcpLead': {
       service: 'omnisurgeAcp',
@@ -3206,7 +3206,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_activateAcpLead_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":206,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":209,"column":8},
     },
     'omnisurgeAcp/cancelAcpRun': {
       service: 'omnisurgeAcp',
@@ -3235,7 +3235,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_cancelAcpRun_result$schema,
         jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"code":{"type":"string"},"message":{"type":"string"}},"required":["ok"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":201,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":204,"column":8},
     },
     'omnisurgeAcp/checkAcpCliUpdates': {
       service: 'omnisurgeAcp',
@@ -3265,7 +3265,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_checkAcpCliUpdates_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":166,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":169,"column":8},
     },
     'omnisurgeAcp/decideAcpLeadPermission': {
       service: 'omnisurgeAcp',
@@ -3294,7 +3294,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_decideAcpLeadPermission_result$schema,
         jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"code":{"type":"string"},"message":{"type":"string"}},"required":["ok"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":221,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":224,"column":8},
     },
     'omnisurgeAcp/decideAcpPermission': {
       service: 'omnisurgeAcp',
@@ -3323,7 +3323,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_decideAcpPermission_result$schema,
         jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"code":{"type":"string"},"message":{"type":"string"}},"required":["ok"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":190,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":193,"column":8},
     },
     'omnisurgeAcp/deleteAcpAgent': {
       service: 'omnisurgeAcp',
@@ -3352,7 +3352,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_deleteAcpAgent_result$schema,
         jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"code":{"type":"string"},"message":{"type":"string"}},"required":["ok"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":142,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":145,"column":8},
     },
     'omnisurgeAcp/followAcpLeadStates': {
       service: 'omnisurgeAcp',
@@ -3367,7 +3367,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_followAcpLeadStates_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":231,"column":2},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":234,"column":2},
     },
     'omnisurgeAcp/followAcpRuns': {
       service: 'omnisurgeAcp',
@@ -3382,7 +3382,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_followAcpRuns_result$schema,
         jsonSchema: {"type":"object","properties":{"type":{"type":"string","const":"snapshot"},"revision":{"type":"number"},"runs":{"type":"array","items":{"type":"object","properties":{"runId":{"type":"string"},"acpSessionId":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"childSessionId":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"parentSessionId":{"type":"string"},"anchorSeq":{"type":"number"},"agentId":{"type":"string"},"agentName":{"type":"string"},"emblem":{"type":"string"},"title":{"type":"string"},"cwd":{"type":"string"},"status":{"type":"string","enum":["error","running","waiting","done","stopped"]},"waitingKind":{"type":"string","enum":["manual","assistant","hardguard"]},"activityPhase":{"type":"string","enum":["thinking","tool","responding","waiting_approval","idle"]},"summary":{"type":"string"},"steps":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"status":{"type":"string","enum":["running","ok","warn","err"]},"kind":{"type":"string"},"detail":{"type":"string"},"meta":{"type":"string"},"startedAt":{"type":"number"},"elapsedMs":{"type":"number"}},"required":["id","status","kind","detail"],"additionalProperties":true}},"outputTail":{"type":"string"},"outputTruncated":{"type":"boolean","enum":[false,true]},"errorCode":{"type":"string"},"errorMessage":{"type":"string"},"pendingPermission":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"requestId":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},"detail":{"type":"string"},"targetPath":{"type":"string"},"commandLine":{"type":"string"},"hardguard":{"type":"boolean"},"hardguardReason":{"type":"string"},"leadAgentEligible":{"type":"boolean"},"waitingKind":{"type":"string","enum":["manual","assistant","hardguard"]},"createdAt":{"type":"number"}},"required":["requestId","kind","title","detail","hardguard","leadAgentEligible","waitingKind","createdAt"],"additionalProperties":true}]},"startedAt":{"type":"number"},"updatedAt":{"type":"number"},"lastEventAt":{"type":"number"},"lastEventKind":{"type":"string"},"eventCount":{"type":"number"},"idleMs":{"type":"number"},"turnCount":{"type":"number"},"stopReason":{"type":"string"},"revision":{"type":"number"},"usage":{"type":"object","properties":{"inputTokens":{"type":"number"},"outputTokens":{"type":"number"},"totalTokens":{"type":"number"},"thoughtTokens":{"type":"number"},"cachedReadTokens":{"type":"number"},"cachedWriteTokens":{"type":"number"},"costUsd":{"type":"number"}},"required":[],"additionalProperties":true},"thoughtTail":{"type":"string"},"plan":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"status":{"type":"string"},"priority":{"type":"string"}},"required":["content","status"],"additionalProperties":true}}},"required":["runId","acpSessionId","childSessionId","parentSessionId","anchorSeq","agentId","agentName","emblem","title","cwd","status","activityPhase","summary","steps","outputTail","pendingPermission","startedAt","updatedAt","lastEventAt","eventCount","turnCount","revision"],"additionalProperties":true}}},"required":["type","revision","runs"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":185,"column":2},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":188,"column":2},
     },
     'omnisurgeAcp/inspectAcpCredentialRef': {
       service: 'omnisurgeAcp',
@@ -3411,7 +3411,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_inspectAcpCredentialRef_result$schema,
         jsonSchema: {"type":"object","properties":{"ref":{"type":"string"},"valid":{"type":"boolean"},"configured":{"type":"boolean"},"writable":{"type":"boolean"}},"required":["ref","valid","configured","writable"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":180,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":183,"column":8},
     },
     'omnisurgeAcp/listAcpLeadStates': {
       service: 'omnisurgeAcp',
@@ -3424,7 +3424,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_listAcpLeadStates_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":226,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":229,"column":8},
     },
     'omnisurgeAcp/probeAcpAgent': {
       service: 'omnisurgeAcp',
@@ -3453,7 +3453,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_probeAcpAgent_result$schema,
         jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"id":{"type":"string"},"code":{"type":"string"},"message":{"type":"string"},"probe":{"type":"string","enum":["detected","missing","ready","failed"]},"detected":{"type":"boolean"},"resolvedCommand":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"detectedSource":{"oneOf":[{"type":"null","const":null},{"type":"string","enum":["explicit","path","common-dir","app-bundle","managed"]}]},"cliVersion":{"type":"object","properties":{"installedVersion":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"latestVersion":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"updateStatus":{"type":"string","enum":["unknown","up-to-date","update-available","manual","error"]},"upgradeMode":{"type":"string","enum":["managed","manual","unsupported"]},"upgradeHint":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"checkedAt":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"checkCode":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"checkDetail":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["installedVersion","latestVersion","updateStatus","upgradeMode","upgradeHint","checkedAt","checkCode","checkDetail"],"additionalProperties":true},"readiness":{"type":"string","enum":["missing","ready","failed","auth_required","unreachable","unverified"]},"probeCode":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"probeDetail":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"authMethods":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"}},"required":["id"],"additionalProperties":true}},"discoveredOptions":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"description":{"type":"string"},"category":{"type":"string"},"type":{"type":"string","enum":["boolean","select"]},"currentValue":{"oneOf":[{"type":"string"},{"type":"boolean","enum":[false,true]}]},"options":{"type":"array","items":{"type":"object","properties":{"value":{"type":"string"},"name":{"type":"string"},"description":{"type":"string"}},"required":["value","name"],"additionalProperties":true}},"groups":{"type":"array","items":{"type":"object","properties":{"group":{"type":"string"},"name":{"type":"string"},"options":{"type":"array","items":{"type":"object","properties":{"value":{"type":"string"},"name":{"type":"string"},"description":{"type":"string"}},"required":["value","name"],"additionalProperties":true}}},"required":["group","name","options"],"additionalProperties":true}},"fallbackKind":{"type":"string","enum":["mode","model"]}},"required":["id","name","type"],"additionalProperties":true}},"probedAt":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"protocolVersion":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"capabilities":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"loadSession":{"type":"boolean"},"resumeSession":{"type":"boolean"},"closeSession":{"type":"boolean","enum":[false,true]},"mcpHttp":{"type":"boolean","enum":[false,true]},"mcpSse":{"type":"boolean","enum":[false,true]},"promptImage":{"type":"boolean","enum":[false,true]},"steering":{"type":"boolean","enum":[false,true]}},"required":["loadSession","resumeSession"],"additionalProperties":true}]},"lastError":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"code":{"type":"string"},"message":{"type":"string"},"at":{"type":"number"},"source":{"type":"string","enum":["probe","run"]}},"required":["code","message","at","source"],"additionalProperties":true}]},"recoveryHint":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["ok","id","message","probe","detected","resolvedCommand","detectedSource","readiness","probeCode","probeDetail","authMethods","discoveredOptions","probedAt","protocolVersion","capabilities"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":156,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":159,"column":8},
     },
     'omnisurgeAcp/restoreAcpLeadNative': {
       service: 'omnisurgeAcp',
@@ -3482,7 +3482,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_restoreAcpLeadNative_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":211,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":214,"column":8},
     },
     'omnisurgeAcp/saveAcpAgent': {
       service: 'omnisurgeAcp',
@@ -3511,7 +3511,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_saveAcpAgent_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":133,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":136,"column":8},
     },
     'omnisurgeAcp/updateAcpLeadConfig': {
       service: 'omnisurgeAcp',
@@ -3540,7 +3540,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_updateAcpLeadConfig_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":216,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":219,"column":8},
     },
     'omnisurgeAcp/updateAcpSettings': {
       service: 'omnisurgeAcp',
@@ -3569,7 +3569,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_updateAcpSettings_result$schema,
         jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"code":{"type":"string"},"message":{"type":"string"},"settings":{"type":"object","properties":{"leadAgentAutoApproveWorkspace":{"type":"boolean"},"cardAppearance":{"type":"string","enum":["satin","aurora"]},"mcpBridge":{"type":"object","properties":{"enabled":{"type":"boolean"},"allowedTools":{"type":"array","items":{"type":"string"}},"allowedMcpServers":{"type":"array","items":{"type":"string"}}},"required":["enabled","allowedTools","allowedMcpServers"],"additionalProperties":true}},"required":["leadAgentAutoApproveWorkspace","cardAppearance","mcpBridge"],"additionalProperties":true}},"required":["ok"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":151,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":154,"column":8},
     },
     'omnisurgeAcp/upgradeAcpCli': {
       service: 'omnisurgeAcp',
@@ -3598,7 +3598,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeAcp_upgradeAcpCli_result$schema,
         jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"id":{"type":"string"},"previousVersion":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"currentVersion":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"cliVersion":{"type":"object","properties":{"installedVersion":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"latestVersion":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"updateStatus":{"type":"string","enum":["unknown","up-to-date","update-available","manual","error"]},"upgradeMode":{"type":"string","enum":["managed","manual","unsupported"]},"upgradeHint":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"checkedAt":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"checkCode":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"checkDetail":{"oneOf":[{"type":"null","const":null},{"type":"string"}]}},"required":["installedVersion","latestVersion","updateStatus","upgradeMode","upgradeHint","checkedAt","checkCode","checkDetail"],"additionalProperties":true},"code":{"type":"string"},"message":{"type":"string"},"diagnostic":{"type":"string"}},"required":["ok","id","previousVersion","currentVersion"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/acp.ts","line":171,"column":8},
+      sourceLocation: {"file":"packages/suite/src/acp.ts","line":174,"column":8},
     },
     'omnisurgeAgentTeams/deleteEnvironmentNoteEntry': {
       service: 'omnisurgeAgentTeams',
@@ -4191,7 +4191,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSecretInput_followSecretRequests_result$schema,
         jsonSchema: {"type":"object","properties":{"type":{"type":"string","const":"snapshot"},"revision":{"type":"number"},"requests":{"type":"array","items":{"type":"object","properties":{"requestId":{"type":"string"},"sessionId":{"type":"string"},"title":{"type":"string"},"purpose":{"type":"string"},"consumer":{"type":"string","enum":["both","credential","ephemeral"]},"suggestedPresetId":{"type":"string"},"createdAt":{"type":"number"},"expiresAt":{"type":"number"},"fields":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"},"description":{"type":"string"},"secret":{"type":"boolean"},"required":{"type":"boolean"},"placeholder":{"type":"string"},"credentialRefHint":{"type":"string"}},"required":["id","label","secret","required"],"additionalProperties":true}},"managedPresets":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"label":{"type":"string"},"category":{"type":"string"},"refs":{"type":"array","items":{"type":"string"}}},"required":["id","label","category","refs"],"additionalProperties":true}},"credentialTargets":{"type":"array","items":{"type":"object","properties":{"ref":{"type":"string"},"configured":{"type":"boolean"},"writable":{"type":"boolean"}},"required":["ref","configured","writable"],"additionalProperties":true}},"credentialStoreWritable":{"type":"boolean"}},"required":["requestId","sessionId","title","purpose","consumer","createdAt","expiresAt","fields","managedPresets","credentialTargets","credentialStoreWritable"],"additionalProperties":true}}},"required":["type","revision","requests"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/secret-input.ts","line":71,"column":2},
+      sourceLocation: {"file":"packages/suite/src/secret-input.ts","line":73,"column":2},
     },
     'omnisurgeSecretInput/inspectSecretCredentialRef': {
       service: 'omnisurgeSecretInput',
@@ -4220,7 +4220,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSecretInput_inspectSecretCredentialRef_result$schema,
         jsonSchema: {"type":"object","properties":{"ref":{"type":"string"},"valid":{"type":"boolean"},"configured":{"type":"boolean"},"writable":{"type":"boolean"},"managedPresetId":{"type":"string"}},"required":["ref","valid","configured","writable"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/secret-input.ts","line":83,"column":8},
+      sourceLocation: {"file":"packages/suite/src/secret-input.ts","line":85,"column":8},
     },
     'omnisurgeSecretInput/rejectSecretRequest': {
       service: 'omnisurgeSecretInput',
@@ -4249,7 +4249,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSecretInput_rejectSecretRequest_result$schema,
         jsonSchema: {"type":"object","properties":{"ok":{"type":"boolean"},"requestId":{"type":"string"},"status":{"type":"string","const":"cancelled"},"code":{"type":"string"},"message":{"type":"string"}},"required":["ok","requestId"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/secret-input.ts","line":79,"column":8},
+      sourceLocation: {"file":"packages/suite/src/secret-input.ts","line":81,"column":8},
     },
     'omnisurgeSecretInput/submitSecretRequest': {
       service: 'omnisurgeSecretInput',
@@ -4278,7 +4278,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSecretInput_submitSecretRequest_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/secret-input.ts","line":75,"column":8},
+      sourceLocation: {"file":"packages/suite/src/secret-input.ts","line":77,"column":8},
     },
     'omnisurgeSkillsMcp/addMcpServer': {
       service: 'omnisurgeSkillsMcp',
@@ -4308,7 +4308,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_addMcpServer_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["enabled","disabled","added","updated","removed"]},"rowId":{"type":"string"},"name":{"type":"string"},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","rowId","name","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":108,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":116,"column":8},
     },
     'omnisurgeSkillsMcp/createSkill': {
       service: 'omnisurgeSkillsMcp',
@@ -4337,7 +4337,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_createSkill_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["updated","removed","created"]},"name":{"type":"string"},"scope":{"type":"string","enum":["project","user"]},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","name","scope","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":184,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":192,"column":8},
     },
     'omnisurgeSkillsMcp/followSkillsMcpState': {
       service: 'omnisurgeSkillsMcp',
@@ -4352,7 +4352,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_followSkillsMcpState_result$schema,
         jsonSchema: {"type":"object","properties":{"active":{"type":"boolean"}},"required":["active"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":79,"column":9},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":87,"column":9},
     },
     'omnisurgeSkillsMcp/listMcpServers': {
       service: 'omnisurgeSkillsMcp',
@@ -4366,7 +4366,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_listMcpServers_result$schema,
         jsonSchema: {"type":"object","properties":{"servers":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","description":"服务器名（`serverName`）：模型可见工具名的命名空间，页面按它排序与定位。"},"transport":{"type":"string","enum":["stdio","streamable-http"]},"state":{"type":"string","enum":["failed","running","disabled","pending"]},"toolCount":{"type":"number","description":"该服务器当前注册到工具表的工具数；'mcp__<name>__' 前缀计数，不反解工具名。"},"rowId":{"type":"string","description":"行的稳定 id（profile patch 里 `insert` 行的 id），编辑/删除的定位键。"},"origin":{"type":"string","enum":["profile","loaded"],"description":"'profile' = 用户可编辑的配置（本 profile 的 patch 行，或 rc.2+ 官方 config.servers 条目）；'loaded' = 行来自某个 bundle，只读。"},"managed":{"type":"boolean","description":"该行由官方 MCP manager 托管（ADR-094）：写走 config.servers；表单据此隐藏官方没有的字段。"},"enabled":{"type":"boolean","enum":[false,true],"description":"官方条目的 durable enabled（仅 managed 与可编辑 local/profile 行带；其余行省略，不是一个默认值）。"},"editable":{"type":"boolean","description":"是否可编辑：只有 profile 行的 config 归本页面所有。"},"headerCount":{"type":"number","description":"headers/env 的条目数，仅计数；值永不出 Host。"},"envCount":{"type":"number"},"command":{"type":"string","description":"stdio 行的启动方式（ADR-055）：编辑表单要能让用户核对与微调。它不是秘值——秘值是 headers/env 的值与 凭据引用；启动命令写在 profile patch 里，本来就是用户自己可读的。**只有本 profile 拥有、可编辑且非官方 manager 托管的 stdio 行**才带这三个键（bundle/loader 行的启动方式归它的作者，官方 manager 行归官方 config.servers，均不由本页回显）；非 stdio 行三个键都不出现，不是一个空串。"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"clientPackage":{"type":"string","description":"该行由哪个客户端包加载：`static` / `oauth` 由它判定（ADR-030 D1）。"},"clientSource":{"type":"string","enum":["unknown","suite","official","external-legacy"],"description":"该行的客户端由谁提供（ADR-033 D4）：`official` = 官方内置；`external-legacy` = 历史外部包（迁移源）； `suite` = 套件携带的子路径模块；`unknown` = 不认识的包。页面按这个事实说话，不在 Client 侧维护包名表。"},"kind":{"type":"string","enum":["static","oauth"]},"staticClientId":{"type":"string","description":"OAuth 行的两个非密事实（0.2.0-5）：预注册 client id（空串 = 未设置）与授权等待上限（未设置时键不出现）。 仅 OAuth 行带这两个键；凭据（credentialId、secret）永不进入目录。"},"authorizationTimeoutMs":{"type":"number"},"runtime":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"state":{"type":"string","enum":["failed","unknown","connected","not-connected","needs-login"]},"toolCount":{"type":"number","description":"该客户端报告的工具数；缺省表示它没报这个事实，不由页面推断。"},"protocolEra":{"type":"string","enum":["legacy","modern"],"description":"`modern` = 2026-07-28 协议（v2），`legacy` = 旧协议（v1）。"},"error":{"type":"string","description":"原始诊断文本：只进「原始技术诊断」，不当消息显示。"}},"required":["state"],"additionalProperties":true}],"description":"客户端插件报告的连接态；null = 该客户端没有状态控制面（官方/stdio/未知包），页面显示“无连接态可查”。"},"probeAvailable":{"type":"boolean","description":"该行可以发起用户触发的实时探测（客户端有控制面，且本进程有 loopback 可问）。"},"protocolSupport":{"type":"string","enum":["unknown","v1-only","negotiable"],"description":"该行可能谈成的协议：`negotiable` = 客户端支持 v2 协商；`v1-only` = 官方客户端/stdio/OAuth（只能 v1）； `unknown` = 不认识的客户端包——不猜它能谈什么，页面因此不显示协议徽标（ADR-030 D4）。"}},"required":["name","transport","state","toolCount","rowId","origin","managed","editable","headerCount","envCount","clientPackage","clientSource","kind","runtime","probeAvailable","protocolSupport"],"additionalProperties":true}},"reload":{"type":"string","enum":["manual","live"]},"authority":{"type":"string","enum":["unsupported","official"]},"issue":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"code":{"type":"string","enum":["read-failed","namespace-missing"]},"raw":{"type":"string"}},"required":["code","raw"],"additionalProperties":true}]}},"required":["servers","reload","authority"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":102,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":110,"column":8},
     },
     'omnisurgeSkillsMcp/listSkills': {
       service: 'omnisurgeSkillsMcp',
@@ -4395,7 +4395,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_listSkills_result$schema,
         jsonSchema: {"type":"object","properties":{"skills":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"whenToUse":{"type":"string"},"path":{"type":"string"},"provider":{"type":"string"},"source":{"type":"string"},"modelInvocable":{"type":"boolean"},"userInvocable":{"type":"boolean"}},"required":["name","description","provider","modelInvocable","userInvocable"],"additionalProperties":true}},"complete":{"type":"boolean"},"roots":{"type":"object","properties":{"user":{"type":"string"},"project":{"type":"string"}},"required":[],"additionalProperties":true}},"required":["skills","complete","roots"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":90,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":98,"column":8},
     },
     'omnisurgeSkillsMcp/probeMcpServer': {
       service: 'omnisurgeSkillsMcp',
@@ -4425,7 +4425,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_probeMcpServer_result$schema,
         jsonSchema: {"type":"object","properties":{"rowId":{"type":"string"},"name":{"type":"string"},"runtime":{"oneOf":[{"type":"null","const":null},{"type":"object","properties":{"state":{"type":"string","enum":["failed","unknown","connected","not-connected","needs-login"]},"toolCount":{"type":"number","description":"该客户端报告的工具数；缺省表示它没报这个事实，不由页面推断。"},"protocolEra":{"type":"string","enum":["legacy","modern"],"description":"`modern` = 2026-07-28 协议（v2），`legacy` = 旧协议（v1）。"},"error":{"type":"string","description":"原始诊断文本：只进「原始技术诊断」，不当消息显示。"}},"required":["state"],"additionalProperties":true}]}},"required":["rowId","name","runtime"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":173,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":181,"column":8},
     },
     'omnisurgeSkillsMcp/readMcpDisclosure': {
       service: 'omnisurgeSkillsMcp',
@@ -4439,7 +4439,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_readMcpDisclosure_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":154,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":162,"column":8},
     },
     'omnisurgeSkillsMcp/readMcpPurposes': {
       service: 'omnisurgeSkillsMcp',
@@ -4453,7 +4453,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_readMcpPurposes_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":133,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":141,"column":8},
     },
     'omnisurgeSkillsMcp/readSkill': {
       service: 'omnisurgeSkillsMcp',
@@ -4500,7 +4500,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_readSkill_result$schema,
         jsonSchema: {"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"whenToUse":{"type":"string"},"body":{"type":"string"},"modelInvocable":{"type":"boolean"},"userInvocable":{"type":"boolean"},"scope":{"type":"string","enum":["project","user"]},"path":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"指令文件的绝对路径；只给可写来源，随包来源为 null。"},"editable":{"type":"boolean","description":"可编辑性：随包/office/runtime 提供的技能为只读。"}},"required":["name","description","body","modelInvocable","userInvocable","scope","path","editable"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":179,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":187,"column":8},
     },
     'omnisurgeSkillsMcp/removeMcpServer': {
       service: 'omnisurgeSkillsMcp',
@@ -4530,7 +4530,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_removeMcpServer_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["enabled","disabled","added","updated","removed"]},"rowId":{"type":"string"},"name":{"type":"string"},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","rowId","name","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":120,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":128,"column":8},
     },
     'omnisurgeSkillsMcp/removeSkill': {
       service: 'omnisurgeSkillsMcp',
@@ -4576,7 +4576,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_removeSkill_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["updated","removed","created"]},"name":{"type":"string"},"scope":{"type":"string","enum":["project","user"]},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","name","scope","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":194,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":202,"column":8},
     },
     'omnisurgeSkillsMcp/setMcpDisclosureConfig': {
       service: 'omnisurgeSkillsMcp',
@@ -4606,7 +4606,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_setMcpDisclosureConfig_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":161,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":169,"column":8},
     },
     'omnisurgeSkillsMcp/setMcpRouting': {
       service: 'omnisurgeSkillsMcp',
@@ -4636,7 +4636,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_setMcpRouting_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":148,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":156,"column":8},
     },
     'omnisurgeSkillsMcp/setMcpServerDisclosure': {
       service: 'omnisurgeSkillsMcp',
@@ -4698,7 +4698,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_setMcpServerDisclosure_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":167,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":175,"column":8},
     },
     'omnisurgeSkillsMcp/setMcpServerEnabled': {
       service: 'omnisurgeSkillsMcp',
@@ -4744,7 +4744,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_setMcpServerEnabled_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["enabled","disabled","added","updated","removed"]},"rowId":{"type":"string"},"name":{"type":"string"},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","rowId","name","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":126,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":134,"column":8},
     },
     'omnisurgeSkillsMcp/updateMcpServer': {
       service: 'omnisurgeSkillsMcp',
@@ -4790,7 +4790,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_updateMcpServer_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["enabled","disabled","added","updated","removed"]},"rowId":{"type":"string"},"name":{"type":"string"},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","rowId","name","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":114,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":122,"column":8},
     },
     'omnisurgeSkillsMcp/updateSkill': {
       service: 'omnisurgeSkillsMcp',
@@ -4835,7 +4835,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_updateSkill_result$schema,
         jsonSchema: {"type":"object","properties":{"mode":{"type":"string","enum":["updated","removed","created"]},"name":{"type":"string"},"scope":{"type":"string","enum":["project","user"]},"applied":{"type":"string","enum":["pending","live"]}},"required":["mode","name","scope","applied"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":189,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":197,"column":8},
     },
     'omnisurgeSkillsMcp/writeMcpPurpose': {
       service: 'omnisurgeSkillsMcp',
@@ -4865,7 +4865,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         create: _omnisurge_dsh_suite_omnisurgeSkillsMcp_writeMcpPurpose_result$schema,
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":142,"column":8},
+      sourceLocation: {"file":"packages/suite/src/skills-mcp.ts","line":150,"column":8},
     },
     'omnisurgeSsh/deleteSshConnection': {
       service: 'omnisurgeSsh',

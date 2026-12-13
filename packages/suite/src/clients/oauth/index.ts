@@ -160,9 +160,7 @@ async function apply(ctx: Context, config: Config): Promise<void> {
   };
 
   ctx.effect(() => {
-    // Cordis 4.2 exposes the shared root through Context.root (a symbol).
-    const rootKey = Reflect.get(Context, "root") ?? "root";
-    const root = Reflect.get(ctx, rootKey);
+    const root = ctx[Context.root];
     let names = activeServerNames.get(root);
     if (!names) {
       names = new Set();

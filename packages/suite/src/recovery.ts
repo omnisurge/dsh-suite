@@ -40,7 +40,7 @@ export interface RecoveryOutcome {recovered:boolean;receipt:RecoveryReceipt|null
 export class BootGuard {
  private timer:NodeJS.Timeout|null=null;
  private ready=false;
- private disposed=false;
+ private closing:Promise<void>|null=null;
  /** Every write this guard starts, so disposal can join it instead of racing profile teardown. */
  private readonly writes=new Set<Promise<unknown>>();
  private readonly receiptPath:string;
@@ -64,10 +64,10 @@ export class BootGuard {
   this.writes.add(tracked);
   return tracked;
  }
- /** The only door to profile state: a disposed guard refuses new writes, and every started write is
+ /** Normal writes stop at unload. Every already admitted write is
   * owned by this guard, so a caller that awaits disposal can never observe a late mutation. */
  private async write(directory:string,name:string,value:unknown):Promise<void>{
-  if(this.disposed)return;
+  if(this.closing)return;
   await this.track(this.writeState(directory,name,value));
  }
  /** Record this process generation and, when the previous one died without ever becoming ready,
@@ -75,7 +75,7 @@ export class BootGuard {
   * report it. A generation that unloaded cleanly is not a death: it says so in `dispose`, so the
   * next generation must not punish rows the user enabled for a shutdown that worked. */
  async begin(components:DeclaredComponent[]):Promise<RecoveryOutcome>{
-  if(this.disposed)return {recovered:false,receipt:null,diagnostic:'BOOT_GUARD_DISPOSED'};
+  if(this.closing)return {recovered:false,receipt:null,diagnostic:'BOOT_GUARD_DISPOSED'};
   let directory:string;
   try{directory=await this.directory();}
   catch(error){return {recovered:false,receipt:null,diagnostic:String((error as Error)?.message??error)};}
@@ -97,6 +97,7 @@ export class BootGuard {
    await this.write(directory,this.receiptPath,receipt);
   }
   await this.write(directory,this.sentinelPath,{pid:process.pid,startedAt:new Date().toISOString(),phase:'loading',components:components.map(component=>component.id)} satisfies BootSentinel);
+  if(this.closing)return {recovered:receipt!==null,receipt,diagnostic:null};
   this.timer=setTimeout(()=>{void this.markReady();},this.graceMs);
   this.timer.unref?.();
   return {recovered:receipt!==null,receipt,diagnostic:null};
@@ -104,7 +105,7 @@ export class BootGuard {
  /** The readiness checkpoint: the process survived its own boot and this Suite kept serving. */
  async markReady():Promise<void>{
   if(this.timer){clearTimeout(this.timer);this.timer=null;}
-  if(this.disposed||this.ready)return;
+  if(this.closing||this.ready)return;
   try{
    const directory=await this.directory(),sentinel=await this.readState<BootSentinel>(directory,this.sentinelPath);
    if(sentinel!==null&&sentinel.pid!==process.pid)return;
@@ -117,19 +118,20 @@ export class BootGuard {
   try{return await this.readState<RecoveryReceipt>(await this.directory(),this.receiptPath);}
   catch{return null;}
  }
- /** Unload: stop the readiness timer, record that this generation unloaded cleanly, then refuse
-  * every later write and join the writes already started. A process that dies never runs this, so a
-  * missing checkpoint still means death; but a clean unload is not a failed boot, and treating it as
-  * one made every restart shortly after a reload disable the rows the user had enabled. */
- async dispose():Promise<void>{
-  if(!this.disposed&&!this.ready){
-   try{
-    const directory=await this.directory(),sentinel=await this.readState<BootSentinel>(directory,this.sentinelPath);
-    if(sentinel!==null&&sentinel.pid===process.pid)await this.write(directory,this.sentinelPath,{pid:process.pid,startedAt:sentinel.startedAt,phase:'closed',components:sentinel.components} satisfies BootSentinel);
-   }catch{}
-  }
-  this.disposed=true;
+ /** Block new checkpoints synchronously. A write already past admission must
+  * settle before the final marker, and concurrent unloads share that marker. */
+ dispose():Promise<void>{
   if(this.timer){clearTimeout(this.timer);this.timer=null;}
+  return this.closing??=this.finishUnload(this.ready);
+ }
+ private async finishUnload(wasReady:boolean):Promise<void>{
   await Promise.allSettled([...this.writes]);
+  if(wasReady)return;
+  try{
+   const directory=await this.directory(),sentinel=await this.readState<BootSentinel>(directory,this.sentinelPath);
+   if(sentinel?.pid===process.pid)await this.writeState(directory,this.sentinelPath,{...sentinel,phase:'closed'} satisfies BootSentinel);
+  }catch(error){
+   this.notify('SUITE_BOOT_CLOSE_FAILED',{code:(error as NodeJS.ErrnoException)?.code??'BOOT_STATE_WRITE_FAILED'});
+  }
  }
 }

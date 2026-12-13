@@ -153,7 +153,7 @@ export interface LoaderEntryLike {
 }
 export interface LoaderLike{entries():Iterable<LoaderEntryLike>;}
 export interface ToolSchemaLike{name?:string;}
-export type ToolsLike={schemas():readonly ToolSchemaLike[]}|{getAll():readonly ToolSchemaLike[]};
+export type ToolsLike={getAll():readonly ToolSchemaLike[]};
 
 export interface McpServerContext {
  loader:LoaderLike|undefined;
@@ -284,7 +284,7 @@ function toolCountOf(toolNames:readonly string[],serverName:string):number {
 function toolNamesOf(tools:ToolsLike|undefined):string[] {
  const names:string[]=[];
  if(!tools)return names;
- for(const schema of 'getAll' in tools?tools.getAll():tools.schemas()){
+ for(const schema of tools.getAll()){
   const name=schema?.name;
   if(typeof name==='string')names.push(name);
  }

@@ -1032,14 +1032,14 @@ export function AcpLeadModelOption(props) {
           'data-testid': 'acp-lead-option-open',
           onClick: handleOpenDrawer,
         },
-        h('span', null, tr('leadParamsLabel')),
+        h('span', { className: 'omni-ui-acpLeadMenuParamsLabel' }, tr('leadParamsLabel')),
         h('span', { className: 'omni-ui-acpLeadMenuParamsVal', title: paramsSummary }, paramsSummary),
         h('span', { className: 'omni-ui-acpLeadMenuParamsChevron', 'aria-hidden': 'true' }, '›'),
       ),
       h(
         'div',
         { className: 'omni-ui-acpLeadMenuFoot' },
-        h('span', null, tr('leadMenuFooterScope')),
+        h('span', { className: 'omni-ui-acpLeadMenuFootScope', title: tr('leadMenuFooterScope') }, tr('leadMenuFooterScope')),
         h(
           Button,
           {

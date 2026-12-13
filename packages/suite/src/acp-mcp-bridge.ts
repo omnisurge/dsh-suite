@@ -147,18 +147,11 @@ interface ToolDefLike {
   readonly execute?: (args: Record<string, unknown>, exec: Record<string, unknown>) => Promise<unknown> | unknown;
 }
 
-interface ResolvedToolSetLike {
-  dispose?: () => void;
-  view?: (scope: unknown) => ReadonlyMap<string, ToolDefLike>;
-}
-
 interface ToolsServiceLike {
   getAll?: (scope?: unknown) => readonly ToolDefLike[];
-  definitions?: (scope?: unknown, toolSet?: unknown) => readonly ToolDefLike[];
-  get?: (name: string, scope?: unknown, toolSet?: unknown) => ToolDefLike | undefined;
-  resolve?: (context: { readonly agent: unknown; readonly modelSelection: unknown; readonly signal: AbortSignal }) => Promise<ResolvedToolSetLike>;
+  get?: (name: string, scope?: unknown) => ToolDefLike | undefined;
   checkGuards?: (exec: unknown) => unknown;
-  executable?: (name: string, scope?: unknown, toolSet?: unknown) => ToolDefLike | undefined;
+  executable?: (name: string, scope?: unknown) => ToolDefLike | undefined;
 }
 
 /** Handle for a per-connection loopback HTTP MCP bridge server. */
@@ -284,10 +277,10 @@ export function inspectAvailableBridgeCapabilities(
   readonly availableBridgeMcpServers: AcpBridgeMcpServerInfo[];
 } {
   const tools = getToolsService(ctx);
-  if (!tools || (!tools.getAll && !tools.definitions)) {
+  if (!tools?.getAll) {
     return { availableBridgeTools: [], availableBridgeMcpServers: [] };
   }
-  const defs = tools.getAll ? tools.getAll() : tools.definitions!();
+  const defs = tools.getAll();
   const registeredBuiltins = new Set<string>();
   const serverCounts = new Map<string, number>();
   for (const def of defs) {
@@ -307,23 +300,11 @@ export function inspectAvailableBridgeCapabilities(
   return { availableBridgeTools, availableBridgeMcpServers };
 }
 
-function extractModelSelection(agent: unknown): unknown {
-  const model = (agent as { model?: { current?: () => unknown } } | undefined)?.model;
-  if (model && typeof model.current === 'function') {
-    try {
-      return model.current();
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-}
-
 async function resolveAllowedBridgeToolMap(
   ctx: Context,
   agent: unknown,
   policy: AcpMcpBridgeSettings,
-  signal: AbortSignal,
+  _signal: AbortSignal,
   knownServers?: readonly string[],
   mode: 'worker' | 'lead' = 'worker',
   teamModeEnabled = false,
@@ -332,38 +313,15 @@ async function resolveAllowedBridgeToolMap(
   const allowed = new Map<string, ToolDefLike>();
   if (mode === 'worker' && !policy.enabled) return allowed;
   const tools = getToolsService(ctx);
-  if (!tools) return allowed;
+  if (!tools?.getAll) return allowed;
 
-  const modelSelection = extractModelSelection(agent);
-  let resolvedToolSet: ResolvedToolSetLike | undefined;
-  try {
-    if (agent && modelSelection !== undefined && typeof tools.resolve === 'function') {
-      resolvedToolSet = await tools.resolve({ agent, modelSelection, signal });
-    }
-    if (tools.getAll || tools.definitions) {
-      const scopedDefs = tools.getAll ? tools.getAll(agent) : tools.definitions!(agent, resolvedToolSet);
-      for (const def of scopedDefs) {
-        if (!def || typeof def.name !== 'string') continue;
-        const ok = mode === 'lead'
-          ? isToolAllowedInLeadBridge(def.name, teamModeEnabled, isSubagent)
-          : isToolAllowedByBridgePolicy(def.name, policy, knownServers, teamModeEnabled);
-        if (ok) allowed.set(def.name, def);
-      }
-      // Only the legacy bridge supplements its resolved set for progressive disclosure. Registry
-      // scopes can deny inherited MCP entries, so never widen that view from a global listing.
-      if (tools.getAll || !tools.definitions || !agent) return allowed;
-      const globalDefs = tools.definitions();
-      for (const def of globalDefs) {
-        if (!def || typeof def.name !== 'string' || allowed.has(def.name)) continue;
-        if (!parseMcpPublicServerName(def.name, knownServers)) continue;
-        const ok = mode === 'lead'
-          ? isToolAllowedInLeadBridge(def.name, teamModeEnabled, isSubagent)
-          : isToolAllowedByBridgePolicy(def.name, policy, knownServers, teamModeEnabled);
-        if (ok) allowed.set(def.name, def);
-      }
-    }
-  } finally {
-    resolvedToolSet?.dispose?.();
+  const scopedDefs = tools.getAll(agent);
+  for (const def of scopedDefs) {
+    if (!def || typeof def.name !== 'string') continue;
+    const ok = mode === 'lead'
+      ? isToolAllowedInLeadBridge(def.name, teamModeEnabled, isSubagent)
+      : isToolAllowedByBridgePolicy(def.name, policy, knownServers, teamModeEnabled);
+    if (ok) allowed.set(def.name, def);
   }
   return allowed;
 }
@@ -743,7 +701,6 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
           ...(options.agent !== undefined ? { agent: options.agent as never } : {}),
         },
         pipeline,
-        () => 1,
       );
       const outcome = batch.results[0]?.result;
       if (!outcome) {

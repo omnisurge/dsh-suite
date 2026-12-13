@@ -8,9 +8,9 @@ export interface ToolCatalog {
   getAll(scope?: unknown): readonly ToolEntry[];
 }
 
-/** Older hosts expose registrations directly via definitions/resolve. On registry hosts the
- * model-facing root can expose only run_code. A private scope receives the same live registrations
- * via setRoot, without changing the agent's root. Its child fiber is owned by this plugin. */
+/** The model-facing root can expose only run_code (for example under PTC). A private scope receives
+ * the same live registrations via setRoot, without changing the agent's root, and its child fiber
+ * is owned by this plugin. Returns undefined for minimal mock tool services without setRoot. */
 export function createToolCatalog(ctx: Context): ToolCatalog | undefined {
   if (!('setRoot' in ctx.tools)) return undefined;
   const { ToolEntries } = pipeline as unknown as {
