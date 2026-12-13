@@ -9,6 +9,10 @@
  * returns the original section text untouched.
  */
 
+import type { Session } from '@deepseek-ai/dsh-session-store';
+
+type PromptSession = Pick<Session, 'seq' | 'readEvents'>;
+
 export interface PtcSdkDedupStats {
   readonly lastRunAt: string;
   readonly status: 'deduped' | 'unchanged' | 'skipped' | 'fallback';
@@ -268,10 +272,12 @@ function makeUnion(types: readonly TsType[]): TsType {
 
 class TsParser {
   private readonly tokens: readonly Token[];
+  private readonly hasImage: boolean;
   private pos = 0;
 
-  constructor(tokens: readonly Token[]) {
+  constructor(tokens: readonly Token[], hasImage: boolean) {
     this.tokens = tokens;
+    this.hasImage = hasImage;
   }
 
   private peek(): Token | undefined {
@@ -405,7 +411,7 @@ class TsParser {
         this.pos += 1;
         return makeLiteral(tok.raw);
       }
-      if (ALLOWED_PRIMITIVES.has(tok.raw)) {
+      if (ALLOWED_PRIMITIVES.has(tok.raw) || (this.hasImage && tok.raw === 'Image')) {
         this.pos += 1;
         return makePrimitive(tok.raw);
       }
@@ -413,49 +419,15 @@ class TsParser {
     return null;
   }
 
-  consumeExactSequence(expected: readonly (readonly [Token['kind'], string])[]): boolean {
-    for (const [kind, raw] of expected) {
-      const tok = this.next();
-      if (tok === undefined || tok.kind !== kind || tok.raw !== raw) return false;
-    }
-    return true;
-  }
-
-  isAtEnd(): boolean {
-    return this.pos === this.tokens.length;
-  }
-
   remainingSlice(): readonly Token[] {
     return this.tokens.slice(this.pos);
   }
 }
 
-const JSON_VALUE_TOKENS: readonly (readonly [Token['kind'], string])[] = [
-  ['ident', 'type'],
-  ['ident', 'JsonValue'],
-  ['punct', '='],
-  ['ident', 'null'],
-  ['punct', '|'],
-  ['ident', 'boolean'],
-  ['punct', '|'],
-  ['ident', 'number'],
-  ['punct', '|'],
-  ['ident', 'string'],
-  ['punct', '|'],
-  ['ident', 'JsonValue'],
-  ['punct', '['],
-  ['punct', ']'],
-  ['punct', '|'],
-  ['punct', '{'],
-  ['punct', '['],
-  ['ident', 'key'],
-  ['punct', ':'],
-  ['ident', 'string'],
-  ['punct', ']'],
-  ['punct', ':'],
-  ['ident', 'JsonValue'],
-  ['punct', '}'],
-];
+const IMAGE_SDK_DECLARATIONS = [
+  'declare class Image { private constructor(); readonly attachmentId: string; readonly path: string; readonly width: number; readonly height: number; }',
+  'declare function inspect(...values: unknown[]): void;',
+].join('\n\n');
 
 const FOOTER_TAIL_TOKENS: readonly (readonly [Token['kind'], string])[] = [
   ['ident', 'type'],
@@ -930,10 +902,13 @@ export function dedupPtcSdkSection(text: string): PtcSdkDedupOutcome {
   if (fenceAnchorIdx < 0 || fenceAnchorIdx >= fenceCloseIdx) {
     return skipped;
   }
-  const prefixWithOpenFence = trimmedEnd.slice(0, fenceAnchorIdx + OPEN_TS_FENCE.length);
-  const tsBody = trimmedEnd.slice(fenceAnchorIdx + OPEN_TS_FENCE.length, fenceCloseIdx);
-
-  const tokens = tokenizeTs(tsBody);
+  // Keep the host declarations verbatim. Only parse the tool maps and checked footer.
+  const afterJson = fenceAnchorIdx + fenceAnchor.length;
+  const imageHeader = `\n\n${IMAGE_SDK_DECLARATIONS}\n\n`;
+  const hasImage = trimmedEnd.startsWith(imageHeader, afterJson);
+  const bodyStart = hasImage ? afterJson + imageHeader.length : afterJson;
+  const prefix = trimmedEnd.slice(0, bodyStart).trimEnd();
+  const tokens = tokenizeTs(trimmedEnd.slice(bodyStart, fenceCloseIdx));
   if (tokens === null) {
     return skipped;
   }
@@ -947,10 +922,7 @@ export function dedupPtcSdkSection(text: string): PtcSdkDedupOutcome {
   const prevInterner = activeCanonInterner;
   activeCanonInterner = new Map<string, string>();
   try {
-    const parser = new TsParser(tokens);
-    if (!parser.consumeExactSequence(JSON_VALUE_TOKENS)) {
-      return skipped;
-    }
+    const parser = new TsParser(tokens, hasImage);
     if (!parser.expectIdent('interface') || !parser.expectIdent('ToolArgsMap') || !parser.expectPunct('{')) {
       return skipped;
     }
@@ -1070,14 +1042,14 @@ export function dedupPtcSdkSection(text: string): PtcSdkDedupOutcome {
 
     const typeAliasLines = orderedDefs.map((def, idx) => `type _SdkType${idx} = ${printType(def.node, 0, refNames)}`);
     const rebuiltBody = [
-      JSON_VALUE_HEADER_TEXT,
+      prefix,
       ...typeAliasLines,
       printInterfaceBlock('ToolArgsMap', argsMembers, refNames),
       printInterfaceBlock('ToolOutputMap', outputMembers, refNames),
       DEFAULT_FOOTER_TEXT,
     ].join('\n\n');
 
-    const finalText = `${prefixWithOpenFence}${rebuiltBody}\n\`\`\`${suffixAfterFence}`;
+    const finalText = `${rebuiltBody}\n\`\`\`${suffixAfterFence}`;
     if (finalText.length >= originalChars) {
       return {
         text,
@@ -1104,6 +1076,48 @@ export function dedupPtcSdkSection(text: string): PtcSdkDedupOutcome {
   }
 }
 
+interface CommittedSdk {
+  readonly seq: Session['seq'];
+  readonly sdk: { text: string; order: number } | undefined;
+  readonly rebuilding: boolean;
+}
+
+// Read the inherited prefix once. Only committed events count, never an assembly
+// that the host may discard. A summary or legacy prompt stays pending until reset.
+async function committedSdk(cache: WeakMap<PromptSession, CommittedSdk>, session: PromptSession) {
+  const prior = cache.get(session);
+  const end = session.seq;
+  if (prior?.seq === end) return prior;
+  let sdk = prior?.sdk;
+  let rebuilding = prior?.rebuilding ?? false;
+  for (const event of await session.readEvents(prior?.seq, end)) {
+    const type: string = event.type;
+    if (type === 'compaction/summary') {
+      rebuilding = true;
+    } else if (event.type === 'system/message') {
+      const { source, content } = event.data.message;
+      if (!source.sections) {
+        rebuilding = true;
+        continue;
+      }
+      if (source.reset) {
+        rebuilding = false;
+        sdk = undefined;
+      }
+      const section = source.sections.find(item => item.name === 'tools:sdk');
+      if (section) {
+        const block = section.state === 'active' ? content[section.contentIndex] : undefined;
+        sdk = !source.complete && section.state === 'active' && block?.type === 'text'
+          ? { text: block.text, order: section.order } : undefined;
+      }
+    }
+  }
+  const snapshot = { seq: end, sdk: rebuilding ? undefined : sdk, rebuilding };
+  // A later snapshot can finish before this read. Never move its cursor back.
+  if (cache.get(session) === prior) cache.set(session, snapshot);
+  return snapshot;
+}
+
 export function attachPtcSdkDedup(
   ctx: { readonly on: Function },
   options: PtcSdkDedupHookOptions,
@@ -1112,12 +1126,13 @@ export function attachPtcSdkDedup(
     event: string,
     listener: (
       assembly: PromptAssemblyLike,
-      context: unknown,
+      context: { session?: PromptSession },
       next: () => Promise<PromptAssemblyLike>,
     ) => Promise<PromptAssemblyLike>,
   ) => () => void;
 
-  return on.call(ctx, ASSEMBLE_EVENT, async (assembly, _context, next) => {
+  const committed = new WeakMap<PromptSession, CommittedSdk>();
+  return on.call(ctx, ASSEMBLE_EVENT, async (assembly, context, next) => {
     const assembled = await next();
     if (!options.isEnabled()) {
       return assembled;
@@ -1137,11 +1152,30 @@ export function attachPtcSdkDedup(
       return assembled;
     }
     const target = sections[sdkIndex]!;
-    if (typeof target.text !== 'string') {
+    if (typeof target.text !== 'string' || target.retire || sections.some(section => section.complete)) {
       return assembled;
     }
     try {
       const outcome = dedupPtcSdkSection(target.text);
+      const session = context.session;
+      if (outcome.status === 'deduped' && session?.readEvents) {
+        let previous = await committedSdk(committed, session);
+        // Catch up once. If writers keep appending, use the current compact SDK
+        // instead of delaying admission or relying on a stale match.
+        if (previous.seq !== session.seq && options.isEnabled()) {
+          previous = await committedSdk(committed, session);
+        }
+        if (!options.isEnabled()) return assembled;
+        if (previous.seq === session.seq && previous.sdk && previous.sdk.order === target.order
+            && previous.sdk.text === target.text.trim()) {
+          options.onObserved?.({
+            lastRunAt: new Date().toISOString(), status: 'unchanged',
+            originalChars: target.text.length, finalChars: target.text.length,
+            savedChars: 0, hoistedTypes: 0, factoredUnions: 0,
+          });
+          return assembled;
+        }
+      }
       options.onObserved?.({
         lastRunAt: new Date().toISOString(),
         status: outcome.status,

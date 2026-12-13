@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -343,7 +343,7 @@
         "win32",
         "linux"
       ],
-      "note": "See release-0.5.7 for 0.3.0-rc.1 macOS verification. The published 0.5.6 N-1 release and earlier iterations retain their original evidence. Windows and Linux remain unverified. NAS execution is frozen by ADR-048."
+      "note": "See release-0.5.8 for 0.3.0-rc.1 macOS verification. The published 0.5.6 N-1 release and earlier iterations retain their original evidence. Windows and Linux remain unverified. NAS execution is frozen by ADR-048."
     }
   },
   "dependencies": {
