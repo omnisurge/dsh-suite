@@ -432,8 +432,8 @@ function tryPackageDir(dir: unknown): string | null {
   }
 }
 
-/** Resolve `@deepseek-ai/dsh-session` from the host installation so linked-dev runs share the host Session class even without a peer edge. */
-export function resolveHostSessionModuleUrl(ctx: Context): string | null {
+/** Use the installation's own Session implementation: appendPluginRecord uses a class-private method. */
+export function resolveHostSessionModuleUrl(ctx: Context, name: '@deepseek-ai/dsh-session' | '@deepseek-ai/dsh-session-store' = '@deepseek-ai/dsh-session'): string | null {
   const get = typeof ctx?.get === 'function' ? (key: string) => ctx.get(key as never) : undefined;
   const profile = get?.('profileContext') as { installAnchor?: unknown } | undefined;
   const installAnchor =
@@ -452,7 +452,7 @@ export function resolveHostSessionModuleUrl(ctx: Context): string | null {
     const entries = pluginPackages.resolution?.entries;
     if (Array.isArray(entries)) {
       const hit = entries.find(
-        (entry) => entry?.name === '@deepseek-ai/dsh-session' && entry?.scope === 'installation',
+        (entry) => entry?.name === name && entry?.scope === 'installation',
       );
       const fromEntry = tryPackageDir(hit?.packageDir);
       if (fromEntry) return fromEntry;
@@ -460,7 +460,7 @@ export function resolveHostSessionModuleUrl(ctx: Context): string | null {
     if (installAnchor && typeof pluginPackages.packageOf === 'function') {
       try {
         const record = pluginPackages.packageOf(
-          '@deepseek-ai/dsh-session',
+          name,
           pathToFileURL(installAnchor).href,
         );
         const fromPkg = tryPackageDir(record?.dir);
@@ -473,7 +473,7 @@ export function resolveHostSessionModuleUrl(ctx: Context): string | null {
 
   if (installAnchor) {
     try {
-      return pathToFileURL(createRequire(installAnchor).resolve('@deepseek-ai/dsh-session')).href;
+      return pathToFileURL(createRequire(installAnchor).resolve(name)).href;
     } catch {
       return null;
     }
@@ -494,17 +494,18 @@ export function createAppendPluginRecordLoader(
     loading = (async () => {
       try {
         const hostUrl = resolveHostSessionModuleUrl(ctx);
-        const mod = hostUrl
-          ? await import(hostUrl)
-          : await import('@deepseek-ai/dsh-session');
+        // The split SDK moved Session and its appender together into the store package. Only
+        // consult it when the installation's original package no longer owns the function.
+        const legacy = hostUrl ? await import(hostUrl) : undefined;
+        const storeUrl = typeof legacy?.appendPluginRecord === 'function'
+          ? null : resolveHostSessionModuleUrl(ctx, '@deepseek-ai/dsh-session-store');
+        const mod = storeUrl ? await import(storeUrl) : legacy ?? await import('@deepseek-ai/dsh-session');
         const fn = (mod as { appendPluginRecord?: unknown })?.appendPluginRecord;
         if (typeof fn === 'function') {
           resolved = fn as AppendPluginRecordFn;
           return resolved;
         }
-        ctx.logger?.warn?.('acp: resolved @deepseek-ai/dsh-session does not export appendPluginRecord', {
-          hostUrl: hostUrl ?? 'bare',
-        });
+        ctx.logger?.warn?.('acp: host session module does not export appendPluginRecord');
         return null;
       } catch (err) {
         ctx.logger?.warn?.('acp: failed to load host @deepseek-ai/dsh-session', {

@@ -100,8 +100,9 @@ export interface DisclosureEvaluation {
 
 export interface DisclosureAgentToolsLike {
   restrict?: (filter: { allow?: readonly string[]; deny?: readonly string[] }) => () => void;
-  definitions?: (scope?: unknown) => readonly DisclosureToolEntry[];
-  schemas?: (scope?: unknown) => readonly DisclosureToolEntry[];
+  getAll?: () => readonly DisclosureToolEntry[];
+  definitions?: () => readonly DisclosureToolEntry[];
+  schemas?: () => readonly DisclosureToolEntry[];
 }
 
 export interface DisclosureAgentLike {
@@ -387,6 +388,7 @@ export function createMcpDisclosureController(deps: McpDisclosureControllerDeps)
   let disposed = false;
 
   const readGlobalTools = (): readonly DisclosureToolEntry[] => {
+    if (!deps.globalTools && deps.tools?.getAll) return deps.tools.getAll();
     try {
       if (typeof deps.globalTools === 'function') return deps.globalTools() ?? [];
       if (typeof deps.tools?.definitions === 'function') return deps.tools.definitions() ?? [];

@@ -11,6 +11,7 @@ import {
 } from './acp-types.js';
 import { bridgeToolGuidance, type AcpBridgeCatalogSnapshot, type AcpBridgeToolDigestItem } from './acp-lead-prompt.js';
 import { parseMcpToolName } from './mcp-disclosure.js';
+import { createToolCatalog, type ToolCatalog } from './tool-catalog.js';
 import { resolveImageMediaType, resolveImageMediaTypeFromBase64 } from './mime-sniff.js';
 
 const BRIDGE_SERVER_NAME = 'omnisurge-dsh-bridge';
@@ -152,6 +153,7 @@ interface ResolvedToolSetLike {
 }
 
 interface ToolsServiceLike {
+  getAll?: (scope?: unknown) => readonly ToolDefLike[];
   definitions?: (scope?: unknown, toolSet?: unknown) => readonly ToolDefLike[];
   get?: (name: string, scope?: unknown, toolSet?: unknown) => ToolDefLike | undefined;
   resolve?: (context: { readonly agent: unknown; readonly modelSelection: unknown; readonly signal: AbortSignal }) => Promise<ResolvedToolSetLike>;
@@ -259,8 +261,18 @@ export function computeBridgePolicyFingerprint(policy: AcpMcpBridgeSettings): st
   });
 }
 
+const bridgeCatalog = Symbol('omnisurge.acp.toolCatalog');
+
+/** Share one registration view across this plugin's lead and worker connections. The pipeline
+ * always uses the original ctx.tools for policy, guards and approval. */
+export function withBridgeCatalog(ctx: Context): Context {
+  const catalog = createToolCatalog(ctx);
+  return catalog ? ctx.extend({ [bridgeCatalog]: catalog }) : ctx;
+}
+
 function getToolsService(ctx: Context): ToolsServiceLike | undefined {
-  return (ctx as unknown as { tools?: ToolsServiceLike }).tools;
+  return (ctx as Context & { [bridgeCatalog]?: ToolCatalog })[bridgeCatalog]
+    ?? (ctx as unknown as { tools?: ToolsServiceLike }).tools;
 }
 
 /** Inspect currently registered DSH built-in tools and external MCP servers eligible for bridging. */
@@ -272,15 +284,10 @@ export function inspectAvailableBridgeCapabilities(
   readonly availableBridgeMcpServers: AcpBridgeMcpServerInfo[];
 } {
   const tools = getToolsService(ctx);
-  if (!tools || typeof tools.definitions !== 'function') {
+  if (!tools || (!tools.getAll && !tools.definitions)) {
     return { availableBridgeTools: [], availableBridgeMcpServers: [] };
   }
-  let defs: readonly ToolDefLike[] = [];
-  try {
-    defs = tools.definitions();
-  } catch {
-    return { availableBridgeTools: [], availableBridgeMcpServers: [] };
-  }
+  const defs = tools.getAll ? tools.getAll() : tools.definitions!();
   const registeredBuiltins = new Set<string>();
   const serverCounts = new Map<string, number>();
   for (const def of defs) {
@@ -333,12 +340,8 @@ async function resolveAllowedBridgeToolMap(
     if (agent && modelSelection !== undefined && typeof tools.resolve === 'function') {
       resolvedToolSet = await tools.resolve({ agent, modelSelection, signal });
     }
-    if (typeof tools.definitions === 'function') {
-      const scopedDefs = resolvedToolSet
-        ? tools.definitions(agent, resolvedToolSet)
-        : agent
-          ? tools.definitions(agent)
-          : tools.definitions();
+    if (tools.getAll || tools.definitions) {
+      const scopedDefs = tools.getAll ? tools.getAll(agent) : tools.definitions!(agent, resolvedToolSet);
       for (const def of scopedDefs) {
         if (!def || typeof def.name !== 'string') continue;
         const ok = mode === 'lead'
@@ -346,8 +349,10 @@ async function resolveAllowedBridgeToolMap(
           : isToolAllowedByBridgePolicy(def.name, policy, knownServers, teamModeEnabled);
         if (ok) allowed.set(def.name, def);
       }
-      // Expose all mounted MCP servers in both Lead and unified worker modes so progressive disclosure does not hide them.
-      const globalDefs = resolvedToolSet || agent ? tools.definitions() : scopedDefs;
+      // Only the legacy bridge supplements its resolved set for progressive disclosure. Registry
+      // scopes can deny inherited MCP entries, so never widen that view from a global listing.
+      if (tools.getAll || !tools.definitions || !agent) return allowed;
+      const globalDefs = tools.definitions();
       for (const def of globalDefs) {
         if (!def || typeof def.name !== 'string' || allowed.has(def.name)) continue;
         if (!parseMcpPublicServerName(def.name, knownServers)) continue;

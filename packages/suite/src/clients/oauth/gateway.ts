@@ -56,6 +56,7 @@ export interface GatewayHttp {
 }
 
 export interface GatewayClient {
+  readonly direct?: import('../login-gateway/http.js').OAuthHttpDependencies;
   readonly origin: string;
   readonly http: GatewayHttp;
 }
@@ -83,7 +84,7 @@ export class LoginGatewayUnavailable extends Error {
 
 /** Resolves the gateway origin from the host's web server. A missing service, an unbound listener and a
  * non-loopback origin are three distinct reasons; none of them is answered by inventing a port. */
-export function gatewayAvailability(service: OriginSource | undefined): LoginGatewayAvailability {
+export function gatewayAvailability(service: OriginSource | undefined, direct?: GatewayClient['direct']): LoginGatewayAvailability {
   if (service === undefined) return { ok: false, reason: "the host web server is not available" };
   let origin: string | null;
   try {
@@ -96,7 +97,7 @@ export function gatewayAvailability(service: OriginSource | undefined): LoginGat
   if (loopbackOrigin(origin) === null) {
     return { ok: false, reason: "the host web server origin is not loopback" };
   }
-  return { ok: true, client: createGatewayClient({ origin }) };
+  return { ok: true, client: { ...createGatewayClient({ origin }), direct } };
 }
 
 export function requireGateway(availability: LoginGatewayAvailability): GatewayClient {
@@ -120,6 +121,7 @@ export async function beginOAuthViaGateway(
 ): Promise<BeginOAuthInteractionResult> {
   let response: Awaited<ReturnType<GatewayHttp["fetch"]>>;
   try {
+    if (client.direct) return client.direct.begin(request);
     response = await client.http.fetch(`${client.origin}/login-gateway/oauth/start`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -157,6 +159,14 @@ export async function waitOAuthViaGateway(
 ): Promise<LoginGatewayResult> {
   let response: Awaited<ReturnType<GatewayHttp["fetch"]>>;
   try {
+    if (client.direct) {
+      const gateway = client.direct;
+      const cancel = () => gateway.cancel(id);
+      if (signal?.aborted) cancel();
+      signal?.addEventListener('abort', cancel, { once: true });
+      try { return await gateway.wait(id); }
+      finally { signal?.removeEventListener('abort', cancel); }
+    }
     response = await client.http.fetch(
       `${client.origin}/login-gateway/oauth/wait/${encodeURIComponent(id)}`,
       signal !== undefined ? { signal } : undefined,
@@ -180,6 +190,7 @@ export async function submitOAuthViaGateway(
 ): Promise<{ accepted: true } | { accepted: false; code: string; message: string }> {
   let response: Awaited<ReturnType<GatewayHttp["fetch"]>>;
   try {
+    if (client.direct) return client.direct.submit(id, submission);
     response = await client.http.fetch(
       `${client.origin}/login-gateway/oauth/submit/${encodeURIComponent(id)}`,
       {
@@ -206,6 +217,7 @@ export async function cancelOAuthViaGateway(
   client: GatewayClient,
 ): Promise<boolean> {
   try {
+    if (client.direct) return client.direct.cancelByKey(key);
     const response = await client.http.fetch(`${client.origin}/login-gateway/oauth/cancel`, {
       method: "POST",
       headers: { "content-type": "application/json" },

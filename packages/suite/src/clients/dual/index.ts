@@ -3,7 +3,7 @@
  * One insert instance = one Streamable HTTP server.
  * Official SDK v2 + versionNegotiation.mode auto. Static headers only.
  */
-import type { Context } from "@deepseek-ai/cordis";
+import { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-tools";
 import z from "@deepseek-ai/schemastery";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -77,10 +77,13 @@ async function apply(ctx: Context, config: Config): Promise<void> {
   const label = `mcp-dual-client(${config.serverName})`;
 
   ctx.effect(() => {
-    let names = activeServerNames.get(ctx.root);
+    // Cordis 4.2 exposes the shared root through Context.root (a symbol).
+    const rootKey = Reflect.get(Context, "root") ?? "root";
+    const root = Reflect.get(ctx, rootKey);
+    let names = activeServerNames.get(root);
     if (!names) {
       names = new Set();
-      activeServerNames.set(ctx.root, names);
+      activeServerNames.set(root, names);
     }
     if (names.has(config.serverName)) {
       throw new Error(`${label}: serverName already in use — pick a unique serverName`);
@@ -280,6 +283,10 @@ async function apply(ctx: Context, config: Config): Promise<void> {
     const webServer = webCtx.get("webServer") as {
       register(route: { kind: string; path: string; handler: (req: never, res: never) => unknown }): () => void;
     };
+    webCtx.on('omnisurge/mcp-runtime', (kind, server, action) => {
+      if (kind !== HTTP_PREFIX || server !== config.serverName) return undefined;
+      return action === 'status' ? runtime.getStatus() : runtime.probe();
+    });
     const prefix = controlPlanePrefix(config.serverName);
     webCtx.effect(
       () =>

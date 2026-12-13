@@ -2697,7 +2697,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       return undefined;
     },
     imageRequestTarget(_provider: string, _model: string, image: { readonly width: number; readonly height: number; readonly bytes: number }) {
-      return { width: image.width, height: image.height, maxBytes: image.bytes };
+      // Both SDKs preserve normalized images. The newer contract splits the hard and preferred byte budgets.
+      return { width: image.width, height: image.height, maxBytes: image.bytes, maxImageBytes: image.bytes, imageTargetBytes: image.bytes };
     },
     async listModels(provider: string) {
       const loaded = await store.load();

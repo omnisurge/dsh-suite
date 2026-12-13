@@ -3,8 +3,9 @@ import {Remote,TypertRemoteService} from '@deepseek-ai/dsh-typert-protocol';
 import {isAbsolute} from 'node:path';
 import {resolveDshHome} from './dsh-home.js';
 import {readSkillsCatalog} from './skills-catalog.js';
-import {CLIENT_ADAPTERS,addMcpServer,loopbackOrigin,mcpRowsOf,probeMcpServer,readMcpServers,removeMcpServer,setMcpServerEnabled,updateMcpServer,withProfileLock} from './mcp-servers.js';
+import {CLIENT_ADAPTERS,SUITE_V2_CLIENT,SUITE_OAUTH_CLIENT,addMcpServer,loopbackOrigin,mcpRowsOf,probeMcpServer,readMcpServers,removeMcpServer,setMcpServerEnabled,updateMcpServer,withProfileLock} from './mcp-servers.js';
 import type {LoaderLike,ToolsLike} from './mcp-servers.js';
+import {createToolCatalog,type ToolCatalog} from './tool-catalog.js';
 import {PURPOSE_SECTION_NAME,PURPOSE_SECTION_ORDER,createPurposeStore,purposeUnavailable} from './mcp-purpose.js';
 import type {PurposeStore} from './mcp-purpose.js';
 import {createDisclosureStore,type DisclosureStore} from './mcp-disclosure-store.js';
@@ -16,6 +17,11 @@ import type {SkillContext,SkillRegistryLike} from './skills-manage.js';
 import type {HostLivenessFrame,McpDisclosureConfigInput,McpDisclosureSnapshot,McpDisclosureWriteResult,McpProbeResult,McpPurposeServer,McpPurposeSnapshot,McpPurposeWriteResult,McpServerCatalog,McpServerDisclosurePolicy,McpServerDraft,McpServerMutation,SkillDocument,SkillDraft,SkillMutation,SkillScope,SkillsCatalog} from './types.js';
 
 export const name='omnisurge-skills-mcp';
+declare module '@deepseek-ai/cordis' {
+ interface Events {
+  'omnisurge/mcp-runtime'(prefix:string,name:string,action:'status'|'probe'):unknown;
+ }
+}
 export const inject=['tools'];
 declare module '@deepseek-ai/cordis' {interface Context {omnisurgeSkillsMcp:SkillsMcpHost;}}
 export function apply(ctx:Context){new SkillsMcpHost(ctx);}
@@ -23,6 +29,7 @@ export function apply(ctx:Context){new SkillsMcpHost(ctx);}
 export class SkillsMcpHost extends TypertRemoteService {
  readonly version:string='__OMNISURGE_PACKAGE_VERSION__';
  private readonly skillsAbort=new AbortController();
+ private readonly catalog:ToolCatalog|undefined;
  /** ADR-032: the bypass-file store. The file is the write authority; this snapshot is the only read path. */
  private readonly purposes:PurposeStore;
  /** ADR-127: progressive MCP tool disclosure configuration store and per-agent restrict controller. */
@@ -31,6 +38,7 @@ export class SkillsMcpHost extends TypertRemoteService {
 
  constructor(ctx:Context){
   super(ctx,'omnisurgeSkillsMcp');
+  this.catalog=createToolCatalog(ctx);
   ctx.effect(()=>()=>{
    this.skillsAbort.abort();
   },'omnisurge skills-mcp: abort in-flight requests on dispose');
@@ -61,7 +69,7 @@ export class SkillsMcpHost extends TypertRemoteService {
   });
   this.mcpDisclosure=createMcpDisclosureController({
    store:this.mcpDisclosureStore,
-   globalTools:()=>this.globalDisclosureTools(),
+   tools:this.catalog??ctx.tools,
    knownServers:()=>this.knownMcpServerNames(),
    purposesByServer:()=>this.purposesByServerName(),
    warn:(message,detail)=>{ctx.logger?.warn?.(message,detail);},
@@ -297,15 +305,6 @@ export class SkillsMcpHost extends TypertRemoteService {
   }catch{return {};}
  }
 
- private globalDisclosureTools():readonly {name:string;description?:string}[]{
-  try{
-   const service=this.lookup('tools') as {definitions?:()=>readonly {name:string;description?:string}[];schemas?:()=>readonly {name:string;description?:string}[]}|undefined;
-   if(typeof service?.definitions==='function')return service.definitions();
-   if(typeof service?.schemas==='function')return service.schemas();
-   return [];
-  }catch{return [];}
- }
-
  /** ADR-032 D5: the page's row list for key validation — the catalog's rows, disabled included. */
  private async purposeServers():Promise<McpPurposeServer[]>{
   const catalog=await readMcpServers(this.mcpContext());
@@ -324,7 +323,7 @@ export class SkillsMcpHost extends TypertRemoteService {
   const profile=this.lookup('profileContext') as {patchPath?:string;dir?:string}|undefined;
   return {
    loader:this.lookup('loader') as LoaderLike|undefined,
-   tools:this.lookup('tools') as ToolsLike|undefined,
+   tools:this.catalog??this.lookup('tools') as ToolsLike|undefined,
    patchPath:typeof profile?.patchPath==='string'?profile.patchPath:null,
    profileDir:typeof profile?.dir==='string'?profile.dir:null,
    purposes:this.purposes,
@@ -364,6 +363,10 @@ export class SkillsMcpHost extends TypertRemoteService {
   if(!adapter)return null;
   const origin=loopbackOrigin(this.webServerOrigin());
   if(origin===null)return null;
+  // Embedded clients share the Host. Their HTTP routes stay authenticated on registry-era hosts.
+  if(clientPackage===SUITE_V2_CLIENT||clientPackage===SUITE_OAUTH_CLIENT){
+   return this.ctx.bail('omnisurge/mcp-runtime',adapter.prefix,serverName,action)??null;
+  }
   const controller=new AbortController();
   const timer=setTimeout(()=>controller.abort(),1200);
   try{

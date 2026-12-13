@@ -9,11 +9,13 @@
 export const MODEL_SLOT = 'conversation.input.model'
 export const MODEL_LABEL_SLOT = 'conversation.input.model.label'
 export const MODEL_OPTIONS_SLOT = 'conversation.input.model.options'
+export const MODEL_PANE_SLOT = 'conversation.input.model.pane'
 
 export interface SlotEntryOptions {
   readonly priority?: number
   readonly order?: number
   readonly id?: string
+  readonly key?: string
   readonly [key: string]: unknown
 }
 
@@ -34,7 +36,7 @@ export interface SlotHost {
   readonly bindLocale: (namespace: string) => (key: string, vars?: Record<string, unknown>) => string
 }
 
-/** The official parent entry owns both child declarations; identify it by that ownership. */
+/** The options slot identifies the official parent across both menu layouts. */
 export function isOfficialModelEntry(entry: SlotEntry): boolean {
   return entry.locale === 'model'
     && entry.children !== undefined

@@ -60,6 +60,7 @@ export interface BudgetService {
     readonly modelPolicies: readonly (Target & Partial<SummaryFields>)[]
   }
   readonly ctx: {
+    readonly sessionProjections?: { stateOf(session: unknown, key: 'compactionAnsweredRoute'): Target | null }
     readonly tokenMeter: BudgetTokenMeter
     readonly llm: {
       resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<BudgetModelInfo>
@@ -113,13 +114,17 @@ function availableTarget(provider: unknown, model: unknown): Target | undefined 
 function textMessage(role: string, text: string): BudgetMessage {
   return { role, content: [{ type: 'text', text }] }
 }
-function envelope(service: BudgetService, agent: BudgetAgent): Target & { maxTokens: number } {
+function envelope(service: BudgetService, agent: BudgetAgent, usesAnsweredRoute: boolean): Target & { maxTokens: number } {
   const latest = agent.session.requestHeader()?.config
   // Policy selection ignores incomplete committed/options pairs, as the
   // official conversationTarget does. An explicit summary may still be valid.
   const committed = latest === undefined ? undefined : availableTarget(latest.provider, latest.model)
   const options = availableTarget(agent.options.provider, agent.options.model)
-  const conversation = committed ?? options
+  // The newer engine prefers the route that produced the last assistant message.
+  // Read the registered session projection without reaching into the engine's private handle.
+  const answered = usesAnsweredRoute ? service.ctx.sessionProjections?.stateOf(agent.session, 'compactionAnsweredRoute') : null
+  if (answered === undefined) fail('COMPACTION_BUDGET_ROUTE_INVALID')
+  const conversation = availableTarget(answered?.provider, answered?.model) ?? committed ?? options
   const config = service.config
   if (typeof config.summarizationProvider !== 'string' || typeof config.summarizationModel !== 'string'
     || !Array.isArray(config.modelPolicies)) fail('COMPACTION_BUDGET_CONFIG_INVALID')
@@ -131,7 +136,7 @@ function envelope(service: BudgetService, agent: BudgetAgent): Target & { maxTok
     override?.summarizationModel ?? config.summarizationModel)
   // Official summarizeWithLlm uses the present latest envelope (even when
   // unusable) before options. Do not silently reroute that invalid request.
-  const target = summary ?? (latest === undefined ? options : committed)
+  const target = summary ?? (usesAnsweredRoute ? conversation : latest === undefined ? options : committed)
   if (target === undefined) fail('COMPACTION_BUDGET_ROUTE_INVALID')
   return { ...target, maxTokens: integer(override?.maxTokens ?? config.maxTokens, 1, 'COMPACTION_BUDGET_CAP_INVALID') }
 }
@@ -387,7 +392,9 @@ function createOverlayProxy<T extends object>(base: T, overrides: Record<Propert
     get(_target, prop) {
       if (Object.hasOwn(overrides, prop)) return overrides[prop]
       const value = Reflect.get(base, prop, base)
-      return typeof value === 'function' ? value.bind(base) : value
+      // SDK registration handles are callable disposers with their own then().
+      // Binding one creates a new function and loses the handle awaited by the engine.
+      return typeof value === 'function' && typeof Reflect.get(value, 'then') !== 'function' ? value.bind(base) : value
     },
     has(_target, prop) {
       return Object.hasOwn(overrides, prop) || Reflect.has(base, prop)
@@ -487,6 +494,7 @@ export async function runBudgetSummary<Result extends BudgetSummaryResult>(
   agent: BudgetAgent,
   policy: BudgetPolicy,
   signal?: AbortSignal,
+  usesAnsweredRoute = false,
 ): Promise<Result> {
   signal?.throwIfAborted()
   if (policy.adaptiveBudget !== undefined && typeof policy.adaptiveBudget !== 'boolean') {
@@ -529,7 +537,7 @@ export async function runBudgetSummary<Result extends BudgetSummaryResult>(
     snapshot.timeoutMs)
 
   try {
-    const predicted = envelope(service, agent)
+    const predicted = envelope(service, agent, usesAnsweredRoute)
     const info = await service.ctx.llm.resolveModelInfo(predicted.provider, predicted.model, combinedSignal)
     combinedSignal.throwIfAborted()
     const window = integer(info.context?.contextWindow, 1, 'COMPACTION_BUDGET_WINDOW_INVALID')

@@ -48,6 +48,13 @@ export function assertVerifiedRuntimesAdmitted(runtimes, range){
  if(offenders.length>0)throw admissionError('VERIFIED_RUNTIME_OUT_OF_RANGE','engines.dsh "'+range+'" excludes recorded verified runtime(s) '+offenders.join(', ')+'; narrowing the admission range hides the suite row from the official loader');
  return true;
 }
+// A matrix run tests the same dev-SDK artifact on an explicitly named desktop.
+// The child still verifies this exact version against its own installed SDK.
+export function guiRuntimeFor(requested, artifactRange){
+ const version=requested===undefined?verifiedRuntime:requested;
+ assertVerifiedRuntimesAdmitted([version],artifactRange);
+ return version;
+}
 if(!verifiedRuntimes.includes(verifiedRuntime))throw Error('VERIFIED_RUNTIME_UNRECORDED: the installed dev runtime '+verifiedRuntime+' is not listed in packages/suite/package.json omnisurge.verifiedRuntimes');
 // Every importer (check-target, pack, build) now re-checks the pair at import time: a range narrowed without
 // dropping the recorded runtime fails here, not in the official loader where the symptom is a disabled row.

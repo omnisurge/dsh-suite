@@ -20,7 +20,8 @@ export { verifyInstalledSdkProof } from './compaction-budget-provenance.js';
 export const NAME = 'omnisurge-compaction-budget';
 export const inject = ['agentPresets', 'agents', 'pluginPackages', 'profileContext', 'settings'] as const;
 const MARKER = Symbol.for('omnisurge.compaction-budget.owner.v1');
-/** Actual macOS official 0.2.2-rc.5 prototype bytes; other shapes fail open. */
+const ANSWERED_SUMMARY_PIN = '3554bfe576defb0522e5674602c5c8539c79e97f8ebe67c25b0fc3e84e7b8d96';
+/** The other three method bodies are identical on both signed desktop builds. */
 export const METHOD_PINS = Object.freeze({
   summarize: 'ae745613f2a453b5beeb5de758b30c06bf7b8ff40498de404b7b63423f1cdb07',
   compactIfNeeded: 'e636f930c50bcb06d280923ff970acde8645921826d6ea6ce07a8a8301736d4d',
@@ -61,7 +62,7 @@ function liveRecord(service: object, owner: object): HookRecord | undefined {
     && sameDescriptor(ownSummary, record.installed) && sameDescriptor(ownRegion, record.installedRegion)
     ? record : undefined;
 }
-function shapeRefusal(service: object): string | undefined {
+function shapeRefusal(service: object, proof?: SdkProof): string | undefined {
   const ownSummary = Object.getOwnPropertyDescriptor(service, 'summarize');
   if (ownSummary !== undefined) return ownMarker(service, 'summarize') ? 'owned-elsewhere' : 'unsupported-own-summary';
   const ownRegion = Object.getOwnPropertyDescriptor(service, 'compactRegion');
@@ -72,7 +73,9 @@ function shapeRefusal(service: object): string | undefined {
   }
   for (const [name, expected] of Object.entries(METHOD_PINS)) {
     const descriptor = methodDescriptor(service, name);
-    if (descriptor === undefined || createHash('sha256').update(Function.prototype.toString.call(descriptor.value)).digest('hex') !== expected) {
+    const hash = descriptor && createHash('sha256').update(Function.prototype.toString.call(descriptor.value)).digest('hex');
+    if (name === 'summarize' && hash === ANSWERED_SUMMARY_PIN && (!proof || proof.usesAnsweredRoute)) continue;
+    if (hash !== expected || (name === 'summarize' && proof?.usesAnsweredRoute)) {
       return 'unsupported-method-pin';
     }
   }
@@ -226,7 +229,7 @@ export function installBudgetHook(service: object, owner: object, policy: Budget
       return { status: liveRecord(service, owner) ? 'already-owned' : 'owned-elsewhere' };
     }
     // Installation and status share the same no-side-effect admission oracle.
-    const refusal = shapeRefusal(service);
+    const refusal = shapeRefusal(service, proof);
     if (refusal !== undefined) return { status: refusal };
     const original = methodDescriptor(service, 'summarize')!;
     const originalRegion = methodDescriptor(service, 'compactRegion')!;
@@ -251,7 +254,7 @@ export function installBudgetHook(service: object, owner: object, policy: Budget
           this as Parameters<typeof runBudgetSummary>[0],
           original.value as Parameters<typeof runBudgetSummary>[1],
           input as Parameters<typeof runBudgetSummary>[2],
-          agent as Parameters<typeof runBudgetSummary>[3], policy, combined,
+          agent as Parameters<typeof runBudgetSummary>[3], policy, combined, proof.usesAnsweredRoute,
         );
         combined.throwIfAborted();
         return result;

@@ -1,6 +1,6 @@
 import type { Context } from "@deepseek-ai/cordis";
 import z from "@deepseek-ai/schemastery";
-import { createOAuthHttpHandler, OAUTH_PREFIX } from "./http.js";
+import { createOAuthHttpHandler, OAUTH_PREFIX, type OAuthHttpDependencies } from "./http.js";
 import { beginOAuthInteraction, cancelOAuthInteraction, cancelOAuthInteractionByKey, openSystemBrowser, submitOAuthCode, waitForOAuthResult } from "./oauth-interaction.js";
 
 export * from "./http.js";
@@ -42,18 +42,20 @@ export function apply(ctx: Context, config: Partial<LoginGatewayConfig> = {}): v
     const webServer = webCtx.get("webServer") as {
       register(route: { kind: string; path: string; handler: (req: never, res: never) => unknown }): () => void;
     };
+    const gateway: OAuthHttpDependencies = {
+      begin: (request) => beginOAuthInteraction(request, { openBrowser }),
+      submit: submitOAuthCode,
+      wait: waitForOAuthResult,
+      cancel: cancelOAuthInteraction,
+      cancelByKey: cancelOAuthInteractionByKey,
+    };
+    webCtx.provide('omnisurgeLoginGateway', gateway);
     webCtx.effect(
       () =>
         webServer.register({
           kind: "prefix",
           path: OAUTH_PREFIX,
-          handler: createOAuthHttpHandler({
-            begin: (request) => beginOAuthInteraction(request, { openBrowser }),
-            submit: submitOAuthCode,
-            wait: waitForOAuthResult,
-            cancel: cancelOAuthInteraction,
-            cancelByKey: cancelOAuthInteractionByKey,
-          }) as (req: never, res: never) => void,
+          handler: createOAuthHttpHandler(gateway) as (req: never, res: never) => void,
         }),
       "login-gateway.oauth",
     );

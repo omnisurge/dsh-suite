@@ -100,6 +100,6 @@ export function registerSettingsPluginCard(
   component: unknown,
   host?: SettingsCardHost,
 ): () => void {
-  const resolvedHost = host ?? readSettingsHost(ctx.root) ?? readSettingsHost(ctx) ?? officialPluginSlotHost;
+  const resolvedHost = host ?? ("root" in ctx ? readSettingsHost(ctx.root) : undefined) ?? readSettingsHost(ctx) ?? officialPluginSlotHost;
   return resolvedHost.register(ctx, spec, component);
 }

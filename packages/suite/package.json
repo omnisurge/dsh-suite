@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -298,6 +298,8 @@
     "lib/agent-teams-row.js",
     "lib/mcp-managed.d.ts",
     "lib/mcp-managed.js",
+    "lib/tool-catalog.d.ts",
+    "lib/tool-catalog.js",
     "lib/tool.d.ts",
     "lib/tool.js",
     "lib/typert.host.d.ts",
@@ -330,6 +332,10 @@
       {
         "version": "0.2.2-rc.5",
         "gateScope": "G1-G5 (isolated loopback native GUI)"
+      },
+      {
+        "version": "0.3.0-rc.1",
+        "gateScope": "G1-G5 (macOS arm64, isolated loopback native GUI)"
       }
     ],
     "note": "Runtimes this generation was actually exercised on. The Client compares the official boot manifest's release version against this list and reports anything else as unverified. Admission to load is a separate decision owned by engines.dsh (ADR-015, this repository's own decision log).",
@@ -341,14 +347,14 @@
         "win32",
         "linux"
       ],
-      "note": "Suite 0.5.5 stable release targets macOS DSH 0.2.2-rc.5; macOS isolated loopback native GUI G5 (verify:gui), real DSH 0.2.2-rc.5 GUI E2E lab, deployed 0.5.5-11 read-only upgrade probe, full release gate receipts, and public release records are recorded in docs/evidence/release-0.5.5.md. Windows/Linux G6b remain unverified; NAS execution is frozen by ADR-048. Earlier 0.5.5-1..0.5.5-11, 0.5.4, 0.5.3, 0.5.2, 0.5.1, 0.5.0, 0.4.0 and rc.3 results are historical only."
+      "note": "N-1 macOS verification is recorded in ADR-158. The published 0.5.5 release and earlier iterations retain their original evidence. Windows and Linux remain unverified. NAS execution is frozen by ADR-048."
     }
   },
   "dependencies": {
     "zod": "4.4.3"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis": "4.1.0 || 4.2.0",
     "@deepseek-ai/dsh-api-gateway": ">=0.2.0-rc.2 <1.0.0",
     "@deepseek-ai/dsh-app-boot": ">=0.2.0-rc.2 <1.0.0",
     "@deepseek-ai/dsh-credentials": ">=0.2.0-rc.2 <1.0.0",
@@ -356,7 +362,7 @@
     "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <1.0.0",
     "@deepseek-ai/dsh-typert-protocol": ">=0.2.0-rc.2 <1.0.0",
     "@deepseek-ai/dsh-web": ">=0.2.0-rc.2 <1.0.0",
-    "@deepseek-ai/schemastery": "3.19.0"
+    "@deepseek-ai/schemastery": "3.19.0 || 3.20.0"
   },
   "engines": {
     "dsh": ">=0.2.0-rc.2 <1.0.0"

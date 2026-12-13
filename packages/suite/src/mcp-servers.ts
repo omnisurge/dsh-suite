@@ -153,7 +153,7 @@ export interface LoaderEntryLike {
 }
 export interface LoaderLike{entries():Iterable<LoaderEntryLike>;}
 export interface ToolSchemaLike{name?:string;}
-export interface ToolsLike{schemas():readonly ToolSchemaLike[];}
+export type ToolsLike={schemas():readonly ToolSchemaLike[]}|{getAll():readonly ToolSchemaLike[]};
 
 export interface McpServerContext {
  loader:LoaderLike|undefined;
@@ -284,7 +284,7 @@ function toolCountOf(toolNames:readonly string[],serverName:string):number {
 function toolNamesOf(tools:ToolsLike|undefined):string[] {
  const names:string[]=[];
  if(!tools)return names;
- for(const schema of tools.schemas()){
+ for(const schema of 'getAll' in tools?tools.getAll():tools.schemas()){
   const name=schema?.name;
   if(typeof name==='string')names.push(name);
  }
@@ -595,7 +595,8 @@ export async function probeMcpServer(ctx:McpServerContext,rowId:string):Promise<
    :'this row has no control plane this process can ask (no adapter, no loopback, or a non-HTTP transport)';
   throw new RemoteError('mcp/probe-unavailable','MCP_PROBE_UNAVAILABLE: '+detail,{});
  }
- const runtime=await availability.reader(clientPackage,name,'probe');
+ // The in-process client can still be negotiating after the page's probe deadline.
+ const runtime=await withDeadline(availability.reader(clientPackage,name,'probe'),RUNTIME_TIMEOUT_MS);
  return {rowId,name,runtime:runtime===null?null:normalizeRuntime(runtime)};
 }
 /** MCP 写锁的归属事实：pid 定位进程、start 区分同一 pid 的新进程（PID 复用）、time/ttl 说明锁龄。

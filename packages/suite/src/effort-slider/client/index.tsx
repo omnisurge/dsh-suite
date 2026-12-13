@@ -49,6 +49,7 @@ import {
   isOfficialModelEntry,
   MODEL_LABEL_SLOT,
   MODEL_OPTIONS_SLOT,
+  MODEL_PANE_SLOT,
   MODEL_SLOT,
   orderSlotEntries,
 } from './slot-host.js'
@@ -1417,6 +1418,9 @@ interface ModelSeatProps {
   readonly bind: () => ModelDirectory | undefined
   readonly loadCatalog: () => Promise<{ groups: readonly CatalogGroup[]; error?: string }>
   readonly selectRemote: (selection: ModelSelection) => Promise<{ ok: boolean; error?: string }>
+  /** Mount hooks consumed by the official menu when it supports detail panes. */
+  readonly useMobile?: () => boolean
+  readonly useDocumentPortal?: () => React.FC<{ readonly children?: ReactNode }>
   /** Standard session projection/hook face supplied by the slot runtime. */
   readonly useProjection?: (name: 'agentTeam' | 'modelSelection') => { readonly enabled?: boolean; readonly lastUsed?: unknown } | undefined
   readonly useSession?: (selector: (snapshot: { readonly subagent?: unknown; readonly blank?: boolean; readonly promptAttempted?: boolean; readonly running?: boolean }) => unknown) => unknown
@@ -1963,9 +1967,9 @@ type WorkModelReadyProps = {
   readonly slotHost?: SlotHost
   /** Effort slider copy seat; the official slot runtime supplies it from the locale namespace. */
   readonly t?: EffortSliderTranslate
-} & Pick<ModelSeatProps, 'useProjection' | 'useSession' | 'useSessions' | 'teamMode' | 'selectTeamMode' | 'seatRegistry'>
+} & Pick<ModelSeatProps, 'useMobile' | 'useDocumentPortal' | 'useProjection' | 'useSession' | 'useSessions' | 'teamMode' | 'selectTeamMode' | 'seatRegistry'>
 
-type RenderSlotOptions = { readonly fallback?: ReactNode }
+type RenderSlotOptions = { readonly entryKey?: string; readonly fallback?: ReactNode }
 
 type SlotStandardProps = {
   readonly sessionId: SessionId
@@ -2090,7 +2094,8 @@ function OfficialSeatBoundary(props: OfficialSeatBoundaryProps): ReactNode {
   return <Boundary {...props} />
 }
 
-function OfficialModelSeat({ controller, sessionId, locked, slotHost, useProjection, useSession, useSessions, teamMode, selectTeamMode, seatRegistry, t }: WorkModelReadyProps & { readonly slotHost: SlotHost }) {
+function OfficialModelSeat(props: WorkModelReadyProps & { readonly slotHost: SlotHost }) {
+  const { controller, sessionId, slotHost } = props
   const entries = useSlotEntries(slotHost, MODEL_SLOT, false)
   const official = entries.find(isOfficialModelEntry)
   const state = useSyncExternalStore(
@@ -2104,27 +2109,16 @@ function OfficialModelSeat({ controller, sessionId, locked, slotHost, useProject
   // resolvable selection exists. Keep the existing full menu in that state so
   // the Team switch remains reachable; the official entry takes over as soon
   // as the current model is present in the loaded catalog.
-  const fallback = <FallbackWorkModelReady controller={controller} sessionId={sessionId} locked={locked} slotHost={slotHost} useProjection={useProjection} useSession={useSession} useSessions={useSessions} teamMode={teamMode} selectTeamMode={selectTeamMode} seatRegistry={seatRegistry} t={t} />
+  const fallback = <FallbackWorkModelReady {...props} />
   if (official === undefined || !currentChoice) return fallback
   return (
     <OfficialSeatBoundary key={String(official.options.id ?? official.locale ?? 'model') + ':' + String(sessionId)} fallback={fallback} resetKey={official}>
-      <OfficialModelSeatBody
-        entry={official}
-        controller={controller}
-        sessionId={sessionId}
-        locked={locked}
-        slotHost={slotHost}
-        useProjection={useProjection}
-        useSession={useSession}
-        useSessions={useSessions}
-        seatRegistry={seatRegistry}
-        t={t}
-      />
+      <OfficialModelSeatBody {...props} entry={official} />
     </OfficialSeatBoundary>
   )
 }
 
-function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost, useProjection, useSession, useSessions, seatRegistry, t: seatT }: WorkModelReadyProps & { readonly entry: SlotEntry; readonly slotHost: SlotHost }) {
+function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost, useMobile, useDocumentPortal, useProjection, useSession, useSessions, seatRegistry, t: seatT }: WorkModelReadyProps & { readonly entry: SlotEntry; readonly slotHost: SlotHost }) {
   const original = controller.store
   const originalState = useSyncExternalStore(
     (notify) => original.subscribe(notify),
@@ -2179,6 +2173,7 @@ function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost,
   )
   const labelEntries = useSlotEntries(slotHost, MODEL_LABEL_SLOT, true)
   const optionEntries = useSlotEntries(slotHost, MODEL_OPTIONS_SLOT, true)
+  const paneEntries = useSlotEntries(entry.children?.[MODEL_PANE_SLOT] ? slotHost : undefined, MODEL_PANE_SLOT, true)
   const standard = React.useMemo<SlotStandardProps>(() => ({
     sessionId,
     useProjection: useProjection ?? fallbackProjection,
@@ -2197,8 +2192,8 @@ function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost,
   const modelProj = (useProjection ?? fallbackProjection)('modelSelection')
   const effectiveHasHistory = Boolean(sessionHasHistory || summaryHasHistory || (modelProj && modelProj.lastUsed != null))
   const renderSlot = useCallback((key: string, owner?: Record<string, unknown>, opts?: RenderSlotOptions): ReactNode => {
-    if (key === MODEL_LABEL_SLOT) {
-      const entry = labelEntries[0]
+    if (key === MODEL_LABEL_SLOT || key === MODEL_PANE_SLOT) {
+      const entry = key === MODEL_LABEL_SLOT ? labelEntries[0] : paneEntries.find(item => item.options.key === opts?.entryKey)
       return entry === undefined
         ? (opts?.fallback ?? null)
         : renderSlotEntry(entry, sessionId, owner ?? {}, slotHost, standard)
@@ -2207,7 +2202,7 @@ function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost,
       return renderSlotEntries(optionEntries, sessionId, owner ?? {}, slotHost, standard)
     }
     return opts?.fallback ?? null
-  }, [labelEntries, optionEntries, sessionId, slotHost, standard])
+  }, [labelEntries, optionEntries, paneEntries, sessionId, slotHost, standard])
   const select = useCallback(async (selection: ModelSelection) => {
     const state = original.getSnapshot()
     const group = state.groups.find((candidate) => candidate.id === selection.provider)
@@ -2297,6 +2292,8 @@ function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost,
     select,
     resolveText,
     t,
+    useMobile,
+    useDocumentPortal,
     renderSlot,
   })
 }

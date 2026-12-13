@@ -5,7 +5,7 @@
  * Stale-grant 401 on startup may still start OAuth. Not a settings.plugin.item card.
  */
 import { Client, StreamableHTTPClientTransport, auth, UnauthorizedError } from "@modelcontextprotocol/client";
-import type { Context } from "@deepseek-ai/cordis";
+import { Context } from "@deepseek-ai/cordis";
 // Type-only imports of the official seams this client binds at runtime: they put each package's Context
 // augmentation in the program (ctx.tools / ctx.credentials / ctx.systemPrompt) without a runtime import.
 // Never redeclare those services here: an ambient `declare module` in a non-module file *replaces* the
@@ -152,17 +152,21 @@ async function apply(ctx: Context, config: Config): Promise<void> {
   // listener may bind after this plugin starts). No port is guessed — a missing or unbound web server
   // disables login with a readable reason instead of pointing the gateway at an invented address.
   const gateway = (): LoginGatewayAvailability =>
-    gatewayAvailability((ctx.get("webServer") as OriginSource | undefined) ?? undefined);
+    gatewayAvailability(ctx.get("webServer") as OriginSource | undefined,
+      ctx.get("omnisurgeLoginGateway") as import('./gateway.js').GatewayClient['direct']);
   const cancelInteraction = async (): Promise<void> => {
     const availability = gateway();
     if (availability.ok) await cancelOAuthViaGateway(interactionKey, availability.client);
   };
 
   ctx.effect(() => {
-    let names = activeServerNames.get(ctx.root);
+    // Cordis 4.2 exposes the shared root through Context.root (a symbol).
+    const rootKey = Reflect.get(Context, "root") ?? "root";
+    const root = Reflect.get(ctx, rootKey);
+    let names = activeServerNames.get(root);
     if (!names) {
       names = new Set();
-      activeServerNames.set(ctx.root, names);
+      activeServerNames.set(root, names);
     }
     if (names.has(config.serverName)) {
       throw new Error(
@@ -746,6 +750,10 @@ async function apply(ctx: Context, config: Config): Promise<void> {
     // (`src/clients/web-server.ts`), and a second `declare module` for the same service would conflict.
     const webServer = (webCtx as unknown as { webServer?: WebServerLike }).webServer;
     if (webServer === undefined) return;
+    webCtx.on('omnisurge/mcp-runtime', (kind, server, action) => {
+      if (kind !== HTTP_PREFIX || server !== config.serverName) return undefined;
+      return action === 'status' ? runtime.getStatus() : runtime.probe();
+    });
     const prefix = controlPlanePrefix(config.serverName);
     webCtx.effect(
       () =>

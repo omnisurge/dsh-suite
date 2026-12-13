@@ -2,6 +2,7 @@ import type {Context} from '@deepseek-ai/cordis';
 import {Remote,TypertRemoteService} from '@deepseek-ai/dsh-typert-protocol';
 import {createAcpLeadService,type AcpLeadService} from './acp-lead-service.js';
 import {createAcpService,type AcpCredentialProviderLike,type AcpService} from './acp-service.js';
+import {withBridgeCatalog} from './acp-mcp-bridge.js';
 import {registerAcpTools} from './acp-tools.js';
 import {
  ACP_LEAD_PROVIDER,
@@ -55,15 +56,16 @@ export class AcpHost extends TypertRemoteService {
 
  constructor(ctx:Context){
   super(ctx,'omnisurgeAcp');
+  const bridgeCtx=withBridgeCatalog(ctx);
   this.acpService=createAcpService({
-   ctx,
+   ctx:bridgeCtx,
    profileDir:()=>this.profileDir(),
    credentials:()=>ctx.get('credentials') as AcpCredentialProviderLike|undefined,
    knownMcpServers:()=>this.knownMcpServerNames(),
    onCliMutated:agentId=>this.acpLeadService.invalidateAgentConnections(agentId),
   });
   this.acpLeadService=createAcpLeadService({
-   ctx,
+   ctx:bridgeCtx,
    store:this.acpService.store,
    credentials:()=>ctx.get('credentials') as AcpCredentialProviderLike|undefined,
    knownMcpServers:()=>this.knownMcpServerNames(),

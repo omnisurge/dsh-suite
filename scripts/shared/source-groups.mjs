@@ -193,6 +193,7 @@ export const GROUP={
   'compaction-budget-status.ts':'shared',
   'compaction-guard.ts':'host',
   'tar.ts':'host',
+  'tool-catalog.ts':'host',
   'tool.ts':'host',
   'upgrade.ts':'host',
 };
