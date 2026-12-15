@@ -7,6 +7,7 @@ import {REQUIRED_CAPABILITIES} from '../shared/build-protocol.mjs';
 import {verifiedRuntimes} from '../shared/target-runtime.mjs';
 import {installTypertArtifacts} from '../shared/typert-artifacts.mjs';
 import {buildManagementClient} from './build-management-client.mjs';
+import {buildOmniDesign} from './build-omnidesign.mjs';
 import {build as esbuild} from 'esbuild';
 import {SUITE_DEVELOPMENT_PROTOCOL} from '../shared/build-protocol.mjs';
 const repository=fileURLToPath(new URL('../../', import.meta.url));
@@ -47,7 +48,7 @@ export async function buildSuite(root,state,env,signal){
   await run(process.execPath,[createRequire(join(root,'package.json')).resolve('typescript/bin/tsc'),'-p',join(business,'tsconfig.json'),'--outDir',lib],{cwd:root,env:compilerEnv,signal});
   // Every owned Client source is checked, not only the entry: the carried module's sources are what the
   // entry imports, and an esbuild failure is a worse diagnostic than the syntax error itself.
-  await Promise.all(['client.js','suite/locale.js','suite/upgrade-flow.js','suite/capability-overview.js','suite/diagnostics-redact.js','shared/client-copy.js','shared/client-remote.js','shared/DiagnosticDisclosure.js','shared/approval-composer.js','search/client.js','search/client-flow.js','tools/client.js','tools/locale.js','tools/skills-tab.js','tools/mcp-tab.js','tools/ssh-tab.js','tools/client-format.js','tools/oauth-control.js','secret-input/locale.js','secret-input/panel.js','secret-input/client.js','acp/event-projection.js','acp/locale.js','acp/task-card-node.js','acp/settings-card.js','acp/client.js','appearance/locale.js','appearance/client.js','teams/client.js','teams/notes-editor.js','teams/notes-approval.js','compaction-budget/client.js'].map(name=>run(process.execPath,['--check',join(business,'src',name)],{cwd:root,env:compilerEnv,signal})));
+  await Promise.all(['client.js','suite/locale.js','suite/upgrade-flow.js','suite/capability-overview.js','suite/diagnostics-redact.js','shared/client-copy.js','shared/client-remote.js','shared/DiagnosticDisclosure.js','shared/approval-composer.js','search/client.js','search/client-flow.js','tools/client.js','tools/locale.js','tools/skills-tab.js','tools/mcp-tab.js','tools/ssh-tab.js','tools/client-format.js','tools/oauth-control.js','secret-input/locale.js','secret-input/panel.js','secret-input/client.js','acp/event-projection.js','acp/locale.js','acp/task-card-node.js','acp/settings-card.js','acp/client.js','appearance/locale.js','appearance/client.js','connectors/locale.js','connectors/model.js','connectors/detail-view.js','connectors/client.js','teams/client.js','teams/notes-editor.js','teams/notes-approval.js','compaction-budget/client.js'].map(name=>run(process.execPath,['--check',join(business,'src',name)],{cwd:root,env:compilerEnv,signal})));
   // The loaded manager freezes a generated projection of the one canonical source.
   // Host modules that carry a third-party library are bundled in place: the profile loader resolves
   // '@deepseek-ai/*' for plugins but not arbitrary packages, and the Suite ships no runtime dependencies
@@ -78,16 +79,22 @@ export async function buildSuite(root,state,env,signal){
   }));
   await writeFile(join(lib,'build-protocol.js'),await readFile(join(root,'scripts/shared/build-protocol.mjs')));
   await writeFile(join(lib,'build-protocol.d.ts'),await readFile(join(business,'src/build-protocol.d.ts')));
-  await installTypertArtifacts(root,lib,'suite');await buildManagementClient(root,lib,'suite');
   // The Suite is the only profile-level package, so the declared component's Host plugin is bundled
   // into the Suite's own export map: the inserted row resolves inside the Suite. The official
   // installer refuses insert-only packages, and Node resolution never enters a nested node_modules,
   // so a second profile dependency cannot be the answer.
   const suiteManifest=JSON.parse(await readFile(join(root,'packages/suite/package.json'),'utf8'));
+  await installTypertArtifacts(root,lib,'suite');
+  await buildOmniDesign(root,lib,suiteManifest);
+  await buildManagementClient(root,lib,'suite');
   const bundled=await esbuild({entryPoints:[join(root,'packages/suite/src/searxng.ts')],bundle:true,write:false,format:'esm',platform:'node',target:'node22',legalComments:'none',logLevel:'silent',external:['@deepseek-ai/*','node:*']});
   // The carried bundles' sources are part of this generation's identity even though the bundles themselves
   // are written below (ADR-033 / task-37): the receipt stays a function of its inputs, never of itself.
   const carriedInputs=await carriedBundleInputs(join(business,'src/clients'));
+  // artifactRevisions hashes .js files. Include the preview and compiler assets loaded by this Host too.
+  for(const file of ['omnidesign.html','omnidesign-react.cjs','omnidesign-esbuild.cjs','omnidesign-esbuild-runner.cjs','esbuild.wasm']){
+   carriedInputs.push([file,await readFile(join(lib,file))]);
+  }
   const suiteRevisions=await artifactRevisions(lib,await readFile(join(lib,'client.js'),'utf8'),carriedInputs);
   const stamp=text=>text
    .replaceAll('__OMNISURGE_PACKAGE_VERSION__',suiteManifest.version)
@@ -104,7 +111,7 @@ export async function buildSuite(root,state,env,signal){
   if(/__OMNISURGE_[A-Z_]+__/.test(stampedComponent))throw Error('UNSTAMPED_COMPONENT_BUNDLE: the Suite-side module bundle still carries a build placeholder');
   await writeFile(join(lib,'searxng.js'),stampedComponent);
   // ADR-102: module-owned read-only effect probes advertise the bytes loaded, not the package on disk.
-  for(const name of ['compaction-budget.js','compaction-guard.js','secret-input.js','ssh.js','acp.js','multimodal.js','effort-slider.js','skills-mcp.js','agent-teams.js','appearance.js']){
+  for(const name of ['compaction-budget.js','compaction-guard.js','secret-input.js','ssh.js','acp.js','multimodal.js','effort-slider.js','skills-mcp.js','agent-teams.js','appearance.js','omnidesign.js']){
    const output=stamp(await readFile(join(lib,name),'utf8'));
    if(/__OMNISURGE_[A-Z_]+__/.test(output))throw Error('UNSTAMPED_COMPONENT_BUNDLE: '+name);
    await writeFile(join(lib,name),output);

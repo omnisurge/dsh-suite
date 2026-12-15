@@ -13,7 +13,17 @@ export const CAPABILITY_REGISTRY_SERVICE = 'omnisurgeCapabilityRegistry';
 /** Fallback internal plumbing set for snapshots that predate the explicit `internal` boolean. */
 const INTERNAL_COMPONENTS = new Set(['login-gateway']);
 
-/** Canonical 10 user-facing Suite capability descriptors (ADR-151 D2). */
+export const OMNIDESIGN_CAPABILITY = Object.freeze({
+  id: 'omnidesign',
+  order: 100,
+  titleKey: 'capOmniDesignTitle',
+  entry(translate, component) {
+    if (component.legacyEnabled === true) return translate('capOmniDesignLegacy');
+    return translate(component.state === 'ready' ? 'capOmniDesignEntry' : 'capOmniDesignEnable');
+  },
+});
+
+/** Canonical user-facing Suite capability descriptors (ADR-151 D2). */
 export const BUILTIN_CAPABILITIES = Object.freeze([
   Object.freeze({id: 'web-search-searxng', order: 10, titleKey: 'capSearchTitle', entryKey: 'capSearchEntry'}),
   Object.freeze({id: 'skills-mcp', order: 20, titleKey: 'capToolsTitle', entryKey: 'capToolsEntry', badgeKey: 'capBadgeReady', tone: 'ok'}),
@@ -31,6 +41,7 @@ export const BUILTIN_CAPABILITIES = Object.freeze([
   Object.freeze({id: 'effort-slider', order: 80, titleKey: 'capEffortTitle', entryKey: 'capEffortEntry', badgeKey: 'capBadgeReady', tone: 'ok'}),
   Object.freeze({id: 'appearance', order: 85, titleKey: 'capAppearanceTitle', entryKey: 'capAppearanceEntry', badgeKey: 'capBadgeReady', tone: 'ok'}),
   Object.freeze({id: 'compaction-budget', order: 90, titleKey: 'capBudgetTitle', entryKey: 'capBudgetEntry'}),
+  OMNIDESIGN_CAPABILITY,
 ]);
 
 export const CAPABILITY_COUNT = BUILTIN_CAPABILITIES.length;
@@ -160,9 +171,9 @@ export function visibleCapabilityComponents(componentsList) {
   );
 }
 
-function resolveText(value, key, translate, fallback) {
+function resolveText(value, key, translate, fallback, component) {
   if (typeof key === 'string' && key.length > 0) return translate(key);
-  if (typeof value === 'function') return String(value(translate));
+  if (typeof value === 'function') return String(value(translate, component));
   if (typeof value === 'string' && value.length > 0) return value;
   return fallback;
 }
@@ -196,7 +207,7 @@ export function buildCapabilityOverview(componentsList, translate, multimodal = 
       rows.push({
         id: component.id,
         title: resolveText(descriptor.title, descriptor.titleKey, translate, String(component.display?.en ?? component.display?.zh ?? component.id)),
-        entry: resolveText(descriptor.entry, descriptor.entryKey, translate, translate('componentsWhere')),
+        entry: resolveText(descriptor.entry, descriptor.entryKey, translate, translate('componentsWhere'), component),
         badge: translate(badgeKey),
         tone,
         description: component.state === 'config-only' ? translate('capConfigOnlyNote') : resolved?.description,

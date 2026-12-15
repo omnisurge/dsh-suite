@@ -77,9 +77,9 @@ docker run -d --name searxng -p 8081:8080 \\
 /** Registrar of a runtime skill. The official skill service exposes \`register\` for borrowed
  * definitions, so the Suite never writes into the user's own skill directory. */
 export interface SkillRegistrar {
- register?(skill:{name:string;description:string;content:string}):unknown;
+ register?(skill:{name:string;description:string;content:string;source:'runtime'}):unknown;
 }
 
 export function registerWebSetupSkill(skills:SkillRegistrar):void{
- skills.register?.({name:SKILL_NAME,description:SKILL_DESCRIPTION,content:SKILL_CONTENT});
+ skills.register?.({name:SKILL_NAME,description:SKILL_DESCRIPTION,content:SKILL_CONTENT,source:'runtime'});
 }

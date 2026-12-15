@@ -15,6 +15,8 @@ export interface SettingsCardProps {
   readonly badge?: ReactNode;
   /** Match suite plugin cards: header toggles body. Default false. */
   readonly collapsible?: boolean;
+  /** Hide the description and its reserved line in a collapsible header. */
+  readonly compactHeader?: boolean;
   /** Only used when collapsible. Default true. */
   readonly defaultOpen?: boolean;
   /** Controlled open state when collapsible. */
@@ -112,6 +114,7 @@ export function SettingsCard(props: SettingsCardProps) {
     <button
       type="button"
       className="omni-ui-cardHeader"
+      data-compact={props.compactHeader ? "true" : undefined}
       data-testid={props.toggleTestId}
       aria-expanded={isOpen}
       aria-controls={hasBody || hasFooter ? bodyId : undefined}

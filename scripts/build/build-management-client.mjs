@@ -1,6 +1,6 @@
 import {build} from 'esbuild';
 import {readFile,writeFile} from 'node:fs/promises';
-import {existsSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 /**
  * Absolute path of the UI library entry.
@@ -19,6 +19,43 @@ export function libraryEntry(root){
  }
 }
 import {join} from 'node:path';
+
+// A development fixture copies only the Suite project. Locate its enclosing checkout as for the UI library.
+export function omniDesignRoot(root) {
+  for (let dir = resolve(root); ; dir = dirname(dir)) {
+    const candidate = join(dir, 'packages/omnidesign');
+    if (existsSync(join(candidate, 'src/adapters/dsh/host.ts'))) return candidate;
+    if (dir === dirname(dir)) throw Error('OMNIDESIGN_BUILD_INPUT_MISSING: packages/omnidesign');
+  }
+}
+
+// The independent plugin can remain installed. Project its Cordis key and the Remote wire name together.
+export function suiteDesignSource(source) {
+  const projected = source.replaceAll(/\bomnisurgeOmniDesign\b/g, 'omnisurgeSuiteOmniDesign');
+  if (projected === source) throw Error('OMNIDESIGN_NAMESPACE_MISSING');
+  return projected;
+}
+
+export const suiteDesignAdapter = {
+  name: 'omnidesign-suite-namespace',
+  setup(builder) {
+    builder.onLoad({filter: /[/\\]adapters[/\\]dsh[/\\](host[.]ts|client[.]js)$/}, async ({path}) => ({
+      contents: suiteDesignSource(await readFile(path, 'utf8')),
+      loader: path.endsWith('.ts') ? 'ts' : 'js',
+    }));
+  },
+};
+
+export function omniDesignClientOptions(root, lib) {
+  return {
+    plugins: [suiteDesignAdapter],
+    alias: {
+      '@omnisurge/omnidesign-client': join(omniDesignRoot(root), 'src/adapters/dsh/client.js'),
+      '__OMNIDESIGN_TYPERT_REMOTE__': resolve(lib, 'omnidesign.remote-client.js'),
+    },
+    define: {__OMNIDESIGN_STAGE_HTML__: JSON.stringify(readFileSync(join(lib, 'omnidesign.html'), 'utf8'))},
+  };
+}
 
 /**
  * Owned Client build in the official module-loader shape: the emitted file is a single
@@ -48,12 +85,13 @@ export async function buildManagementClient(root,output,folder='suite'){
  // self-service flow. The import is emitted at the top of the module, the marker inside the body becomes
  // its binding, and the flow is only a capability because it is really here.
  const contents=source.replace(anchor,imported);
+ const design=omniDesignClientOptions(root,output);
  const packageName=JSON.parse(await readFile(join(root,'packages',folder,'package.json'),'utf8')).name;
  const result=await build({stdin:{contents,resolveDir:join(root,'packages',folder),sourcefile:'suite-development-client.js'},bundle:true,write:false,format:'cjs',platform:'browser',target:'es2022',minify:true,legalComments:'none',metafile:true,external:['react','react/jsx-runtime','react-dom','react-dom/client'],
   // The UI library is this repository's own build-time package (ADR-028): resolve it by path so an
   // isolated copy without package-manager links compiles exactly like a linked checkout. A fixture that
   // copies only the owned targets still compiles the same library bytes from this repository.
-  alias:{'@omnisurge/dsh-ui':libraryEntry(root)}});
+  ...design,alias:{'@omnisurge/dsh-ui':libraryEntry(root),...design.alias}});
  for(const input of Object.keys(result.metafile.inputs)){
   // One deliberate leaf exception: the generated Remote artifact imports the protocol's pure factory
   // (createTypertRemoteInfo) because that is the 0.2.1 emission contract. The leaf has no runtime

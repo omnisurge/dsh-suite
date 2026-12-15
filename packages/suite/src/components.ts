@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import type {ComponentDefinition, ComponentStatus,ComponentEffectSnapshot} from './types.js';
 
 export const SUITE_PACKAGE='@omnisurge/dsh-suite';
+export const LEGACY_DESIGN='@omnisurge/dsh-plugin-omnidesign';
 type Manager=Pick<PluginManager,'listBundles'|'listPlugins'|'setPluginEnabled'|'setBundleEnabled'>;
 /** What the running component modules actually advertise. Injected by the Host entry so this module
  * stays a pure consumer of official inventory plus declared probes. */
@@ -120,6 +121,11 @@ export class ComponentInventory {
   if(rows.length!==1||owners.length!==1||rows[0].entryId!==owners[0].entryId||owners[0].patchId!==definition.rowId)return {...base,diagnostic:'COMPONENT_OWNER_CONFLICT'};
   const owner=owners[0];
   base.rowEnabled=owner.enabled;
+  if(definition.id==='omnidesign'){
+   const legacyEnabled=plugins.some(row=>row.moduleName===LEGACY_DESIGN&&row.enabled);
+   Object.assign(base,{legacyEnabled});
+   if(owner.enabled&&(legacyEnabled||loadedVersion===null))return {...base,state:'unconfirmed',nextAction:'check-runtime',diagnostic:legacyEnabled?'OMNIDESIGN_LEGACY_ENABLED':'COMPONENT_RUNTIME_UNCONFIRMED'};
+  }
   // Enabling and disabling a row is the official switch's fact, never this page's: the card only says
   // what the single remaining user action is.
   if(!owner.enabled)return {...base,state:'disabled',nextAction:'enable-row',diagnostic:'COMPONENT_ROW_DISABLED'};

@@ -91,17 +91,19 @@ const V2_CLIENTS:ReadonlySet<string>=new Set([V2_CLIENT,SUITE_V2_CLIENT]);
 const LEGACY_TO_SUITE:Readonly<Record<string,string>>=Object.freeze({[V2_CLIENT]:SUITE_V2_CLIENT,[OAUTH_CLIENT]:SUITE_OAUTH_CLIENT});
 /** The official client: initialize only, so its rows are v1 and it has no status endpoint. */
 export const OFFICIAL_CLIENT='@deepseek-ai/dsh-mcp-client';
+/** Official 0.3.0-rc.1 connectors/mcp-manager server row: owned exclusively by remote.connectors, never edited by legacy patch writes. */
+export const OFFICIAL_SERVER_ROW='@deepseek-ai/dsh-mcp-manager/server';
 /** ADR-033 D4: which layer provides a row's client. Derived from the same constants the adapter table and the
  * one adapter table, so the page never keeps its own package-name list. */
 export function clientSourceOf(clientPackage:string):McpServerEntry['clientSource']{
- if(clientPackage===OFFICIAL_CLIENT)return 'official';
+ if(clientPackage===OFFICIAL_CLIENT||clientPackage===OFFICIAL_SERVER_ROW)return 'official';
  if(LEGACY_TO_SUITE[clientPackage]!==undefined)return 'external-legacy';
  if(clientPackage===SUITE_V2_CLIENT||clientPackage===SUITE_OAUTH_CLIENT)return 'suite';
  return 'unknown';
 }
-/** ADR-126 D1: in-place profile patch writes apply to Suite-owned and local official-client rows;
- * historical external packages and unknown clients remain read-only. */
-const isEditablePatchSource=(clientSource:McpServerEntry['clientSource']):boolean=>clientSource==='suite'||clientSource==='official';
+/** ADR-126 D1 / ADR-161: in-place profile patch writes apply to Suite-owned and local official-client rows;
+ * official connectors server rows (`@deepseek-ai/dsh-mcp-manager/server`), historical external packages, and unknown clients remain read-only here. */
+const isEditablePatchSource=(clientPackage:string,clientSource:McpServerEntry['clientSource']):boolean=>clientSource==='suite'||clientPackage===OFFICIAL_CLIENT;
 /** A reader answers the client plugin's own raw body. `mcp-servers` is the only place it becomes the public
  * type; `normalizeRuntime` stays idempotent so a caller that passes a normalized value back cannot lose its
  * state (the double-normalization bug G5 found, ADR-030 D2). */
@@ -406,8 +408,8 @@ export async function readMcpServers(ctx:McpServerContext):Promise<McpServerCata
   const env=config.env;
   const state=stateOf(entry);
   // ADR-126 D1: when official manager is present, local profile patch rows for Suite clients or
-  // @deepseek-ai/dsh-mcp-client are editable in-place; bundle-provided and legacy/unknown rows stay read-only.
-  const editable=authority==='official'&&profileRow!==undefined&&isEditablePatchSource(clientSource);
+  // @deepseek-ai/dsh-mcp-client are editable in-place; official connectors server rows, bundle-provided and legacy/unknown rows stay read-only.
+  const editable=authority==='official'&&profileRow!==undefined&&isEditablePatchSource(clientPackage,clientSource);
   servers.push({
    name,
    transport,
@@ -444,7 +446,7 @@ export async function readMcpServers(ctx:McpServerContext):Promise<McpServerCata
   // A patch row the Loader has no entry for is either switched off or not mounted yet: neither has a live
   // client, so neither may offer a check (ADR-031 D3).
   const state:McpServerState=row.disabled?'disabled':'pending';
-  const editable=authority==='official'&&isEditablePatchSource(clientSource);
+  const editable=authority==='official'&&isEditablePatchSource(clientPackage,clientSource);
   servers.push({
    name,
    transport:transportOf(row.config)??'streamable-http',
@@ -1070,8 +1072,9 @@ export async function updateMcpServer(ctx:McpServerContext,rowId:string,draft:Mc
   const rows=insertRows(doc);
   const row=rows.find(item=>item.rowId===rowId);
   if(!row)throw new RemoteError('mcp/server-not-editable','MCP_SERVER_NOT_EDITABLE: this row is not owned by the profile patch',{});
-  const clientSource=clientSourceOf(row.packageName??'');
-  if(!isEditablePatchSource(clientSource))throw externalRow();
+  const clientPackage=row.packageName??'';
+  const clientSource=clientSourceOf(clientPackage);
+  if(!isEditablePatchSource(clientPackage,clientSource))throw externalRow();
   const kind=kindOf(row.packageName??'');
   const {name,config}=updateConfig(draft,row,kind);
   // Same semantic as the add path (AGENTS §8.3): a row loaded by an adapter client only speaks streamable-http,
@@ -1165,7 +1168,7 @@ export async function setMcpServerEnabled(ctx:McpServerContext,rowId:string,enab
   // the row id: that would let a non-MCP plugin row be written as disabled. A loaded non-official MCP client
   // row is bundle-provided and may use the row-level override; its config remains read-only elsewhere.
   const clientPackage=typeof entry.options.name==='string'?entry.options.name:'';
-  if(clientPackage===OFFICIAL_CLIENT)throw managedMissing();
+  if(clientPackage===OFFICIAL_CLIENT||clientPackage===OFFICIAL_SERVER_ROW)throw managedMissing();
   if(clientSourceOf(clientPackage)!=='suite')throw externalRow();
   const name=serverNameOf(entry);
   if(name===null)throw new RemoteError('mcp/server-not-editable','MCP_SERVER_NOT_EDITABLE: this loaded row is not an MCP server',{});
@@ -1245,9 +1248,10 @@ export async function removeMcpServer(ctx:McpServerContext,rowId:string):Promise
    if(loadedEntries(ctx.loader).some(item=>item.options.id===rowId))throw externalRow();
    throw new RemoteError('mcp/server-missing','MCP_SERVER_MISSING: no such server row is stored in the profile patch',{});
   }
-  // ADR-126 D1: only Suite-owned or local official-client patch rows may be deleted; external-legacy,
-  // unknown, and bundle-loaded rows stay read-only. The same refusal covers direct Remote calls.
-  if(!isEditablePatchSource(clientSourceOf(row.packageName??'')))throw externalRow();
+  // ADR-126 D1 / ADR-161: only Suite-owned or local official-client patch rows may be deleted; official
+  // connectors server rows, external-legacy, unknown, and bundle-loaded rows stay read-only.
+  const clientPackage=row.packageName??'';
+  if(!isEditablePatchSource(clientPackage,clientSourceOf(clientPackage)))throw externalRow();
   const name=row.serverName??rowId;
   const outer=contents.items[row.outerIndex];
   if(!isMap(outer))throw unreadable();

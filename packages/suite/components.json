@@ -125,5 +125,14 @@
       "service": "omnisurgeCompactionBudgetStatus",
       "method": "snapshot"
     }
+  },
+  {
+    "id": "omnidesign",
+    "rowId": "omnisurge-suite-omnidesign",
+    "source": "packages/suite/src",
+    "display": {"en": "OmniDesign", "zh": "OmniDesign"},
+    "defaultEnabled": false,
+    "runtime": {"service": "omnisurgeDesignOwner", "versionField": "version", "dispatch": null},
+    "export": "./omnidesign"
   }
 ]

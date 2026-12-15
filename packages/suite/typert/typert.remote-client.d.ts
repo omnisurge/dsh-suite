@@ -13,7 +13,7 @@ import type { McpDisclosureConfigInput, McpDisclosureSnapshot, McpDisclosureWrit
 import type { OcrCapabilities, OcrImageAttachment, OcrRecognizeResult, OcrRenderResult } from '@omnisurge/dsh-suite/ocr-types'
 import type { SetupCheck, SetupInspection } from '@omnisurge/dsh-suite/searxng'
 import type { SshConnectionDraft, SshConnectionsCatalog, SshDeleteResult, SshSaveMode, SshSaveResult, SshTestInput, SshTestResult, SshTrustHostKeyInput } from '@omnisurge/dsh-suite/ssh-types'
-import type { CompactionBasicApplyResult, CompactionBasicStatus, CompactionModelCatalog, ComponentSetStatus, DevelopmentStatus, EffortSliderStateFrame, HealRecord, HostLivenessFrame, LimitModeStatus, McpProbeResult, McpPurposeSnapshot, McpPurposeWriteResult, McpServerCatalog, McpServerDraft, McpServerMutation, PtcSdkDedupStatus, SecretInspectRefResponse, SecretRejectRequest, SecretRejectResponse, SecretRequestsStreamFrame, SecretSubmitRequest, SecretSubmitResponse, SetupExpectedConfiguration, SetupSettingsOwner, SkillCacheRefreshBridgeStatus, SkillDocument, SkillDraft, SkillMutation, SkillsCatalog, SkillScope, TeamModeStatus, UpgradeResult, UpgradeStatus } from '@omnisurge/dsh-suite/types'
+import type { CompactionBasicApplyResult, CompactionBasicStatus, CompactionModelCatalog, ComponentSetStatus, ConnectorTemplatesSnapshot, ConnectorTemplatesWriteResult, DevelopmentStatus, EffortSliderStateFrame, HealRecord, HostLivenessFrame, LimitModeStatus, McpProbeResult, McpPurposeSnapshot, McpPurposeWriteResult, McpServerCatalog, McpServerDraft, McpServerMutation, PtcSdkDedupStatus, SecretInspectRefResponse, SecretRejectRequest, SecretRejectResponse, SecretRequestsStreamFrame, SecretSubmitRequest, SecretSubmitResponse, SetupExpectedConfiguration, SetupSettingsOwner, SkillCacheRefreshBridgeStatus, SkillDocument, SkillDraft, SkillMutation, SkillsCatalog, SkillScope, TeamModeStatus, UpgradeResult, UpgradeStatus } from '@omnisurge/dsh-suite/types'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertRemoteNamespace$6f6d6e697375726765416370 {
@@ -80,11 +80,14 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
   interface TypertRemoteNamespace$6f6d6e697375726765536b696c6c734d6370 {
     addMcpServer: (draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
+    bindConnectorTemplate: (input: { rowId: string; templateId: string; expectedRevision: number; }) => Promise<RemoteResult<ConnectorTemplatesWriteResult>>
+    clearMcpPurpose: (input: { rowId: string; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
     createSkill: (draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
     followSkillsMcpState: (signal?: AbortSignal) => RemoteStreamHandle<HostLivenessFrame, never>
     listMcpServers: () => Promise<RemoteResult<McpServerCatalog>>
     listSkills: (options: { cwd?: string; }) => Promise<RemoteResult<SkillsCatalog>>
     probeMcpServer: (rowId: string) => Promise<RemoteResult<McpProbeResult>>
+    readConnectorTemplates: () => Promise<RemoteResult<ConnectorTemplatesSnapshot>>
     readMcpDisclosure: () => Promise<RemoteResult<McpDisclosureSnapshot>>
     readMcpPurposes: () => Promise<RemoteResult<McpPurposeSnapshot>>
     readSkill: (name: string, scope?: SkillScope) => Promise<RemoteResult<SkillDocument>>
@@ -94,6 +97,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     setMcpRouting: (input: { routing: boolean; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
     setMcpServerDisclosure: (serverName: string, policy: McpServerDisclosurePolicy, revision: number) => Promise<RemoteResult<McpDisclosureWriteResult>>
     setMcpServerEnabled: (rowId: string, enabled: boolean) => Promise<RemoteResult<McpServerMutation>>
+    unbindConnectorTemplate: (input: { rowId: string; expectedRevision: number; }) => Promise<RemoteResult<ConnectorTemplatesWriteResult>>
     updateMcpServer: (rowId: string, draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
     updateSkill: (name: string, draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
     writeMcpPurpose: (input: { rowId: string; purpose: string; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
@@ -174,11 +178,14 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeSecretInput/rejectSecretRequest': (request: SecretRejectRequest) => Promise<RemoteResult<SecretRejectResponse>>
     'omnisurgeSecretInput/submitSecretRequest': (request: SecretSubmitRequest) => Promise<RemoteResult<SecretSubmitResponse>>
     'omnisurgeSkillsMcp/addMcpServer': (draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
+    'omnisurgeSkillsMcp/bindConnectorTemplate': (input: { rowId: string; templateId: string; expectedRevision: number; }) => Promise<RemoteResult<ConnectorTemplatesWriteResult>>
+    'omnisurgeSkillsMcp/clearMcpPurpose': (input: { rowId: string; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
     'omnisurgeSkillsMcp/createSkill': (draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
     'omnisurgeSkillsMcp/followSkillsMcpState': (signal?: AbortSignal) => RemoteStreamHandle<HostLivenessFrame, never>
     'omnisurgeSkillsMcp/listMcpServers': () => Promise<RemoteResult<McpServerCatalog>>
     'omnisurgeSkillsMcp/listSkills': (options: { cwd?: string; }) => Promise<RemoteResult<SkillsCatalog>>
     'omnisurgeSkillsMcp/probeMcpServer': (rowId: string) => Promise<RemoteResult<McpProbeResult>>
+    'omnisurgeSkillsMcp/readConnectorTemplates': () => Promise<RemoteResult<ConnectorTemplatesSnapshot>>
     'omnisurgeSkillsMcp/readMcpDisclosure': () => Promise<RemoteResult<McpDisclosureSnapshot>>
     'omnisurgeSkillsMcp/readMcpPurposes': () => Promise<RemoteResult<McpPurposeSnapshot>>
     'omnisurgeSkillsMcp/readSkill': (name: string, scope?: SkillScope) => Promise<RemoteResult<SkillDocument>>
@@ -188,6 +195,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeSkillsMcp/setMcpRouting': (input: { routing: boolean; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
     'omnisurgeSkillsMcp/setMcpServerDisclosure': (serverName: string, policy: McpServerDisclosurePolicy, revision: number) => Promise<RemoteResult<McpDisclosureWriteResult>>
     'omnisurgeSkillsMcp/setMcpServerEnabled': (rowId: string, enabled: boolean) => Promise<RemoteResult<McpServerMutation>>
+    'omnisurgeSkillsMcp/unbindConnectorTemplate': (input: { rowId: string; expectedRevision: number; }) => Promise<RemoteResult<ConnectorTemplatesWriteResult>>
     'omnisurgeSkillsMcp/updateMcpServer': (rowId: string, draft: McpServerDraft) => Promise<RemoteResult<McpServerMutation>>
     'omnisurgeSkillsMcp/updateSkill': (name: string, draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
     'omnisurgeSkillsMcp/writeMcpPurpose': (input: { rowId: string; purpose: string; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
@@ -278,11 +286,14 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeSecretInput/rejectSecretRequest': TypertRemoteMethod<{ readonly 'request': SecretRejectRequest }, SecretRejectResponse>
   readonly 'omnisurgeSecretInput/submitSecretRequest': TypertRemoteMethod<{ readonly 'request': SecretSubmitRequest }, SecretSubmitResponse>
   readonly 'omnisurgeSkillsMcp/addMcpServer': TypertRemoteMethod<{ readonly 'draft': McpServerDraft }, McpServerMutation>
+  readonly 'omnisurgeSkillsMcp/bindConnectorTemplate': TypertRemoteMethod<{ readonly 'input': { rowId: string; templateId: string; expectedRevision: number; } }, ConnectorTemplatesWriteResult>
+  readonly 'omnisurgeSkillsMcp/clearMcpPurpose': TypertRemoteMethod<{ readonly 'input': { rowId: string; expectedRevision: number; } }, McpPurposeWriteResult>
   readonly 'omnisurgeSkillsMcp/createSkill': TypertRemoteMethod<{ readonly 'draft': SkillDraft }, SkillMutation>
   readonly 'omnisurgeSkillsMcp/followSkillsMcpState': TypertRemoteMethod<{  }, HostLivenessFrame, 'stream'>
   readonly 'omnisurgeSkillsMcp/listMcpServers': TypertRemoteMethod<{  }, McpServerCatalog>
   readonly 'omnisurgeSkillsMcp/listSkills': TypertRemoteMethod<{ readonly 'options': { cwd?: string; } }, SkillsCatalog>
   readonly 'omnisurgeSkillsMcp/probeMcpServer': TypertRemoteMethod<{ readonly 'rowId': string }, McpProbeResult>
+  readonly 'omnisurgeSkillsMcp/readConnectorTemplates': TypertRemoteMethod<{  }, ConnectorTemplatesSnapshot>
   readonly 'omnisurgeSkillsMcp/readMcpDisclosure': TypertRemoteMethod<{  }, McpDisclosureSnapshot>
   readonly 'omnisurgeSkillsMcp/readMcpPurposes': TypertRemoteMethod<{  }, McpPurposeSnapshot>
   readonly 'omnisurgeSkillsMcp/readSkill': TypertRemoteMethod<{ readonly 'name': string; readonly 'scope'?: SkillScope }, SkillDocument>
@@ -292,6 +303,7 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeSkillsMcp/setMcpRouting': TypertRemoteMethod<{ readonly 'input': { routing: boolean; expectedRevision: number; } }, McpPurposeWriteResult>
   readonly 'omnisurgeSkillsMcp/setMcpServerDisclosure': TypertRemoteMethod<{ readonly 'serverName': string; readonly 'policy': McpServerDisclosurePolicy; readonly 'revision': number }, McpDisclosureWriteResult>
   readonly 'omnisurgeSkillsMcp/setMcpServerEnabled': TypertRemoteMethod<{ readonly 'rowId': string; readonly 'enabled': boolean }, McpServerMutation>
+  readonly 'omnisurgeSkillsMcp/unbindConnectorTemplate': TypertRemoteMethod<{ readonly 'input': { rowId: string; expectedRevision: number; } }, ConnectorTemplatesWriteResult>
   readonly 'omnisurgeSkillsMcp/updateMcpServer': TypertRemoteMethod<{ readonly 'rowId': string; readonly 'draft': McpServerDraft }, McpServerMutation>
   readonly 'omnisurgeSkillsMcp/updateSkill': TypertRemoteMethod<{ readonly 'name': string; readonly 'draft': SkillDraft }, SkillMutation>
   readonly 'omnisurgeSkillsMcp/writeMcpPurpose': TypertRemoteMethod<{ readonly 'input': { rowId: string; purpose: string; expectedRevision: number; } }, McpPurposeWriteResult>

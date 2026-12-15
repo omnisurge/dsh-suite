@@ -344,6 +344,7 @@ export interface ComponentStatus {
  loadedVersion:string|null;
  /** The Suite-owned row state; enabling it is the official switch's fact. */
  rowEnabled:boolean;
+ legacyEnabled?:boolean;
  state:'ready'|'restart-required'|'disabled'|'config-only'|'unconfirmed'|'owner-missing'|ComponentEffectState;
  effect?:ComponentEffectSnapshot;
  /** The one remaining user action, or 'none'. 'enable-row' is performed on the official plugin page. */
@@ -379,6 +380,8 @@ export interface HealRecord {
  reason?:{code:string;text:string};
  /** Which boot spent the last judgement on this row. A re-open happens once per boot, not once per pass. */
  bootId?:string;
+ /** Running Suite version when this judgement was recorded; a Suite upgrade grants one fresh re-open. */
+ suiteVersion?:string;
  /** The control-plane code behind a non-applied outcome, or the official application value. */
  code:string|null;
  at:string;
@@ -562,3 +565,51 @@ export type {
  AcpStepStatus,
  AcpWaitingKind,
 } from './acp-types.js';
+
+/** ADR-161: Third-party connector template lifecycle, catalog spec, and explicit per-row binding store types. */
+export type ConnectorTemplateStatus='active'|'deprecated'|'retired';
+export type ConnectorTemplateAuthKind='none'|'token'|'oauth';
+export interface ConnectorTemplateUrlOption {
+ readonly id:string;
+ readonly url:string;
+ readonly labelKey:string;
+}
+export interface ConnectorTemplateSpec {
+ readonly id:string;
+ readonly version:number;
+ readonly status:ConnectorTemplateStatus;
+ readonly defaultName:string;
+ readonly transport:'streamable-http';
+ readonly url:string;
+ readonly alternateUrls?:readonly ConnectorTemplateUrlOption[];
+ readonly auth:ConnectorTemplateAuthKind;
+ readonly tokenRefPrefix?:string;
+ readonly docsUrl:string;
+ readonly tokenSetupUrl?:string;
+ readonly deprecatedReasonKey?:string;
+ readonly retiredReasonKey?:string;
+}
+export interface ConnectorTemplateBinding {
+ readonly templateId:string;
+ readonly templateVersion:number;
+ readonly boundAt:string;
+}
+export interface ConnectorTemplateUnreadable {
+ readonly code:'bad-json'|'bad-shape'|'version-unknown'|'read-failed';
+ readonly raw:string;
+}
+export interface ConnectorTemplatesSnapshot {
+ readonly revision:number;
+ readonly bindings:Record<string,ConnectorTemplateBinding>;
+ readonly unreadable?:ConnectorTemplateUnreadable;
+}
+export interface ConnectorTemplatesWriteResult {
+ readonly revision:number;
+ readonly bindings:Record<string,ConnectorTemplateBinding>;
+}
+export interface ConnectorTemplatesWriteFailureDetail {
+ readonly step:'backup'|'stage'|'rename';
+ readonly code:string;
+ readonly message:string;
+}
+

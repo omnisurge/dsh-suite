@@ -1,6 +1,9 @@
 - insert:
-    - id: omnisurge-suite-development
+    - id: omnisurge-suite-client-runtime
       name: '@omnisurge/dsh-suite'
+      config: {}
+    - id: omnisurge-suite-development
+      name: '@omnisurge/dsh-suite/manager'
       config: {}
     - id: omnisurge-skills-mcp
       name: '@omnisurge/dsh-suite/skills-mcp'
@@ -41,4 +44,8 @@
     # Only the login gateway declares a row: it has no per-server config and can be active on its own.
     - id: omnisurge-login-gateway
       name: '@omnisurge/dsh-suite/login-gateway'
+      config: {}
+    - id: omnisurge-suite-omnidesign
+      name: '@omnisurge/dsh-suite/omnidesign'
+      disabled: true
       config: {}

@@ -405,7 +405,7 @@ function bridgeToolGuidanceRules(scope: 'all' | 'ui' | 'host', teamEnabled: bool
     if (agents.length) scoped.push(`omnisurge-dsh-host 的 ${agents.join(' / ')}`);
     if (tasks.length) scoped.push(`omnisurge-dsh-ui 的 ${tasks.join(' / ')}`);
     if (scoped.length) rules.push(`团队模式已启用：通过 ${scoped.join(' 与 ')} 协同 DSH 子代理与共享任务板，避免创建脱离任务板的后台代理。`);
-    if (agents.includes('wait_agent')) rules.push('wait_agent 返回 timedOut: false 时，请结束当前回复，让 DSH 在下一步投递待处理消息，不要重复等待。');
+    if (agents.includes('wait_agent')) rules.push('wait_agent 返回 timedOut: false 时，请结束当前回复，让 DSH 在下一步投递待处理消息，不要重复等待，也不要使用自身原生定时/后台轮询工具（如 schedule）挂起等待。');
   }
   if (!isSubagent && active('request_secret')) {
     rules.push(secretInputInstructions(
@@ -425,6 +425,7 @@ function leadRuntimeInstructions(cwd: string, teamEnabled: boolean, catalog?: Ac
   return [
     `- 权威工作目录：唯一工作目录为 DSH 提供的 cwd（${cwd}）；忽略启动包装层自动附加的其他默认目录（如 antigravity-cli/skills）。`,
     '- 常规本地代码读写与命令优先用你自身原生工具。',
+    '- 不要使用自身原生定时/后台挂起工具（如 schedule）跨轮等待，以免外部会话未结案而阻塞中断与续轮。',
     catalog ? '' : '- DSH 工具按 omnisurge-dsh-ui、omnisurge-dsh-host 和 omnisurge-dsh-downstream 三组桥接。',
     ...guidanceLines.map((rule) => `- ${rule}`),
     '- 本地文件链接格式：回复中引用本地文件或图片时直接写相对或绝对路径（如 `[file](/abs/path.ts#L10-L20)`），不要使用 `file://` 协议前缀。',

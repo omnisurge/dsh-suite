@@ -4,7 +4,7 @@ import type {} from '@deepseek-ai/dsh-web';
 import { snapshot, type Config } from './config.js';
 import { SearxngSearchProvider } from './provider.js';
 import {SearxngSetup,setupBuildSupported} from './setup.js';
-import {registerWebSetupSkill,SKILL_NAME,SKILL_CONTENT,SKILL_DESCRIPTION} from './skill.js';
+import {registerWebSetupSkill,SKILL_NAME,SKILL_CONTENT,SKILL_DESCRIPTION,type SkillRegistrar} from './skill.js';
 export { Config, snapshot } from './config.js';
 export {SearxngSetup} from './setup.js';
 export {SKILL_NAME,SKILL_CONTENT,SKILL_DESCRIPTION,registerWebSetupSkill} from './skill.js';
@@ -48,7 +48,7 @@ export function apply(ctx: Context, config: Config): void {
   // The deployment knowledge ships with the component instead of living in one machine's skill
   // directory. The official skill service is a profile-level service, so it is read defensively: a
   // profile without it keeps the search provider and loses only the guidance.
-  const skills = ctx.get('skills') as {register?:(skill:{name:string;description:string;content:string})=>unknown}|undefined;
+  const skills = ctx.get('skills') as SkillRegistrar|undefined;
   if (typeof skills?.register === 'function') registerWebSetupSkill(skills);
   else ctx.logger.warn('SKILL_SERVICE_UNAVAILABLE: the carried setup skill "%s" was not registered because this profile provides no skill service', SKILL_NAME);
 }

@@ -173,6 +173,8 @@ export interface PurposeStore {
  /** The snapshot as the page sees it: orphan keys filtered, rows supplied by the caller (D5). */
  view(servers:McpPurposeServer[]):McpPurposeSnapshot;
  writePurpose(input:{rowId:string;purpose:string;expectedRevision:number},servers:McpPurposeServer[]):Promise<McpPurposeWriteResult>;
+ /** Deletion-only CAS cleanup for a row that may already be gone from the live catalog (ADR-161). */
+ clearPurpose(input:{rowId:string;expectedRevision:number}):Promise<McpPurposeWriteResult>;
  setRouting(input:{routing:boolean;expectedRevision:number}):Promise<McpPurposeWriteResult>;
  /** The staged key cleanup for a row deletion, or null when there is nothing to clean (D5). */
  removal(rowId:string):Promise<PurposeRemoval|null>;
@@ -291,6 +293,26 @@ export function createPurposeStore(deps:PurposeStoreDeps):PurposeStore {
     // An empty (or whitespace-only) purpose clears the key — through the same CAS as any other write.
     if(normalized.value.length===0)delete purposes[input.rowId];
     else purposes[input.rowId]=normalized.value;
+    const next:PurposeState={routing:state.routing,purposes,revision:state.revision+1};
+    await commitIfUnchanged(target,next,state.revision);
+    return {revision:next.revision,routing:next.routing,purposes:{...next.purposes}};
+   });
+  },
+  async clearPurpose(input){
+   await load();
+   return serialized(async()=>{
+    const target=pathOf();
+    if(target===null||state.unreadable!==undefined)throw purposeUnavailable();
+    if(!Number.isSafeInteger(input?.expectedRevision)||input.expectedRevision!==state.revision)throw conflict();
+    const rowId=input?.rowId;
+    if(typeof rowId!=='string'||rowId.trim().length===0)throw invalidPurpose('rowId must be a non-empty string');
+    if(!Object.prototype.hasOwnProperty.call(state.purposes,rowId)){
+     const fresh=await readPurposeFile(target.path);
+     if(fresh.unreadable!==undefined||fresh.revision!==state.revision)throw conflict();
+     return {revision:state.revision,routing:state.routing,purposes:{...state.purposes}};
+    }
+    const purposes={...state.purposes};
+    delete purposes[rowId];
     const next:PurposeState={routing:state.routing,purposes,revision:state.revision+1};
     await commitIfUnchanged(target,next,state.revision);
     return {revision:next.revision,routing:next.routing,purposes:{...next.purposes}};

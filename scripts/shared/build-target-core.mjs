@@ -23,6 +23,10 @@ export async function sourceFingerprint(root,signal){
   }
  }
  await collect('packages/suite/src',join(suite,'src'));
+ const {omniDesignSources}=await import('../build/build-omnidesign.mjs');
+ const {omniDesignRoot}=await import('../build/build-management-client.mjs');
+ const design=omniDesignRoot(root);
+ for(const file of omniDesignSources)files.push(['packages/omnidesign/src/'+file,join(design,'src',file)]);
  // The Typert artifacts are controlled inputs of the build, so their bytes are part of the fingerprint:
  // regenerating them outside the build must change what the build considers current.
  await collect('packages/suite/typert',join(suite,'typert'));

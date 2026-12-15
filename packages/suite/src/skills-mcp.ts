@@ -6,15 +6,16 @@ import {readSkillsCatalog} from './skills-catalog.js';
 import {CLIENT_ADAPTERS,SUITE_V2_CLIENT,SUITE_OAUTH_CLIENT,addMcpServer,loopbackOrigin,mcpRowsOf,probeMcpServer,readMcpServers,removeMcpServer,setMcpServerEnabled,updateMcpServer,withProfileLock} from './mcp-servers.js';
 import type {LoaderLike,ToolsLike} from './mcp-servers.js';
 import {createToolCatalog,type ToolCatalog} from './tool-catalog.js';
-import {PURPOSE_SECTION_NAME,PURPOSE_SECTION_ORDER,createPurposeStore,purposeUnavailable} from './mcp-purpose.js';
+import {createPurposeStore,PURPOSE_SECTION_NAME,PURPOSE_SECTION_ORDER,purposeUnavailable} from './mcp-purpose.js';
 import type {PurposeStore} from './mcp-purpose.js';
+import {createConnectorTemplatesStore,connectorTemplatesUnavailable,type ConnectorTemplatesStore} from './connector-templates-store.js';
 import {createDisclosureStore,type DisclosureStore} from './mcp-disclosure-store.js';
 import {DISCLOSURE_SECTION_NAME,DISCLOSURE_SECTION_ORDER,createMcpDisclosureController,type DisclosureAgentLike,type McpDisclosureController} from './mcp-disclosure.js';
 import {registerMcpDisclosureTools} from './mcp-disclosure-tool.js';
 import {MANAGED_ROW_PREFIX,discoverManagedAuthority,managedCatalog} from './mcp-managed.js';
 import {createSkill,readSkill,removeSkill,updateSkill} from './skills-manage.js';
 import type {SkillContext,SkillRegistryLike} from './skills-manage.js';
-import type {HostLivenessFrame,McpDisclosureConfigInput,McpDisclosureSnapshot,McpDisclosureWriteResult,McpProbeResult,McpPurposeServer,McpPurposeSnapshot,McpPurposeWriteResult,McpServerCatalog,McpServerDisclosurePolicy,McpServerDraft,McpServerMutation,SkillDocument,SkillDraft,SkillMutation,SkillScope,SkillsCatalog} from './types.js';
+import type {ConnectorTemplatesSnapshot,ConnectorTemplatesWriteResult,HostLivenessFrame,McpDisclosureConfigInput,McpDisclosureSnapshot,McpDisclosureWriteResult,McpProbeResult,McpPurposeServer,McpPurposeSnapshot,McpPurposeWriteResult,McpServerCatalog,McpServerDisclosurePolicy,McpServerDraft,McpServerMutation,SkillDocument,SkillDraft,SkillMutation,SkillScope,SkillsCatalog} from './types.js';
 
 export const name='omnisurge-skills-mcp';
 declare module '@deepseek-ai/cordis' {
@@ -32,6 +33,8 @@ export class SkillsMcpHost extends TypertRemoteService {
  private readonly catalog:ToolCatalog|undefined;
  /** ADR-032: the bypass-file store. The file is the write authority; this snapshot is the only read path. */
  private readonly purposes:PurposeStore;
+ /** ADR-161: explicit per-row third-party connector template bindings. */
+ private readonly connectorTemplates:ConnectorTemplatesStore;
  /** ADR-127: progressive MCP tool disclosure configuration store and per-agent restrict controller. */
  private readonly mcpDisclosureStore:DisclosureStore;
  private readonly mcpDisclosure:McpDisclosureController;
@@ -63,6 +66,13 @@ export class SkillsMcpHost extends TypertRemoteService {
    void this.purposes.load();
    return ()=>{};
   },'omnisurge:mcp-purpose: the bypass file is read once, at apply time');
+  this.connectorTemplates=createConnectorTemplatesStore({
+   profileDir:()=>this.profileDir(),
+  });
+  ctx.effect(()=>{
+   void this.connectorTemplates.load();
+   return ()=>{};
+  },'omnisurge:connector-templates: binding file is read once, at apply time');
   // ADR-127: MCP progressive tool disclosure store, per-agent restrict controller, L0 section, and permanent tools.
   this.mcpDisclosureStore=createDisclosureStore({
    profileDir:()=>this.profileDir(),
@@ -126,13 +136,35 @@ export class SkillsMcpHost extends TypertRemoteService {
  /** Remove one editable row; bundle-provided and non-Suite patch rows use the separate bundle toggle. */
  @Remote
  async removeMcpServer(rowId:string):Promise<McpServerMutation>{
-  return removeMcpServer(this.mcpContext(),rowId);
+  const result=await removeMcpServer(this.mcpContext(),rowId);
+  try{await this.connectorTemplates.unbindIfPresent(rowId);}
+  catch(error){this.ctx.logger?.warn?.('SUITE_CONNECTOR_TEMPLATE_UNBIND_FAILED',{rowId,message:String((error as Error)?.message??error)});}
+  return result;
  }
 
  /** ADR-122: disable/enable one bundle-provided row through its profile-patch disabled override. */
  @Remote
  async setMcpServerEnabled(rowId:string,enabled:boolean):Promise<McpServerMutation>{
   return setMcpServerEnabled(this.mcpContext(),rowId,enabled);
+ }
+
+ /** ADR-161: read explicit per-row third-party connector template bindings. */
+ @Remote
+ async readConnectorTemplates():Promise<ConnectorTemplatesSnapshot>{
+  await this.connectorTemplates.load();
+  return this.connectorTemplates.snapshot();
+ }
+
+ /** ADR-161: bind an explicit rowId to a curated third-party connector template with CAS revision fence. */
+ @Remote
+ async bindConnectorTemplate(input:{rowId:string;templateId:string;expectedRevision:number}):Promise<ConnectorTemplatesWriteResult>{
+  return this.withTemplateLock(()=>this.connectorTemplates.bind(input));
+ }
+
+ /** ADR-161: remove a template binding (convert instance to Custom without touching server config). */
+ @Remote
+ async unbindConnectorTemplate(input:{rowId:string;expectedRevision:number}):Promise<ConnectorTemplatesWriteResult>{
+  return this.withTemplateLock(()=>this.connectorTemplates.unbind(input));
  }
 
  /** ADR-032 D5: the purpose snapshot (memory, never a re-read of the bypass file) plus the current rows,
@@ -149,6 +181,12 @@ export class SkillsMcpHost extends TypertRemoteService {
  @Remote
  async writeMcpPurpose(input:{rowId:string;purpose:string;expectedRevision:number}):Promise<McpPurposeWriteResult>{
   return this.withPurposeLock(async()=>this.purposes.writePurpose(input,await this.purposeServers()));
+ }
+
+ /** ADR-161: deletion-only CAS cleanup for a row that may already be removed from the live catalog. */
+ @Remote
+ async clearMcpPurpose(input:{rowId:string;expectedRevision:number}):Promise<McpPurposeWriteResult>{
+  return this.withPurposeLock(()=>this.purposes.clearPurpose(input));
  }
 
  /** ADR-032 D5/D7: the explicit "I filled something in, do not inject it yet" switch. */
@@ -316,6 +354,16 @@ export class SkillsMcpHost extends TypertRemoteService {
   const profile=this.lookup('profileContext') as {patchPath?:string}|undefined;
   const patchPath=typeof profile?.patchPath==='string'?profile.patchPath:null;
   if(patchPath===null)throw purposeUnavailable();
+  return withProfileLock(patchPath,work);
+ }
+
+ /** ADR-161: serialize connector-templates.json writes under the profile lock when available. */
+ private async withTemplateLock<T>(work:()=>Promise<T>):Promise<T>{
+  const profile=this.lookup('profileContext') as {patchPath?:string;dir?:string}|undefined;
+  const dir=typeof profile?.dir==='string'&&profile.dir.length>0?profile.dir:null;
+  if(dir===null)throw connectorTemplatesUnavailable();
+  const patchPath=typeof profile?.patchPath==='string'&&profile.patchPath.length>0?profile.patchPath:null;
+  if(patchPath===null)return work();
   return withProfileLock(patchPath,work);
  }
 

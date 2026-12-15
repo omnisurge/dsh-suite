@@ -34,6 +34,8 @@ export interface HealPorts {
  /** Module specifiers this Suite ships; a failure in one of our own rows is still ours to contain.
   * Read lazily: this constructor is not async and the answer must be current. */
  ownModules:()=>Promise<string[]>;
+ /** Running Suite package version, used to grant Suite-owned disabled rows one fresh re-open after an upgrade. */
+ suiteVersion?:()=>Promise<string|null>;
 }
 export interface HealOptions {
  /** Official packages: never disabled automatically, whatever they do. Detection still reports them. */
@@ -44,6 +46,7 @@ export interface HealOptions {
 
 const DEFAULT_PROTECTED=['@deepseek-ai/','cordis','@cordisjs/'];
 const RECORD_FILE='heal.json';
+const HMR_NESTED_PATTERN=/\bHMR transactions cannot be nested\b/iu;
 /** How many judgements a target gets in total: the containment, then one re-open on a later boot.
  *  One constant, because "how many times may we touch the user's row" is one budget — the loop bound and
  *  the re-open bound were two numbers for the same counter and drifted (0.2.2-3 review P2). */
@@ -57,6 +60,14 @@ async function bounded<T>(work:Promise<T>,ms:number):Promise<T|null>{
  const timeout=new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),ms);(timer as {unref?:()=>void}).unref?.();});
  try{return await Promise.race([work,timeout]);}
  finally{if(timer!==undefined)clearTimeout(timer);}
+}
+
+export function isHmrNestingDiagnostic(text:string|null|undefined):boolean{
+ return typeof text==='string'&&HMR_NESTED_PATTERN.test(text);
+}
+
+function isTransientHmrNesting(outcome:ToggleOutcome|null|undefined):boolean{
+ return outcome!==null&&outcome!==undefined&&outcome.application!=='applied'&&isHmrNestingDiagnostic(outcome.diagnostic);
 }
 
 /**
@@ -119,6 +130,7 @@ export class StartupHealer {
  private readonly settleMs:number;
  private records:HealRecord[]|null=null;
  private scanning:Promise<HealRecord[]>|null=null;
+ private disposing=false;
  private disposed=false;
  /** Identity of this process' boot. A re-open is allowed once per boot, not once per pass: the page
   *  polls componentsStatus every ~750 ms, and "each pass may re-open" made that a 750 ms loop of
@@ -153,14 +165,27 @@ export class StartupHealer {
   * One pass. Every action is derived from a fresh inventory read, and a toggle is only recorded as
   * `disabled` after the official inventory stops reporting the entry as enabled.
   */
- async scan():Promise<HealRecord[]>{
-  if(this.disposed)return this.load();
-  if(this.scanning!==null)return this.scanning;
+ async scan(options?:{readonly manual?:boolean}):Promise<HealRecord[]>{
+  if(this.disposed||this.disposing)return this.load();
+  const manual=options?.manual===true;
+  if(this.scanning!==null){
+   if(!manual)return this.scanning;
+   await this.scanning.catch(()=>undefined);
+   if(this.disposed||this.disposing)return this.load();
+   if(this.scanning!==null)return this.scanning;
+  }
   const run=(async()=>{
    const records=await this.load();
    let inventory:InventoryEntry[];
    try{inventory=await this.ports.inventory();}
    catch(error){this.ports.notify('SUITE_HEAL_INVENTORY_FAILED',{message:String((error as Error)?.message??error)});return records;}
+   let suiteVersionResolved:string|null|undefined=undefined;
+   const currentSuiteVersion=async():Promise<string|null>=>{
+    if(suiteVersionResolved===undefined){
+     suiteVersionResolved=this.ports.suiteVersion?await this.ports.suiteVersion().catch(()=>null):null;
+    }
+    return suiteVersionResolved;
+   };
    const added:HealRecord[]=[];
    // Re-open pass (0.2.2-3): an entry this Suite contained is not condemned forever. It gets one more
    // try on a later boot, bounded by RETRY_LIMIT, and the outcome is recorded either way. Without this
@@ -169,24 +194,75 @@ export class StartupHealer {
    let dirty=false;
    const retriedThisPass=new Set<string>();
    for(const record of records){
-    if(record.outcome!=='disabled'||record.attempts>=ATTEMPT_LIMIT||record.bootId===this.bootId)continue;
+    if(record.outcome!=='disabled')continue;
     const row=inventory.find(item=>item.entryId===record.entryId&&item.moduleName===record.moduleName);
+    if(row!==undefined&&row.enabled===true&&row.fiberPhase==='active'){
+     record.outcome='recovered';
+     record.code=null;
+     record.reason=undefined;
+     record.at=new Date().toISOString();
+     dirty=true;
+     continue;
+    }
     if(row===undefined||row.enabled!==false)continue;
+    const hadHmrNesting=isHmrNestingDiagnostic(record.reason?.text);
+    const version=record.owner==='suite'?await currentSuiteVersion():null;
+    const suiteUpgraded=record.owner==='suite'&&version!==null&&record.suiteVersion!==version;
+    const prevAttempts=record.attempts;
+    const prevBootId=record.bootId;
+    const prevAt=record.at;
+    const prevCode=record.code;
+    const prevReason=record.reason;
+    const prevSuiteVersion=record.suiteVersion;
+    if(manual){
+     record.bootId=undefined;
+     if(record.attempts>=ATTEMPT_LIMIT)record.attempts=ATTEMPT_LIMIT-1;
+    }else if((hadHmrNesting||suiteUpgraded)&&record.bootId!==this.bootId){
+     if(record.attempts>=ATTEMPT_LIMIT)record.attempts=ATTEMPT_LIMIT-1;
+    }
+    if(record.outcome!=='disabled'||record.attempts>=ATTEMPT_LIMIT||record.bootId===this.bootId)continue;
     // The budget moves here and only here for a re-open: this pass spent one judgement on this row,
     // whatever the answer was. Not counting it let a failing enable be retried on every pass forever.
     record.attempts+=1;
     record.bootId=this.bootId;
     record.at=new Date().toISOString();
-    dirty=true;
+    if(version!==null)record.suiteVersion=version;
+    let transientHmr=false;
     try{
      const answer=await bounded(this.ports.toggle(row,true),RETRY_TIMEOUT_MS);
-     if(answer===null)record.code='HEAL_RETRY_TIMEOUT';
-     else if(answer.application!=='applied'){
+     if(isTransientHmrNesting(answer)){
+      transientHmr=true;
+     }else if(answer===null){
+      if(hadHmrNesting)record.reason=undefined;
+      record.code='HEAL_RETRY_TIMEOUT';
+     }else if(answer.application!=='applied'){
       record.code=answer.code??answer.application;
       const reason=summarizeDiagnostic(answer.diagnostic,record.code);
       if(reason)record.reason=reason;
+      else if(hadHmrNesting)record.reason=undefined;
+     }else if(hadHmrNesting){
+      record.reason=undefined;
      }
-    }catch{record.code='HEAL_RETRY_THREW';}
+    }catch(error){
+     if(isHmrNestingDiagnostic(String((error as Error)?.message??error))){
+      transientHmr=true;
+     }else{
+      if(hadHmrNesting)record.reason=undefined;
+      record.code='HEAL_RETRY_THREW';
+     }
+    }
+    if(transientHmr){
+     // During an HMR reload, `begin()`'s timer inherits dsh-hmr's executing AsyncLocalStorage context;
+     // defer without burning retry budget so the next clean scan (status RPC or next boot) succeeds.
+     record.attempts=prevAttempts;
+     record.bootId=prevBootId;
+     record.at=prevAt;
+     record.code=prevCode;
+     record.reason=prevReason;
+     record.suiteVersion=prevSuiteVersion;
+     continue;
+    }
+    dirty=true;
     retriedThisPass.add(record.entryId);
     reopened=true;
    }
@@ -216,7 +292,11 @@ export class StartupHealer {
 
    for(const entry of failedEntries(inventory)){
     const previous=records.find(record=>sameTarget(record,entry));
+    const prevSnapshot=previous?{...previous}:null;
     if(previous){
+     if(manual&&previous.outcome!=='disabled'&&previous.outcome!=='protected'&&previous.outcome!=='refused-readonly'&&previous.outcome!=='absent'&&previous.attempts>=ATTEMPT_LIMIT){
+      previous.attempts=ATTEMPT_LIMIT-1;
+     }
      // An entry the user has since re-enabled, or one whose package changed, gets a fresh
      // judgement: "an upgrade is another try" is why a containment must not be permanent.
      if(previous.outcome==='disabled'){
@@ -244,6 +324,10 @@ export class StartupHealer {
     }
 
     const record:HealRecord=previous??{entryId:entry.entryId,moduleName:entry.moduleName,owner:await ownerOf(entry.moduleName),outcome:'not-disabled',code:null,at:new Date().toISOString(),acknowledged:false,attempts:1,bootId:this.bootId};
+    if(record.owner==='suite'){
+     const version=await currentSuiteVersion();
+     if(version!==null)record.suiteVersion=version;
+    }
     if(isProtectedModule(entry.moduleName,this.protectedPrefixes)){
      // Reported, never touched: an official package that fails to load is a kernel/version problem, and
      // disabling it would hide it.
@@ -259,12 +343,15 @@ export class StartupHealer {
      // the retry a transient failure deserves, and the only public source of *why* it failed —
      // setPluginEnabled answers with {application:'failed', error:{diagnostic}} and the inventory
      // never carries the error. A retry that applies and comes up active is a recovery, not a disable.
+     let transientHmr=false;
      try{
       // The re-open pass already paid for this attempt on this very entry; asking twice in one pass
       // would double the boot cost and produce the same answer. The sentinel keeps the branches below
       // identical: it simply is neither a timeout nor an applied answer.
       const retry=retriedThisPass.has(entry.entryId)?{application:'reopened',code:null,diagnostic:null}:await bounded(this.ports.toggle(entry,true),RETRY_TIMEOUT_MS);
-      if(retry===null){
+      if(isTransientHmrNesting(retry)){
+       transientHmr=true;
+      }else if(retry===null){
        record.code='HEAL_RETRY_TIMEOUT';
       }else if(retry.application==='applied'){
        // The retry's answer is not the fact: re-read and judge the row by what the inventory says now.
@@ -299,13 +386,23 @@ export class StartupHealer {
        if(reason)record.reason=reason;
       }
      }catch(error){
-      record.reason={code:'HEAL_RETRY_THREW',text:String((error as Error)?.message??error).slice(0,400)};
+      if(isHmrNestingDiagnostic(String((error as Error)?.message??error))){
+       transientHmr=true;
+      }else{
+       record.reason={code:'HEAL_RETRY_THREW',text:String((error as Error)?.message??error).slice(0,400)};
+      }
+     }
+     if(transientHmr){
+      if(previous&&prevSnapshot)Object.assign(previous,prevSnapshot);
+      continue;
      }
      try{
       // The containment call gets the same bound as the retry: a wedged module must not hold the pass
       // (and the page that polls it) open. An unanswered attempt is recorded as such, never as done.
       const outcome=await bounded(this.ports.toggle(entry,false),RETRY_TIMEOUT_MS);
-      if(outcome===null){
+      if(isTransientHmrNesting(outcome)){
+       transientHmr=true;
+      }else if(outcome===null){
        record.outcome='not-disabled';
        record.code='HEAL_DISABLE_TIMEOUT';
       }else if(outcome.application!=='applied'){
@@ -323,8 +420,16 @@ export class StartupHealer {
        if(!confirmed)record.code='HEAL_UNCONFIRMED';
       }
      }catch(error){
-      record.outcome='toggle-failed';
-      record.code=String((error as Error)?.message??error);
+      if(isHmrNestingDiagnostic(String((error as Error)?.message??error))){
+       transientHmr=true;
+      }else{
+       record.outcome='toggle-failed';
+       record.code=String((error as Error)?.message??error);
+      }
+     }
+     if(transientHmr){
+      if(previous&&prevSnapshot)Object.assign(previous,prevSnapshot);
+      continue;
      }
     }
     if(previous===undefined)records.push(record);
@@ -349,9 +454,10 @@ export class StartupHealer {
  }
  /** Unload: no further record may be written, and an in-flight pass finishes on its own. */
  async dispose():Promise<void>{
-  // Order matters: the pass already running must finish and record its own outcome *before* this flag
-  // refuses writes. Marking first would let an official toggle that already happened go unrecorded --
-  // a silent disable. New passes are refused by scan(), so no write can arrive after unload.
+  // Order matters: block any new or queued manual pass immediately, let the pass already running
+  // finish and record its own outcome *before* `disposed` refuses writes. Marking `disposed` first
+  // would let an official toggle that already happened go unrecorded -- a silent disable.
+  this.disposing=true;
   await this.scanning?.catch(()=>undefined);
   this.disposed=true;
  }

@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.5.8",
+  "version": "0.6.0",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -52,6 +52,10 @@
     "./searxng": {
       "types": "./lib/searxng.d.ts",
       "default": "./lib/searxng.js"
+    },
+    "./omnidesign": {
+      "types": "./lib/omnidesign.d.ts",
+      "default": "./lib/omnidesign.js"
     },
     "./compaction-budget": {
       "types": "./lib/compaction-budget.d.ts",
@@ -108,6 +112,14 @@
     "./acp-types": {
       "types": "./lib/acp-types.d.ts",
       "default": "./lib/acp-types.js"
+    },
+    "./development": {
+      "types": "./lib/development.d.ts",
+      "default": "./lib/development.js"
+    },
+    "./manager": {
+      "types": "./lib/manager.d.ts",
+      "default": "./lib/manager.js"
     }
   },
   "files": [
@@ -175,6 +187,15 @@
     "lib/config.js",
     "lib/compaction-basic-tuning.d.ts",
     "lib/compaction-basic-tuning.js",
+    "lib/omnidesign.js",
+    "lib/omnidesign.d.ts",
+    "lib/omnidesign.html",
+    "lib/omnidesign-LICENSE.txt",
+    "lib/omnidesign.remote-client.js",
+    "lib/omnidesign-react.cjs",
+    "lib/omnidesign-esbuild.cjs",
+    "lib/omnidesign-esbuild-runner.cjs",
+    "lib/esbuild.wasm",
     "lib/compaction-budget.d.ts",
     "lib/compaction-budget.js",
     "lib/compaction-budget-settings.d.ts",
@@ -187,6 +208,10 @@
     "lib/compaction-budget-status.js",
     "lib/compaction-guard.d.ts",
     "lib/compaction-guard.js",
+    "lib/connector-templates.d.ts",
+    "lib/connector-templates.js",
+    "lib/connector-templates-store.d.ts",
+    "lib/connector-templates-store.js",
     "lib/development.d.ts",
     "lib/development.js",
     "lib/dsh-home.d.ts",
@@ -204,6 +229,8 @@
     "lib/host.d.ts",
     "lib/host.js",
     "lib/index.d.ts",
+    "lib/manager.d.ts",
+    "lib/manager.js",
     "lib/index.js",
     "lib/limit-mode.d.ts",
     "lib/limit-mode.js",
@@ -332,6 +359,10 @@
       {
         "version": "0.3.0-rc.1",
         "gateScope": "G1-G5 (macOS arm64, isolated loopback native GUI)"
+      },
+      {
+        "version": "0.3.0-rc.2",
+        "gateScope": "G1-G5 (macOS arm64, isolated loopback native GUI)"
       }
     ],
     "note": "Runtimes this generation was actually exercised on. The Client compares the official boot manifest's release version against this list and reports anything else as unverified. Admission to load is a separate decision owned by engines.dsh (ADR-015, this repository's own decision log).",
@@ -343,7 +374,7 @@
         "win32",
         "linux"
       ],
-      "note": "See release-0.5.8 for 0.3.0-rc.1 macOS verification. The published 0.5.6 N-1 release and earlier iterations retain their original evidence. Windows and Linux remain unverified. NAS execution is frozen by ADR-048."
+      "note": "See release-0.6.0 for 0.3.0-rc.2 macOS verification and release-0.6.0-1 for 0.3.0-rc.1 macOS verification. The published 0.5.8 release and earlier iterations retain their original evidence. Windows and Linux remain unverified. NAS execution is frozen by ADR-048."
     }
   },
   "dependencies": {

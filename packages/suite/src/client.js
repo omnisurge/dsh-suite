@@ -1,4 +1,5 @@
 import * as React from 'react';
+import {apply as applyOmniDesign} from '@omnisurge/omnidesign-client';
 import {ActionGroup,Badge,Banner,Button,CapsuleSwitch,Checkbox,Disclosure,Field,FormGrid,KeyValueList,ListRow,PasswordInput,Select,SettingsCard,SidebarUpdateAction,Skeleton,StatusLine,TextInput,injectStyles,prefersReducedMotion,showConfirm,showToast} from '@omnisurge/dsh-ui';
 import {TYPERT_REMOTE as REMOTE} from '../lib/typert.remote-client.js';
 import {developmentReadiness} from './src/readiness.js';
@@ -7,6 +8,7 @@ import {applyToolsPanel} from './src/tools/client.js';
 import {applySecretInputClient, SECRET_INPUT_CAPABILITY} from './src/secret-input/client.js';
 import {applyAcpClient} from './src/acp/client.js';
 import {applyAppearanceClient} from './src/appearance/client.js';
+import {applyConnectorsClient} from './src/connectors/client.js';
 import {apply as applyTeamsCard, inject as TEAMS_CARD_INJECT} from './src/teams/client.js';
 import {applyCompactionBudgetCard, BUDGET_CARD_INJECT} from './src/compaction-budget/client.js';
 import {apply as applyOcrCard, inject as OCR_CARD_INJECT} from './src/ocr/client.js';
@@ -17,7 +19,7 @@ import * as SEARCH_FLOW from './src/search/client-flow.js';
 import {fillTemplate} from './src/shared/client-copy.js';
 import {unwrapRemoteResult} from './src/shared/client-remote.js';
 import {DiagnosticDisclosure} from './src/shared/DiagnosticDisclosure.js';
-import {CAPABILITY_REGISTRY_SERVICE, buildCapabilityOverview, createCapabilityRegistry, registerCapabilityOnContext} from './src/suite/capability-overview.js';
+import {CAPABILITY_REGISTRY_SERVICE, OMNIDESIGN_CAPABILITY, buildCapabilityOverview, createCapabilityRegistry, registerCapabilityOnContext} from './src/suite/capability-overview.js';
 import {formatSuiteDiagnostics} from './src/suite/diagnostics-redact.js';
 import {createSuiteTransport,isSuiteReloadDisconnect} from './src/suite/upgrade-flow.js';
 import {UpgradeAnnouncer} from './src/ambient.ts';
@@ -163,7 +165,20 @@ const reloadAppWindow=(target,copy)=>{
  const fallbackCopy=copy??activeReloadCopy();
  ensureBodyReloadVeil(fallbackCopy.title,fallbackCopy.desc);
  clearUpgradeHandoff();
- try{(globalThis.location??globalThis.window?.location)?.reload?.();}catch{/* Reload may be unavailable. */}
+ let triggered=false;
+ const run=()=>{
+  if(triggered)return;
+  triggered=true;
+  try{(globalThis.location??globalThis.window?.location)?.reload?.();}catch{/* Reload may be unavailable. */}
+ };
+ const raf=globalThis.requestAnimationFrame??globalThis.window?.requestAnimationFrame;
+ if(typeof raf==='function'){
+  const fallbackTimer=setTimeout(run,80);
+  fallbackTimer.unref?.();
+  raf(()=>{clearTimeout(fallbackTimer);run();});
+ }else{
+  run();
+ }
 };
 const PUBLIC_SOURCE={kind:'github',...PUBLIC_SUITE_REPOSITORY,channel:'stable',credentialRef:''};
 const PRIVATE_SOURCE={...PUBLIC_SOURCE,repo:'dsh-suite-private',channel:'prerelease',credentialRef:SUITE_UPDATE_TOKEN_REF};
@@ -209,6 +224,8 @@ export default {
     guard('ocr settings card',()=>rootCtx.effect(()=>{const contribution=rootCtx.inject(OCR_CARD_INJECT,inner=>{applyOcrCard(inner);});return()=>contribution.dispose();},'omnisurge: ocr card contribution'));
     const remoteState={mountError:null};
     const refreshAppearance=guard('appearance client',()=>applyAppearanceClient(rootCtx,{mountError:()=>remoteState.mountError}));
+    // ADR-161: shadow official `connectors.custom` at priority -10 only while `remote.connectors` reports available.
+    guard('unified connectors client',()=>rootCtx.effect(()=>applyConnectorsClient(rootCtx),'omnisurge: unified connectors client'));
     // ADR-088 / ADR-151: shadow the official conversation.input.model seat at priority -100 only while
     // `omnisurge-effort-slider` Host stream is active. The official ui-model-selection plugin stays loaded:
     // it owns modelDirectories and /model; disposing the child scope tears down the seat & `omnisurgeEffortSeat`
@@ -325,7 +342,71 @@ export default {
     guard('secret-input capability',()=>rootCtx.effect(()=>registerCapabilityOnContext(rootCtx,SECRET_INPUT_CAPABILITY),'omnisurge: secret-input capability'));
     // ADR-138: external ACP delegation settings card, live run stream, and inline conversation task cards.
     guard('acp delegation client',()=>rootCtx.inject(['slots','locale','remote'],ctx=>applyAcpClient(ctx)));
-    // The management surface is registered synchronously at the top level of apply. The Remote handle only
+    guard('omnidesign capability',()=>rootCtx.effect(()=>registerCapabilityOnContext(rootCtx,OMNIDESIGN_CAPABILITY),'omnisurge: omnidesign capability'));
+    guard('design provider',()=>rootCtx.inject(['remote','remote.pluginManager','sidebarRight'],ctx=>{
+     let panel,revision=0;
+     const bar=ctx.sidebarRight;
+     const closeDesignTabs=()=>{
+      for(const tab of bar.openTabs?.getSnapshot?.()??[])if(tab.kind==='omnisurge-omnidesign')bar.closeIn(tab.sessionId,tab.tabId);
+     };
+     // The Suite's browser Client is carried by its own always-on root row, so this code running already
+     // proves the Client is loaded. The only provider the viewer yields to is the legacy independent plugin,
+     // because two providers must never register the same pane. The management Host row and the OmniDesign
+     // row are independent lifecycle switches and must not unmount the viewer.
+     const mountViewer=()=>{panel??=ctx.inject(['slots','remote','sidebarRight','sidebarRightTabs'],inner=>{applyOmniDesign(inner);});};
+     const unmountViewer=async()=>{const current=panel;panel=undefined;await current?.dispose();};
+     // Close saved design tabs only when no provider remains. A transient Client reload (the official plugin
+     // manager re-applies the whole bundle when any of its rows change) must not destroy the user's saved
+     // layout, so the deferred read confirms the provider is genuinely gone before closing.
+     const closeAllWhenGone=()=>{
+      // A short delay lets the official row switch settle before the inventory is read: during the Client
+      // teardown the carrier row may still read as enabled. The timer is a single bounded read with no listener.
+      setTimeout(()=>{void(async()=>{
+       // Keep the saved tabs only while a real viewer will exist: either the legacy standalone plugin, or the
+       // Suite browser Client carrier (root row) together with the OmniDesign row. If the user switches the
+       // carrier row itself off, the whole Suite browser UI is intentionally gone, so its tabs must be removed
+       // instead of leaving the official sidebar with an orphan tab and the "Nothing here can view…" placeholder.
+       let stillEnabled=true;
+       try{
+        const inventory=await ctx.remote.pluginManager.listPlugins();
+        if(inventory.ok){
+         const rows=inventory.value;
+         const suiteClient=rows.some(row=>row.moduleName==='@omnisurge/dsh-suite'&&row.enabled);
+         const omniRow=rows.some(row=>row.moduleName==='@omnisurge/dsh-suite/omnidesign'&&row.enabled);
+         const legacy=rows.some(row=>row.moduleName==='@omnisurge/dsh-plugin-omnidesign'&&row.enabled);
+         stillEnabled=legacy||(suiteClient&&omniRow);
+        }
+       }catch{stillEnabled=true;}
+       if(!stillEnabled)closeDesignTabs();
+      })();},400);
+     };
+     const refresh=async()=>{
+      const request=++revision;
+      try{
+       const inventory=await ctx.remote.pluginManager.listPlugins();
+       if(request!==revision||!inventory.ok)return;
+       const rows=inventory.value;
+       const legacy=rows.some(row=>row.moduleName==='@omnisurge/dsh-plugin-omnidesign'&&row.enabled);
+       const omniRowEnabled=rows.some(row=>row.moduleName==='@omnisurge/dsh-suite/omnidesign'&&row.enabled);
+       // Never hold two providers at once: yield to the legacy independent plugin without closing its tabs.
+       if(legacy){await unmountViewer();return;}
+       // Mount only while the OmniDesign row is enabled, so the adapter's remote namespace exists when it
+       // attaches. Crucially this does not consult the management Host row or the Suite root row: those are
+       // independent switches, and a transient Client reload must never leave the sidebar without a viewer.
+       if(omniRowEnabled){mountViewer();return;}
+       await unmountViewer();
+       closeDesignTabs();
+      }catch(error){
+       if(request===revision)console.warn('[suite] design inventory unavailable',error);
+      }
+     };
+     const changed=()=>{void refresh();};
+     const off=ctx.remote.$on('plugin-manager/changed',changed);
+     const reset=ctx.on('connection/reset',changed);
+     const stop=bar.mounted?.subscribe?.(changed);
+     changed();
+     return ()=>{revision++;stop?.();off();reset();void unmountViewer();closeAllWhenGone();};
+    }));
     // adds capability; gating this registration on it is what once made the developer switch disappear.
     guard('suite management contribution',()=>rootCtx.effect(()=>{
      const contribution=rootCtx.inject(['remote','slots','locale'],ctx=>{
@@ -530,9 +611,9 @@ export default {
         const [checkMotion,setCheckMotion]=React.useState(null);
          const managerOwner=React.useRef(null);
          React.useEffect(()=>{
-          const owner={finishCheckDelay:null};
+          const owner={finishCheckDelay:null,copySeq:0,copyToast:null};
           managerOwner.current=owner;
-          return ()=>{managerOwner.current=null;owner.finishCheckDelay?.();};
+          return ()=>{managerOwner.current=null;owner.finishCheckDelay?.();owner.copyToast?.close();};
          },[]);
        const [healBusy,setHealBusy]=React.useState(null);
        const [op,setOp]=React.useState(null);
@@ -586,14 +667,25 @@ export default {
         try{await read(true,{force:true});}
         finally{setRetryBusy(false);}
        };
-       const copyText=async(text,okText)=>{
+       const [copiedEntry,setCopiedEntry]=React.useState(null);
+       const copyText=async(text,okText,entryId)=>{
+        const owner=managerOwner.current;
+        if(!owner)return;
+        const seq=++owner.copySeq;
+        const current=()=>managerOwner.current===owner&&seq===owner.copySeq;
+        setCopiedEntry(null);
         try{
          if(!globalThis.navigator?.clipboard?.writeText)throw new Error('clipboard unavailable');
          await globalThis.navigator.clipboard.writeText(String(text??''));
-         showToast({text:okText,kind:'suite-copy',tone:'ok',durationMs:3000,closeLabel:translate('closeLabel')});
         }catch{
-         showToast({text:translate('copyFailed'),kind:'suite-copy',tone:'danger',durationMs:5000,closeLabel:translate('closeLabel')});
+         if(current())owner.copyToast=showToast({text:translate('copyFailed'),kind:'suite-copy',tone:'danger',durationMs:5000,closeLabel:translate('closeLabel')});
+         return;
         }
+        if(!current())return;
+        if(entryId)setCopiedEntry({id:entryId,text});
+        owner.copyToast=showToast({text:okText,kind:'suite-copy',tone:'ok',durationMs:3000,closeLabel:translate('closeLabel'),
+         onClose:()=>{if(current())setCopiedEntry(null);}
+        });
        };
        // ADR-068 D5: “检查更新” is the one user action that may touch the network, so it asks the one Remote that
        // is allowed to: checkRelease(). upgradeStatus reads the disk only, so using it here would mean the button
@@ -1107,27 +1199,39 @@ export default {
        },
         h('ul',{'data-testid':'suite-notices-list','className':'omni-ui-list omni-ui-list--flush'},noticeRows));
        // ── CARD-EMB-04 Capability Overview Card ───────────────────────────────────────────────────────
+       const overviewMedia=React.useMemo(()=>globalThis.window?.matchMedia?.('(max-width:520px)'),[]);
+       const subscribeOverview=React.useCallback(notify=>{
+        overviewMedia?.addEventListener('change',notify);
+        return ()=>overviewMedia?.removeEventListener('change',notify);
+       },[overviewMedia]);
+       const narrow=React.useSyncExternalStore(subscribeOverview,()=>overviewMedia?.matches??false,()=>false);
        const componentsCard=list.length===0?null:h(SettingsCard,{
         collapsible:true,
         defaultOpen:false,
+        compactHeader:narrow,
         'data-testid':'suite-components-card',
         title:h('span',{'data-testid':'suite-components-summary'},
-         translate('componentsCardTitle')+' \u00b7 '+translate('componentsSummary').replace('{total}',String(capabilityRows.length))),
-        description:translate('componentsWhere'),
+         translate('componentsCardTitle')+' \u00b7 '+translate(narrow?'componentsSummaryShort':'componentsSummary').replace('{total}',String(capabilityRows.length))),
+        description:translate(narrow?'componentsWhereShort':'componentsWhere'),
         badge:attention===0
          ?h(Badge,{tone:'ok','data-testid':'suite-components-summary-state'},translate('componentsRunning'))
          :h(Badge,{tone:'warn','data-testid':'suite-components-summary-state'},translate('componentsAttention').replace('{count}',String(attention)))
        },
         capabilityRows.length>0&&h('ul',{'data-testid':'suite-capability-overview','className':'omni-ui-list omni-ui-list--flush'},
-         capabilityRows.map(item=>h(ListRow,{
-          key:item.id,
-          'data-capability':item.id,
-          title:item.title,
-          badge:h(Badge,{tone:item.tone},item.badge),
-          description:item.description,
-          meta:item.entry,
-          actions:h(Button,{variant:'ghost',size:'sm','data-testid':'suite-copy-entry-'+item.id,onClick:()=>void copyText(item.entry,translate('copiedEntry'))},translate('copyEntry'))
-         }))));
+         capabilityRows.map(item=>{
+          const copied=copiedEntry?.id===item.id&&copiedEntry.text===item.entry;
+          const copy=h(Button,{
+           variant:narrow?'link':'ghost',size:'sm','data-testid':'suite-copy-entry-'+item.id,
+           'aria-label':fillTemplate(translate('copyEntryLabel'),{title:item.title}),
+           onClick:()=>void copyText(item.entry,translate('copiedEntry'),item.id)
+          },translate(copied?(narrow?'copiedValue':'copiedEntry'):'copyEntry'));
+          const badge=h(Badge,{tone:item.tone},item.badge);
+          return h(ListRow,{
+           key:item.id,'data-capability':item.id,title:item.title,description:item.description,meta:item.entry,
+           badge:narrow?h(React.Fragment,null,badge,copy):badge,
+           actions:narrow?null:copy
+          });
+         })));
        // ── PANEL-03 Block ①: BLOCK-01 Update Source Card ─────────────────────────────────────────────
        const updateSourceBlock=()=>h(SettingsCard,{'data-testid':'suite-update-source-card',title:translate('devInternalSourceTitle')},
         h('div',{className:'omni-ui-stack'},
@@ -1305,6 +1409,7 @@ export default {
       const reloadVeilCtrl=(()=>{
        let active=Boolean(readReloadVeil());
        let hostReady=false;
+       let overlayMounted=false;
        let settled=false;
        let checkTimer=null;
        let maxTimer=null;
@@ -1314,7 +1419,9 @@ export default {
        const rootIsReady=()=>{
         const rootEl=globalThis.document?.getElementById?.('root');
         if(!rootEl)return true;
-        return rootEl.style?.opacity!=='0'&&!rootEl.hasAttribute('inert');
+        if(rootEl.style?.opacity==='0'||rootEl.hasAttribute('inert'))return false;
+        if(rootEl.querySelector?.('[data-dsh-boot]'))return false;
+        return true;
        };
        const stopWatchers=()=>{
         if(checkTimer){clearInterval(checkTimer);checkTimer=null;}
@@ -1336,7 +1443,7 @@ export default {
        };
        const trySettle=()=>{
         if(!active||settled)return;
-        if(hostReady&&rootIsReady()){settled=true;dismiss();}
+        if(hostReady&&overlayMounted&&rootIsReady()){settled=true;dismiss();}
        };
        const sync=(nextTitle,nextDesc)=>{
         if(nextTitle)copy={title:nextTitle,desc:nextDesc??copy.desc};
@@ -1351,13 +1458,14 @@ export default {
         const rootEl=globalThis.document?.getElementById?.('root');
         if(rootEl&&typeof globalThis.MutationObserver==='function'){
          observer=new globalThis.MutationObserver(trySettle);
-         observer.observe(rootEl,{attributes:true,attributeFilter:['style','inert']});
+         observer.observe(rootEl,{attributes:true,attributeFilter:['style','inert'],childList:true});
         }
        }
        return {
         isActive:()=>active,
         sync,
         markHostReady:()=>{hostReady=true;trySettle();},
+        markOverlayMounted:()=>{overlayMounted=true;trySettle();},
         dispose:()=>{
          active=false;
          stopWatchers();
@@ -1368,7 +1476,10 @@ export default {
       })();
       function SuiteReloadVeil({t,veil}){
        const tr=typeof t==='function'?t:say;
-       React.useEffect(()=>{veil?.sync?.(tr('reloadVeilTitle'),tr('reloadVeilDesc'));},[veil,tr]);
+       React.useEffect(()=>{
+        veil?.sync?.(tr('reloadVeilTitle'),tr('reloadVeilDesc'));
+        veil?.markOverlayMounted?.();
+       },[veil,tr]);
        return null;
       }
       ctx.effect(()=>{

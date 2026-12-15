@@ -68,6 +68,9 @@ html[data-platform='darwin'] .omni-ui-pageHead--windowDrag{padding-top:calc(24px
 .omni-ui-cardHeader:active:not(:disabled){background:var(--omni-fill)}
 .omni-ui-cardHeadText{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;min-height:calc(21px + 4px + 19.5px)}
 .omni-ui-cardTop>.omni-ui-cardHeadText{min-height:0}
+.omni-ui-cardHeader[data-compact="true"]{padding-block:12px;min-height:48px}
+.omni-ui-cardHeader[data-compact="true"]>.omni-ui-cardHeadText{min-height:0}
+.omni-ui-cardHeader[data-compact="true"]>.omni-ui-cardHeadText>.omni-ui-cardDesc{display:none}
 .omni-ui-cardTitle{margin:0;font-size:var(--omni-text-lg);font-weight:var(--omni-weight-semibold);line-height:var(--omni-leading-lg);color:var(--omni-label-primary)}
 .omni-ui-cardDesc{margin:0;font-size:13px;line-height:1.5;min-height:1.5em;color:var(--omni-label-tertiary);overflow-wrap:anywhere}
 .omni-ui-chevron{flex:none;color:var(--omni-label-tertiary);transition:transform var(--omni-duration-base) var(--omni-ease-standard)}

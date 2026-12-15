@@ -14,6 +14,7 @@ export const ENTRY_FILES = [
   'scripts/build/build-target.mjs',
   'scripts/shared/build-target-core.mjs',
   'scripts/build/build-suite.mjs',
+  'scripts/build/build-omnidesign.mjs',
   'scripts/build/build-management-client.mjs',
   'scripts/build/build-management-remote.mjs',
 ];

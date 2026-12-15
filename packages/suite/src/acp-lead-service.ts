@@ -146,6 +146,7 @@ export interface AcpLeadServiceDeps {
 export const ACP_DEFAULT_CONTEXT_WINDOW = 200_000;
 export const ACP_MIN_ADAPTER_CONTEXT_WINDOW = 160_000;
 export const ACP_STEER_CANCEL_SETTLE_TIMEOUT_MS = 10_000;
+export const ACP_MAX_CONSECUTIVE_UNSETTLED_ABORTS = 2;
 
 function normalizeAdapterContextWindow(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= ACP_MIN_ADAPTER_CONTEXT_WINDOW
@@ -179,6 +180,7 @@ interface InternalLeadSession {
   acpSessionId: string | null;
   acpSessionAgentId: string | null;
   acpSessionCwd: string | null;
+  consecutiveUnsettledAborts: number;
   conn: AcpClientConnection | null;
   processEntry: SharedProcessEntry | null;
   bridge: AcpMcpBridgeHandle | null;
@@ -657,6 +659,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       acpSessionId: null,
       acpSessionAgentId: null,
       acpSessionCwd: null,
+      consecutiveUnsettledAborts: 0,
       conn: null,
       processEntry: null,
       bridge: null,
@@ -704,6 +707,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     state.acpSessionId = null;
     state.acpSessionAgentId = null;
     state.acpSessionCwd = null;
+    state.consecutiveUnsettledAborts = 0;
     state.seenStepIds.clear();
     state.contextUsage = null;
     state.historySynced = false;
@@ -1817,6 +1821,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         if (!resumed) {
           state.hasCommittedInitialSync = false;
           state.seenStepIds.clear();
+          state.consecutiveUnsettledAborts = 0;
         }
         state.lastSyncedSystemHash = null;
         state.lastSyncedTeamEnabled = null;
@@ -1981,7 +1986,9 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     let promptDispatched = false;
     let promptSettled = false;
     let steerSoftCancelled = false;
+    let steerCancelTimedOut = false;
     let steerCancelTimer: ReturnType<typeof setTimeout> | null = null;
+    let dirtyCleanupPromise: Promise<void> | null = null;
     const promptAbortController = new AbortController();
     let lastTextNotifyAt = 0;
     let disposeInboxListener: (() => void) | undefined;
@@ -1997,6 +2004,28 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     const stopObservingInbox = () => {
       disposeInboxListener?.();
       disposeInboxListener = undefined;
+    };
+    const handleDirtyTurnTeardown = (): Promise<void> => {
+      if (dirtyCleanupPromise) return dirtyCleanupPromise;
+      dirtyCleanupPromise = (async () => {
+        state.staleAfterTurn = true;
+        const canPersist = () => !disposed && state.turnEpoch === myEpoch;
+        let shouldRetireSession = steerCancelTimedOut;
+        if (!shouldRetireSession && canPersist() && state.acpSessionId) {
+          state.consecutiveUnsettledAborts += 1;
+          if (state.consecutiveUnsettledAborts >= ACP_MAX_CONSECUTIVE_UNSETTLED_ABORTS) {
+            shouldRetireSession = true;
+          }
+        }
+        if (shouldRetireSession && canPersist()) {
+          resetAgentScopedSessionState(state, false);
+        }
+        void closeSessionConnection(state, true);
+        if (shouldRetireSession && dshSession && canPersist()) {
+          await appendStateRecord(dshSession, state, canPersist);
+        }
+      })();
+      return dirtyCleanupPromise;
     };
 
     const notifyReader = () => {
@@ -2145,6 +2174,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
               steerCancelTimer = setTimeout(() => {
                 steerCancelTimer = null;
                 if (!promptSettled && promptPending && !isTurnDead()) {
+                  steerCancelTimedOut = true;
                   promptAbortController.abort();
                 }
               }, steerCancelSettleTimeoutMs);
@@ -2493,6 +2523,9 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             }
             promptRes = await response;
             promptSettled = true;
+            if (state.turnEpoch === myEpoch) {
+              state.consecutiveUnsettledAborts = 0;
+            }
           } catch (err) {
             if (isTurnDead() || !steerSoftCancelled || !(err instanceof AcpProtocolError) || err.code !== 'ACP_ABORTED') throw err;
             promptRes = { stopReason: 'cancelled' };
@@ -2597,13 +2630,12 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
               }
               flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_END, true, stopped ? 'stopped' : undefined);
             }
-            if (turnContextUsageUpdated && state.contextUsage && dshSession && !isTurnDead()) {
+            if (!steerCancelTimedOut && turnContextUsageUpdated && state.contextUsage && dshSession && !isTurnDead()) {
               await appendStateRecord(dshSession, state, () => !isTurnDead());
             }
             const connectionDirty = promptDispatched && !promptSettled;
             if (connectionDirty) {
-              state.staleAfterTurn = true;
-              void closeSessionConnection(state, true);
+              await handleDirtyTurnTeardown();
             } else if (!isTurnDead()) {
               if ((state.staleAfterTurn && !state.turnActive && state.configUpdateActive === 0) || (state.conn && !state.conn.isAlive)) {
                 void closeSessionConnection(state);
@@ -2699,8 +2731,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         }
         const connectionDirty = promptDispatched && !promptSettled;
         if (connectionDirty) {
-          state.staleAfterTurn = true;
-          void closeSessionConnection(state, true);
+          await handleDirtyTurnTeardown();
         } else if ((state.staleAfterTurn && state.configUpdateActive === 0) || (state.conn && !state.conn.isAlive)) {
           void closeSessionConnection(state);
         } else {

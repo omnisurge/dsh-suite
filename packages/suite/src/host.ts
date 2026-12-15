@@ -156,6 +156,10 @@ export class SuiteDevelopment extends TypertRemoteService {
     try{return (await this.definitions()).map(definition=>definition.module);}
     catch{return [];}
    },
+   suiteVersion:async()=>{
+    try{return await this.carriedVersion();}
+    catch{return null;}
+   },
   });
   // ADR-068: the update source is configuration, and the fetched root is derived from the official
   // DSH_HOME. Only an explicit check probes the source; status never invokes the fetcher.
@@ -284,7 +288,7 @@ export class SuiteDevelopment extends TypertRemoteService {
  @Remote
  async healAcknowledge(entryId:string):Promise<{acknowledged:boolean}>{return {acknowledged:await this.healer.acknowledge(entryId)};}
  @Remote
- async healScan():Promise<HealRecord[]>{return this.healer.scan();}
+ async healScan():Promise<HealRecord[]>{return this.healer.scan({manual:true});}
  /** 读一次运行期服务；缺服务返回 undefined，由调用方决定怎么降级，不在这里抛。 */
  private lookup(name:string):unknown{return (this.ctx as unknown as {get(name:string):unknown}).get(name);}
  /** 官方 configEditor 是可选服务：不存在时卡片显示不可用，不让整行插件依赖它。 */
