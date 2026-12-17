@@ -97,7 +97,7 @@ interface SurfaceEventLike {
 }
 interface SurfaceSessionLike {
   readonly surface?: { readonly nodes?: readonly number[] };
-  eventAt?(seq: number): SurfaceEventLike | undefined;
+  readEvents?(fromSeq: number, toSeqExclusive: number): Promise<readonly SurfaceEventLike[]>;
   deriveEventMessage?(event: SurfaceEventLike): BudgetMessage | null | undefined;
   requestHeader?(): { readonly tools?: readonly unknown[] } | undefined;
 }
@@ -130,21 +130,23 @@ function toolBalanceDelta(event: SurfaceEventLike | undefined): number {
   if (event.type === 'tool/result') return -1;
   return 0;
 }
-function selectBalancedPrefixMid(
+async function selectBalancedPrefixMid(
   service: unknown,
   agent: unknown,
   start: number,
   end: number,
   overflow: BudgetPhysicalOverflow,
-): number | undefined {
+): Promise<number | undefined> {
   const tokenMeter = (service as { ctx?: { tokenMeter?: BudgetTokenMeter } })?.ctx?.tokenMeter;
   const estimateMessage = tokenMeter?.estimateMessage;
   if (typeof estimateMessage !== 'function') return undefined;
   const session = (agent as RegionAgentLike | undefined)?.session;
   const nodes = session?.surface?.nodes;
-  const eventAt = session?.eventAt;
+  // The synchronous per-sequence read is deprecated; this selector already runs inside an awaited wrapper,
+  // so it takes one range read instead of one synchronous read per node.
+  const readEvents = session?.readEvents;
   const deriveEventMessage = session?.deriveEventMessage;
-  if (!session || !Array.isArray(nodes) || typeof eventAt !== 'function' || typeof deriveEventMessage !== 'function') {
+  if (!session || !Array.isArray(nodes) || typeof readEvents !== 'function' || typeof deriveEventMessage !== 'function') {
     return undefined;
   }
   const startIdx = nodes.indexOf(start);
@@ -153,9 +155,34 @@ function selectBalancedPrefixMid(
 
   if (overflow.window - overflow.overheadTokens <= 0) return -1;
 
+  // Surface nodes are in model-visible order, not sequence order: a replacement is appended at the log tail
+  // but spliced into the position of the range it replaces, so the first node can carry the newest sequence.
+  // Read the whole sequence span the prefix touches and index it back by sequence number, which keeps each
+  // node lookup independent of that ordering.
+  let minSeq = nodes[0]!;
+  let maxSeq = nodes[0]!;
+  for (let i = 1; i < endIdx; i += 1) {
+    const seq = nodes[i]!;
+    if (seq < minSeq) minSeq = seq;
+    if (seq > maxSeq) maxSeq = seq;
+  }
+  let rangeEvents: readonly SurfaceEventLike[];
+  try {
+    rangeEvents = await readEvents.call(session, minSeq, maxSeq + 1);
+  } catch {
+    // Give up on the budget-aware split rather than splitting on a partial view.
+    return undefined;
+  }
+  if (!Array.isArray(rangeEvents)) return undefined;
+  const eventBySeq = new Map<number, SurfaceEventLike>();
+  rangeEvents.forEach((event, offset) => eventBySeq.set(minSeq + offset, event));
+  // A hole means the range read did not cover the nodes; splitting on that view would drop the L3 guards.
+  if (eventBySeq.size !== maxSeq - minSeq + 1) return undefined;
+  const readEvent = (seq: number): SurfaceEventLike | undefined => eventBySeq.get(seq);
+
   let headTokens = 0;
   if (startIdx > 0 && nodes.length > 0) {
-    const headEvent = eventAt.call(session, nodes[0]!);
+    const headEvent = readEvent(nodes[0]!);
     if (headEvent?.type === 'system/message') {
       const headMessage = deriveEventMessage.call(session, headEvent);
       if (headMessage != null) {
@@ -183,7 +210,7 @@ function selectBalancedPrefixMid(
     let bestMidIdx = -1;
     for (let i = 0; i < endIdx; i++) {
       const seq = nodes[i]!;
-      const event = eventAt.call(session, seq);
+      const event = readEvent(seq);
       balance += toolBalanceDelta(event);
       if (i < startIdx) continue;
       if (event !== undefined) {
@@ -269,7 +296,7 @@ export function installBudgetHook(service: object, owner: object, policy: Budget
           if (!isPhysicalOverflowSignal(error) || typeof start !== 'number' || typeof end !== 'number') {
             throw error;
           }
-          const mid = selectBalancedPrefixMid(this, agent, start, end, error.physicalOverflow);
+          const mid = await selectBalancedPrefixMid(this, agent, start, end, error.physicalOverflow);
           if (mid === undefined) throw error;
           if (mid < 0) {
             throw Object.assign(new Error('COMPACTION_BUDGET_INPUT_TOO_LARGE'), {

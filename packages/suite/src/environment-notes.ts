@@ -92,7 +92,6 @@ export interface ReadEnvironmentNotesOptions {
   agent?: unknown;
   cwd?: string;
   workingDirectory?: unknown;
-  sessionProjections?: unknown;
 }
 
 export interface EnvironmentNotesSectionOptions {
@@ -100,7 +99,6 @@ export interface EnvironmentNotesSectionOptions {
   agent?: unknown;
   cwd?: string;
   workingDirectory?: unknown;
-  sessionProjections?: unknown;
 }
 
 export type EnvironmentNoteValidationResult =
@@ -1307,10 +1305,28 @@ export function resolveProjectKeyFromDirectory(dir: string): string | null {
   return null;
 }
 
+/** Read a session's committed working directory from its data state cell, without the projection registry.
+ *  `known: false` means the cell is unavailable (older runtime, unregistered unit, or a foreign session
+ *  shape), not that the directory is empty. */
+function readCommittedDirectory(session: unknown): { known: boolean; value?: unknown } {
+  const rec = asRecord(session);
+  const view = typeof rec?.readonlyView === 'function' ? (rec.readonlyView as () => unknown).call(session) : undefined;
+  const viewRec = asRecord(view);
+  const getState = viewRec?.getState;
+  if (typeof getState !== 'function') return { known: false };
+  try {
+    const entry = (getState as (key: string) => unknown).call(view, 'workingDirectory');
+    if (entry === undefined) return { known: false };
+    const entryRec = asRecord(entry);
+    if (entryRec === null) return { known: false };
+    return { known: true, value: entryRec.value };
+  } catch {
+    return { known: false };
+  }
+}
 function resolveDirectoryFromAgent(
   agent: unknown,
   workingDirectory?: unknown,
-  sessionProjections?: unknown,
 ): string | null {
   const agentRec = asRecord(agent);
   if (agentRec === null) return null;
@@ -1320,33 +1336,31 @@ function resolveDirectoryFromAgent(
     const header = asRecord(asRecord(session)?.header);
     const headerCwd = typeof header?.cwd === 'string' && header.cwd.length > 0 ? header.cwd : null;
 
-    const proj = asRecord(sessionProjections);
-    if (typeof proj?.stateOf === 'function') {
-      try {
-        const dir = (proj.stateOf as (s: unknown, key: string) => unknown).call(sessionProjections, session, 'workingDirectory');
-        if (dir === null) {
-          return headerCwd;
-        }
-        if (typeof dir === 'string' && dir.length > 0) return dir;
-      } catch {
-        // Fall through to other public directory readers.
-      }
+    // The committed directory is the session data state cell (the official definition is a `string | null`
+    // initialised from the header). Reading it through the view is the documented public read and yields the
+    // same value the projection registry returns on a successful read; the service getter is only a fallback
+    // because it substitutes the deployment default for an uncommitted move, which would let that default
+    // masquerade as a session fact.
+    const committed = readCommittedDirectory(session);
+    if (committed.known) {
+      if (committed.value === null) return headerCwd;
+      if (typeof committed.value === 'string' && committed.value.length > 0) return committed.value;
     }
     const wd = asRecord(workingDirectory);
+    let onlyDefault = false;
     if (typeof wd?.get === 'function') {
       try {
         const dir = (wd.get as (s: unknown) => unknown).call(workingDirectory, session);
         if (typeof dir === 'string' && dir.length > 0) {
           const defaultDir = typeof wd.defaultDirectory === 'string' ? wd.defaultDirectory : undefined;
-          if (defaultDir !== undefined && sameDirectory(dir, defaultDir) && headerCwd === null) {
-            return null;
-          }
-          return dir;
+          if (defaultDir !== undefined && sameDirectory(dir, defaultDir)) onlyDefault = true;
+          else return dir;
         }
       } catch {
         // Fall through to session header.
       }
     }
+    if (onlyDefault && headerCwd === null) return null;
     if (headerCwd !== null) return headerCwd;
   }
 
@@ -1362,7 +1376,6 @@ function resolveActiveProjectKey(opts?: {
   agent?: unknown;
   cwd?: string;
   workingDirectory?: unknown;
-  sessionProjections?: unknown;
 }): string | null {
   if (opts?.activeProjectKey !== undefined) {
     if (opts.activeProjectKey === null) return null;
@@ -1372,7 +1385,7 @@ function resolveActiveProjectKey(opts?: {
     return PROJECT_KEY_RE.test(stripped) ? stripped : null;
   }
   if (opts?.agent !== undefined && opts.agent !== null) {
-    const dir = resolveDirectoryFromAgent(opts.agent, opts.workingDirectory, opts.sessionProjections);
+    const dir = resolveDirectoryFromAgent(opts.agent, opts.workingDirectory);
     return dir === null ? null : resolveProjectKeyFromDirectory(dir);
   }
   if (typeof opts?.cwd === 'string' && opts.cwd.length > 0) {

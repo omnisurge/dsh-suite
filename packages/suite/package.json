@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -356,10 +356,6 @@
   },
   "omnisurge": {
     "verifiedRuntimes": [
-      {
-        "version": "0.3.0-rc.1",
-        "gateScope": "G1-G5 (macOS arm64, isolated loopback native GUI)"
-      },
       {
         "version": "0.3.0-rc.2",
         "gateScope": "G1-G5 (macOS arm64, isolated loopback native GUI)"

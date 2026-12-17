@@ -10,10 +10,6 @@ interface WorkingDirectoryServiceLike {
   defaultDirectory?: string;
 }
 
-interface SessionProjectionsLike {
-  stateOf?: (session: unknown, key: string) => unknown;
-}
-
 async function resolveSessionWorkspace(
   ctx: Context,
   exec: { readonly agent?: unknown; readonly session?: unknown; readonly signal: AbortSignal },
@@ -27,15 +23,8 @@ async function resolveSessionWorkspace(
       // Fall through to inspection fallbacks.
     }
   }
-  const projections = ctx.get('sessionProjections' as never) as SessionProjectionsLike | undefined;
-  if (projections && typeof projections.stateOf === 'function' && exec.session) {
-    try {
-      const dir = projections.stateOf(exec.session, 'workingDirectory');
-      if (typeof dir === 'string' && dir.trim()) return dir.trim();
-    } catch {
-      // Ignore.
-    }
-  }
+  // The official service reads the committed projection through its own registration handle. Reading
+  // the projection registry directly is the deprecated compatibility path, so this file no longer does.
   if (wd && typeof wd.get === 'function' && exec.session) {
     try {
       const dir = wd.get(exec.session);

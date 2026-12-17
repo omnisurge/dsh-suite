@@ -324,20 +324,8 @@ function resolveSessionCwd(ctx: Context, agent: unknown): string {
   const ws = asObject(rec?.workspace);
   const sess = asObject(rec?.session);
   const header = asObject(sess?.header);
-  const projections = typeof ctx?.get === 'function'
-    ? (ctx.get('sessionProjections' as never) as { stateOf?: (s: unknown, key: string) => unknown } | undefined)
-    : undefined;
-  let projDir = '';
-  if (sess && typeof projections?.stateOf === 'function') {
-    try {
-      const wdState = projections.stateOf(sess, 'workingDirectory');
-      const wdObj = asObject(wdState);
-      if (typeof wdState === 'string' && wdState) projDir = wdState;
-      else if (typeof wdObj?.directory === 'string' && wdObj.directory) projDir = wdObj.directory;
-    } catch {
-      // Fall back to direct service lookup below.
-    }
-  }
+  // The official working-directory service reads the committed projection through its own
+  // registration handle; reading the projection registry here would be the deprecated path.
   const workingDir = typeof ctx?.get === 'function'
     ? (ctx.get('workingDirectory' as never) as { get?: (s: unknown) => unknown; defaultDirectory?: string } | undefined)
     : undefined;
@@ -353,7 +341,6 @@ function resolveSessionCwd(ctx: Context, agent: unknown): string {
     }
   }
   const rawCandidate =
-    projDir ||
     dynamicDir ||
     (typeof ws?.directory === 'string' && ws.directory) ||
     (typeof header?.cwd === 'string' && header.cwd) ||

@@ -265,7 +265,6 @@ export class AgentTeamsHost extends TypertRemoteService {
       text:(context?:unknown)=>notesSectionTextSync(notesPathOf(this.profileDir()),{
        agent:(context as {agent?:unknown}|undefined)?.agent,
        workingDirectory:this.lookup('workingDirectory'),
-       sessionProjections:this.lookup('sessionProjections'),
       }),
      });
     }catch(error){
@@ -334,7 +333,6 @@ export class AgentTeamsHost extends TypertRemoteService {
   return readEnvironmentNotesEntries(notesPathOf(this.profileDir()),filter,{
    agent,
    workingDirectory:this.lookup('workingDirectory'),
-   sessionProjections:this.lookup('sessionProjections'),
    ...(sshMap!==undefined?{resolveSshConnection:id=>sshMap.get(id)??null}:{}),
   });
  }

@@ -187,12 +187,13 @@ export class MultimodalHost extends TypertRemoteService {
  }
 
  private async recentOcrImages():Promise<{attachment:OcrImageAttachment;label:string}[]>{
-  const sessions=this.lookup('sessions') as {list?:()=>Array<{id:string;snapshotEvents?:()=>readonly {type?:string;data?:unknown}[]}>}|undefined;
+  const sessions=this.lookup('sessions') as {list?:()=>Array<{id:string;readEvents?:()=>Promise<readonly {type?:string;data?:unknown}[]>}>}|undefined;
   if(typeof sessions?.list!=='function')return [];
   const found:{attachment:OcrImageAttachment;label:string}[]=[];
   const seen=new Set<string>();
   for(const session of [...sessions.list()].reverse()){
-   const events=typeof session.snapshotEvents==='function'?session.snapshotEvents():[];
+   // The official Session exposes the asynchronous read; the synchronous one is deprecated.
+   const events=typeof session.readEvents==='function'?await session.readEvents():[];
    for(const event of [...events].reverse()){
     const payload=event.type==='user/message'?event.data:(event.data as {message?:unknown}|undefined)?.message;
     const content=(payload as {content?:unknown}|undefined)?.content;
