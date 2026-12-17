@@ -740,7 +740,9 @@ export class AcpPermissionLatch {
     this.settledBy = 'cancel';
     this.resolver({
       allow: false,
-      optionId: this.evaluation.rejectOptionId,
+      // ACP cancellation is not a selection: a cancelled permission must answer
+      // { outcome: 'cancelled' }, never { outcome: 'selected', optionId }.
+      optionId: null,
       actor: 'cancel',
       ...(reason ? { reason } : {}),
     });

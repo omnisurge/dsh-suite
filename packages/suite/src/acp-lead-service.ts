@@ -11,8 +11,10 @@ import {
 } from './acp-permission.js';
 import { resolveAcpBinary } from './acp-presets.js';
 import {
+  ACP_DEFAULT_STEER_TIMEOUT_MS,
   type AcpClientConnection,
   AcpProtocolError,
+  classifyAcpResumeFailure,
   acpConfigKind,
   type AcpLaunchEnvironment,
   type AcpMcpServerEntry,
@@ -29,9 +31,13 @@ import {
   applyAcpToolCallUpdate,
   asObject,
   computeSecretsDigest,
+  createAcpTurnOwner,
   isAgentTeamEnabled,
   pushBoundedStep,
   redactPermissionEvaluation,
+  type AcpTurnCancelOutcome,
+  type AcpTurnCancelReason,
+  type AcpTurnPromptOutcome,
 } from './acp-shared.js';
 import {
   type AcpAgentStore,
@@ -132,6 +138,10 @@ export interface AcpLeadServiceDeps {
   readonly maxLiveProcesses?: number;
   readonly maxSessionsPerProcess?: number;
   readonly steerCancelSettleTimeoutMs?: number;
+  /** Bounded grace window for Stop/consumer cancel before the prompt RPC is aborted. */
+  readonly stopCancelGraceMs?: number;
+  /** Native _session/steering RPC timeout (default 15s); exposed for focused tests. */
+  readonly steerRequestTimeoutMs?: number;
   readonly resolveBinary?: typeof resolveAcpBinary;
   readonly getCachedDiscoveredOptions?: (agentId: string) => Promise<readonly AcpDiscoveredOption[]> | readonly AcpDiscoveredOption[];
   readonly recordDiscoveredOptions?: (
@@ -146,7 +156,22 @@ export interface AcpLeadServiceDeps {
 export const ACP_DEFAULT_CONTEXT_WINDOW = 200_000;
 export const ACP_MIN_ADAPTER_CONTEXT_WINDOW = 160_000;
 export const ACP_STEER_CANCEL_SETTLE_TIMEOUT_MS = 10_000;
-export const ACP_MAX_CONSECUTIVE_UNSETTLED_ABORTS = 2;
+export const ACP_STOP_CANCEL_GRACE_MS = 2_000;
+export const ACP_STEER_REQUEST_TIMEOUT_MS = ACP_DEFAULT_STEER_TIMEOUT_MS;
+
+type AcpExternalSessionHealth = 'healthy' | 'suspect' | 'retired';
+
+const ACP_TRANSPORT_ERROR_CODES = new Set<string>([
+  'ACP_CLOSED',
+  'ACP_NOT_CONNECTED',
+  'ACP_PROCESS_EXITED',
+  'ACP_WRITE_FAILED',
+  'ACP_WRITE_BACKPRESSURE',
+]);
+
+function isAcpTransportProtocolError(err: unknown): boolean {
+  return err instanceof AcpProtocolError && ACP_TRANSPORT_ERROR_CODES.has(err.code);
+}
 
 function normalizeAdapterContextWindow(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= ACP_MIN_ADAPTER_CONTEXT_WINDOW
@@ -180,7 +205,11 @@ interface InternalLeadSession {
   acpSessionId: string | null;
   acpSessionAgentId: string | null;
   acpSessionCwd: string | null;
-  consecutiveUnsettledAborts: number;
+  acpSessionGeneration: number;
+  acpSessionHealth: AcpExternalSessionHealth;
+  acpSessionRetiredReason: string | null;
+  acpSessionRetiredAt: number | null;
+  tombstoneWritePending: boolean;
   conn: AcpClientConnection | null;
   processEntry: SharedProcessEntry | null;
   bridge: AcpMcpBridgeHandle | null;
@@ -208,6 +237,8 @@ interface InternalLeadSession {
   pendingLatch: AcpPermissionLatch | null;
   permissionChain: Promise<unknown>;
   pendingClose: Promise<void> | null;
+  settling: Promise<void> | null;
+  activeTurnCancel: ((reason: AcpTurnCancelReason) => void) | null;
   lastDurableFlushAt: number;
   durableTimer: ReturnType<typeof setTimeout> | null;
   idleTimer: ReturnType<typeof setTimeout> | null;
@@ -659,7 +690,11 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       acpSessionId: null,
       acpSessionAgentId: null,
       acpSessionCwd: null,
-      consecutiveUnsettledAborts: 0,
+      acpSessionGeneration: 0,
+      acpSessionHealth: 'healthy',
+      acpSessionRetiredReason: null,
+      acpSessionRetiredAt: null,
+      tombstoneWritePending: false,
       conn: null,
       processEntry: null,
       bridge: null,
@@ -686,6 +721,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       isChildSession: false,
       pendingLatch: null,
       pendingClose: null,
+      settling: null,
+      activeTurnCancel: null,
       permissionChain: Promise.resolve(),
       lastDurableFlushAt: 0,
       durableTimer: null,
@@ -707,7 +744,9 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     state.acpSessionId = null;
     state.acpSessionAgentId = null;
     state.acpSessionCwd = null;
-    state.consecutiveUnsettledAborts = 0;
+    state.acpSessionHealth = 'healthy';
+    state.acpSessionRetiredReason = null;
+    state.acpSessionRetiredAt = null;
     state.seenStepIds.clear();
     state.contextUsage = null;
     state.historySynced = false;
@@ -748,6 +787,18 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           state.acpSessionId = typeof data.acpSessionId === 'string' ? data.acpSessionId : null;
           state.acpSessionAgentId = state.agentId;
           state.acpSessionCwd = typeof data.acpSessionCwd === 'string' ? data.acpSessionCwd : null;
+          state.acpSessionGeneration = typeof data.acpSessionGeneration === 'number' && Number.isFinite(data.acpSessionGeneration)
+            ? Math.max(0, Math.floor(data.acpSessionGeneration))
+            : 0;
+          state.acpSessionRetiredReason = typeof data.acpSessionRetiredReason === 'string' ? data.acpSessionRetiredReason : null;
+          state.acpSessionRetiredAt = typeof data.acpSessionRetiredAt === 'number' && Number.isFinite(data.acpSessionRetiredAt)
+            ? data.acpSessionRetiredAt
+            : null;
+          // A tombstone record (acpSessionId null) may carry health/retirement metadata; a live id
+          // may be suspect after a transport failure, but never retired.
+          state.acpSessionHealth = state.acpSessionId === null
+            ? (data.acpSessionHealth === 'retired' ? 'retired' : 'healthy')
+            : (data.acpSessionHealth === 'suspect' ? 'suspect' : 'healthy');
           if (typeof data.hasCommittedInitialSync === 'boolean') {
             state.hasCommittedInitialSync = data.hasCommittedInitialSync;
           } else if (state.acpSessionId) {
@@ -891,6 +942,10 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       emblem: state.emblem,
       acpSessionId: state.acpSessionId,
       acpSessionCwd: state.acpSessionCwd,
+      acpSessionGeneration: state.acpSessionGeneration,
+      acpSessionHealth: state.acpSessionHealth,
+      ...(state.acpSessionRetiredReason ? { acpSessionRetiredReason: state.acpSessionRetiredReason } : {}),
+      ...(state.acpSessionRetiredAt ? { acpSessionRetiredAt: state.acpSessionRetiredAt } : {}),
       hasCommittedInitialSync: state.hasCommittedInitialSync,
       ...(systemSyncBaseline ? { systemSyncBaseline } : {}),
       ...(state.lastSyncedTeamEnabled !== null ? { lastSyncedTeamEnabled: state.lastSyncedTeamEnabled } : {}),
@@ -912,6 +967,58 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
   function appendStateRecord(session: unknown, state: InternalLeadSession, canAppend?: () => boolean): Promise<number | null> {
     if (disposed) return Promise.resolve(null);
     return appendRecordSafe(session, ACP_LEAD_RECORD_STATE, buildStateRecordPayload(state), canAppend);
+  }
+
+  const logger = (ctx as {
+    logger?: { warn?: (message: string, detail?: Record<string, unknown>) => void };
+  }).logger;
+
+  /** Structured observability only: codes, reasons, counts and timing; never conversation text or credentials. */
+  function logAcpEvent(code: string, detail: Record<string, unknown>): void {
+    try {
+      logger?.warn?.(code, detail);
+    } catch {
+      // Observability must never break a turn.
+    }
+  }
+
+  /**
+   * Persist a retirement tombstone and verify the write. A silent write failure would let a
+   * restart resurrect the retired acpSessionId from the previous state record.
+   */
+  async function persistStateRecordVerified(
+    session: unknown,
+    state: InternalLeadSession,
+    canAppend: () => boolean,
+    reason: string,
+  ): Promise<boolean> {
+    const seq = await appendStateRecord(session, state, canAppend);
+    if (seq !== null) {
+      state.tombstoneWritePending = false;
+      return true;
+    }
+    if (!canAppend()) return false;
+    state.tombstoneWritePending = state.acpSessionId === null;
+    logAcpEvent('ACP_STATE_TOMBSTONE_WRITE_FAILED', {
+      sessionId: state.sessionId,
+      generation: state.acpSessionGeneration,
+      reason,
+    });
+    const retry = await appendStateRecord(session, state, canAppend);
+    if (retry !== null) {
+      state.tombstoneWritePending = false;
+      return true;
+    }
+    return false;
+  }
+
+  /** Retire the external acpSessionId while keeping the PID-pool entry to finish draining. */
+  function retireAcpSessionState(state: InternalLeadSession, reason: string): void {
+    resetAgentScopedSessionState(state, false);
+    state.acpSessionHealth = 'retired';
+    state.acpSessionRetiredReason = reason;
+    state.acpSessionRetiredAt = Date.now();
+    state.staleAfterTurn = true;
   }
 
   function flushDurableProgress(
@@ -979,7 +1086,22 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     }
   }
 
-  async function closeSessionConnection(state: InternalLeadSession, retireSharedEntry = false): Promise<void> {
+  async function closeSessionConnection(
+    state: InternalLeadSession,
+    retireSharedEntry = false,
+    cancelReason: AcpTurnCancelReason = 'switch',
+  ): Promise<void> {
+    // Switching agents, restoring native mode, clearing a session or disposing the service
+    // all share the same idempotent cancel once a turn owns the connection.
+    const activeCancel = state.activeTurnCancel;
+    if (activeCancel) {
+      state.activeTurnCancel = null;
+      try {
+        activeCancel(cancelReason);
+      } catch {
+        // Forced cancellation is best-effort before teardown.
+      }
+    }
     clearIdleTimer(state);
     if (state.durableTimer) {
       clearTimeout(state.durableTimer);
@@ -1709,11 +1831,14 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
 
     if (
       !state.staleAfterTurn &&
-      state.conn?.isAlive &&
+      state.conn?.isUsable &&
       state.connAgentId === agentConfig.id &&
       state.connFingerprint === expectedConnKey &&
       state.connCwd === cwd &&
-      state.acpSessionId
+      state.acpSessionId &&
+      state.acpSessionHealth === 'healthy' &&
+      state.processEntry !== null &&
+      state.processEntry.state === 'ready'
     ) {
       clearIdleTimer(state);
       if (state.processEntry) {
@@ -1778,22 +1903,62 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       );
       let resumed = false;
       if (canTryResume && state.acpSessionId) {
+        const previousAcpSessionId = state.acpSessionId;
+        const previousGeneration = state.acpSessionGeneration;
         try {
-          await conn.resumeOrLoadSession(state.acpSessionId, cwd, undefined, mcpServers, signal);
-          acpSessionId = state.acpSessionId;
+          await conn.resumeOrLoadSession(previousAcpSessionId, cwd, undefined, mcpServers, signal);
+          acpSessionId = previousAcpSessionId;
           resumed = true;
-        } catch {
+          logAcpEvent('ACP_SESSION_RECOVERY_RESUMED', {
+            sessionId: state.sessionId,
+            agentId: agentConfig.id,
+            generation: previousGeneration,
+          });
+        } catch (err) {
           if (isStale()) {
             throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
           }
+          const kind = classifyAcpResumeFailure(err);
+          if (kind !== 'unsupported' && kind !== 'session-missing') {
+            // Auth, transient and unverified failures do not prove the external session is gone.
+            state.acpSessionHealth = 'suspect';
+            await appendStateRecord(dshSession, state, () => !isStale());
+            logAcpEvent('ACP_SESSION_RECOVERY_FAILED', {
+              sessionId: state.sessionId,
+              agentId: agentConfig.id,
+              generation: previousGeneration,
+              kind,
+              code: err instanceof AcpProtocolError ? err.code : null,
+            });
+            throw new AcpLeadError(
+              kind === 'auth'
+                ? 'ACP_RECOVERY_AUTH_REQUIRED'
+                : kind === 'transient'
+                  ? 'ACP_RECOVERY_TRANSIENT'
+                  : 'ACP_RECOVERY_UNVERIFIED',
+              kind === 'auth'
+                ? 'The external ACP session could not be resumed because authentication is required. The previous acpSessionId was preserved; re-authenticate and retry instead of starting a new session.'
+                : kind === 'transient'
+                  ? 'The external ACP session could not be resumed because of a transient transport or timeout failure. The previous acpSessionId was preserved; retry instead of starting a new session.'
+                  : 'The external ACP session could not be resumed and the failure does not prove it is gone. The previous acpSessionId was preserved; retry or inspect the adapter before starting a new session.',
+            );
+          }
+          logAcpEvent('ACP_SESSION_RECOVERY_REBUILD', {
+            sessionId: state.sessionId,
+            agentId: agentConfig.id,
+            generation: previousGeneration,
+            kind,
+          });
           const created = await conn.newSession(cwd, undefined, mcpServers, signal);
           acpSessionId = created.sessionId;
           createdAcpSessionId = acpSessionId;
+          state.acpSessionGeneration = previousGeneration + 1;
         }
       } else {
         const created = await conn.newSession(cwd, undefined, mcpServers, signal);
         acpSessionId = created.sessionId;
         createdAcpSessionId = acpSessionId;
+        state.acpSessionGeneration += 1;
       }
 
       if (isStale()) {
@@ -1811,6 +1976,9 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       state.acpSessionId = acpSessionId;
       state.acpSessionAgentId = agentConfig.id;
       state.acpSessionCwd = cwd;
+      state.acpSessionHealth = 'healthy';
+      state.acpSessionRetiredReason = null;
+      state.acpSessionRetiredAt = null;
       state.appliedConfigSignature = null;
       const resumedCommitted = resumed && state.hasCommittedInitialSync;
       state.historySynced = resumedCommitted;
@@ -1821,7 +1989,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         if (!resumed) {
           state.hasCommittedInitialSync = false;
           state.seenStepIds.clear();
-          state.consecutiveUnsettledAborts = 0;
         }
         state.lastSyncedSystemHash = null;
         state.lastSyncedTeamEnabled = null;
@@ -1846,7 +2013,17 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           syncSingleSessionSelection(state, dshAgent);
         }
       }
-      void appendStateRecord(dshSession, state, () => !isStale());
+      // State records must land in order: a fire-and-forget connect write could otherwise
+      // overwrite a later tombstone/recovery record and resurrect a stale acpSessionId.
+      const stateSeq = await appendStateRecord(dshSession, state, () => !isStale());
+      if (stateSeq !== null) {
+        state.tombstoneWritePending = false;
+      } else if (!isStale()) {
+        logAcpEvent('ACP_STATE_RECORD_WRITE_FAILED', { sessionId: state.sessionId, phase: 'connect' });
+      }
+      if (isStale()) {
+        throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
+      }
       return { conn, acpSessionId, reconnected: true };
     } catch (err) {
       if (bridge) {
@@ -1873,6 +2050,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       : undefined;
     const dshAgent = options.sessionId ? agentsSvc?.get?.(options.sessionId) : undefined;
     const state = dshAgent ? hydrateFromAgent(dshAgent) : (options.sessionId ? sessions.get(options.sessionId) : undefined);
+    const stopCancelGraceMs = deps.stopCancelGraceMs ?? ACP_STOP_CANCEL_GRACE_MS;
+    const steerRequestTimeoutMs = deps.steerRequestTimeoutMs ?? ACP_STEER_REQUEST_TIMEOUT_MS;
 
     // Non-conversation purposes (title generation, compaction, etc.) must NEVER hijack ACP.
     if (typeof options.purpose === 'string' && options.purpose.trim().length > 0) {
@@ -1898,6 +2077,12 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
 
     if (!options.sessionId || !dshAgent || !state) {
       throw new AcpLeadError('ACP_LEAD_SESSION_UNAVAILABLE', 'Active DSH session is required for ACP Lead Direct Mode.');
+    }
+
+    // Same-session settling barrier: never dispatch the next prompt while a previous turn is
+    // still retaining its session/prompt pending entry inside the cancel grace window.
+    if (state.settling) {
+      await state.settling;
     }
 
     const dshSession = asObject(dshAgent)?.session;
@@ -1983,49 +2168,21 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     let turnCancelled = false;
     let turnContextUsageUpdated = false;
     let promptPending = false;
-    let promptDispatched = false;
     let promptSettled = false;
     let steerSoftCancelled = false;
-    let steerCancelTimedOut = false;
-    let steerCancelTimer: ReturnType<typeof setTimeout> | null = null;
-    let dirtyCleanupPromise: Promise<void> | null = null;
+    let cancelSent = false;
+    let outputStopped = false;
+    let cancelCompletion: Promise<AcpTurnCancelOutcome | null> | null = null;
+    let finalizePromise: Promise<void> | null = null;
     const promptAbortController = new AbortController();
     let lastTextNotifyAt = 0;
     let disposeInboxListener: (() => void) | undefined;
 
     const ownsTurn = () => !disposed && !consumerClosed && state.turnEpoch === myEpoch;
     const isTurnDead = () => !ownsTurn() || Boolean(options.signal?.aborted);
-    const clearSteerCancelTimer = () => {
-      if (steerCancelTimer) {
-        clearTimeout(steerCancelTimer);
-        steerCancelTimer = null;
-      }
-    };
     const stopObservingInbox = () => {
       disposeInboxListener?.();
       disposeInboxListener = undefined;
-    };
-    const handleDirtyTurnTeardown = (): Promise<void> => {
-      if (dirtyCleanupPromise) return dirtyCleanupPromise;
-      dirtyCleanupPromise = (async () => {
-        state.staleAfterTurn = true;
-        const canPersist = () => !disposed && state.turnEpoch === myEpoch;
-        let shouldRetireSession = steerCancelTimedOut;
-        if (!shouldRetireSession && canPersist() && state.acpSessionId) {
-          state.consecutiveUnsettledAborts += 1;
-          if (state.consecutiveUnsettledAborts >= ACP_MAX_CONSECUTIVE_UNSETTLED_ABORTS) {
-            shouldRetireSession = true;
-          }
-        }
-        if (shouldRetireSession && canPersist()) {
-          resetAgentScopedSessionState(state, false);
-        }
-        void closeSessionConnection(state, true);
-        if (shouldRetireSession && dshSession && canPersist()) {
-          await appendStateRecord(dshSession, state, canPersist);
-        }
-      })();
-      return dirtyCleanupPromise;
     };
 
     const notifyReader = () => {
@@ -2052,7 +2209,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     };
 
     const appendDelta = (kind: 'reasoning' | 'text', text: string) => {
-      if (!text) return;
+      if (!text || outputStopped) return;
       if (openBlock && openBlock.type !== kind) {
         closeOpenBlock();
       }
@@ -2073,14 +2230,227 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     const cancelReceipt = 'The request was cancelled by the client.';
     let receiptPrefix = '';
     const emitText = (text: string) => {
+      if (outputStopped) return;
       const normalized = textLinkNormalizer.push(text);
       if (normalized) appendDelta('text', normalized);
     };
     const flushPendingText = (cancelled = false) => {
+      if (outputStopped) {
+        receiptPrefix = '';
+        textLinkNormalizer.flush();
+        return;
+      }
       if (receiptPrefix && !(cancelled && receiptPrefix.trim() === cancelReceipt)) emitText(receiptPrefix);
       receiptPrefix = '';
       const tail = textLinkNormalizer.flush();
       if (tail) appendDelta('text', tail);
+    };
+
+    const turnOwner = createAcpTurnOwner({
+      onCancel: (reason) => {
+        if (reason !== 'steer' && reason !== 'steer-failure') {
+          outputStopped = true;
+          chunkQueue.length = 0;
+          openBlock = null;
+          receiptPrefix = '';
+        }
+        if (state.turnEpoch === myEpoch) {
+          state.bridge?.setTurnActive(false);
+          if (state.pendingLatch && !state.pendingLatch.isSettled) {
+            state.pendingLatch.cancel('Turn ' + reason);
+          }
+        }
+        if (!cancelSent && promptPending && connRef && acpSessionIdRef && connRef.isAlive) {
+          cancelSent = true;
+          connRef.cancel(acpSessionIdRef);
+        }
+      },
+      onGraceTimeout: () => {
+        try {
+          promptAbortController.abort();
+        } catch {
+          // The prompt RPC may already have settled.
+        }
+      },
+      onPhaseChange: (phase) => {
+        if (phase === 'cancelling') {
+          logAcpEvent('ACP_TURN_CANCEL_REQUESTED', {
+            sessionId: state.sessionId,
+            inFlightTools: state.bridge?.getInFlightCallCount() ?? 0,
+          });
+        }
+      },
+    });
+
+    const finalizeTurn = (): Promise<void> => {
+      if (finalizePromise) return finalizePromise;
+      finalizePromise = (async () => {
+        try {
+        // The finalizer is the single teardown path for producer completion, early consumer
+        // exit, Stop, Fallback A and switch/dispose. It never fabricates a cancelled ACK.
+        if (!turnOwner.cancelled && !turnOwner.terminal) turnOwner.settle();
+        const outcome = await turnOwner.completion;
+        if (abortListener) {
+          options.signal?.removeEventListener('abort', abortListener);
+          abortListener = null;
+        }
+        disposeTurnHandlers?.();
+        disposeTurnHandlers = null;
+        stopObservingInbox();
+        const canPersist = () => !disposed && state.turnEpoch === myEpoch;
+        const timedOut = outcome?.kind === 'timeout' || outcome?.kind === 'forced';
+        const transportFailure = outcome?.kind === 'transport'
+          || (streamFailure instanceof AcpProtocolError && isAcpTransportProtocolError(streamFailure));
+        const cancelledAck = outcome?.kind === 'ack-cancelled';
+        const inFlightTools = state.bridge?.getInFlightCallCount() ?? 0;
+        if (state.turnEpoch === myEpoch) {
+          // Only clear the hook that belongs to this turn: a switch/dispose may already have
+          // started a newer turn whose activeTurnCancel must survive this stale finalizer.
+          state.activeTurnCancel = null;
+          state.turnActive = false;
+          state.bridge?.setTurnActive(false);
+          state.updatedAt = Date.now();
+          if (state.processEntry) state.processEntry.lastUsedAt = state.updatedAt;
+          if (state.status === 'running' || state.status === 'waiting_permission') {
+            state.status = 'idle';
+            state.waitingKind = undefined;
+          }
+          const stoppedForRecord = state.status !== 'error' && (turnCancelled || isTurnDead() || timedOut);
+          if (durableStarted && !durableEnded) {
+            durableEnded = true;
+            state.steps = state.steps.map((step) => (
+              step.status === 'running'
+                ? { ...step, status: stoppedForRecord ? 'warn' : state.status === 'error' ? 'err' : 'ok' }
+                : step
+            ));
+            if (stoppedForRecord && !state.summary) state.summary = '已停止';
+            flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_END, true, stoppedForRecord ? 'stopped' : undefined);
+          }
+          if (!timedOut && turnContextUsageUpdated && state.contextUsage && dshSession && !isTurnDead()) {
+            await appendStateRecord(dshSession, state, () => !isTurnDead());
+          }
+          if (timedOut) {
+            const retireReason = 'cancel-timeout:' + (outcome?.reason ?? 'stop');
+            retireAcpSessionState(state, retireReason);
+            // The external session is retired: never send a blocking session/close to a
+            // possibly wedged adapter during teardown.
+            state.connAcpSessionId = null;
+            logAcpEvent('ACP_SESSION_RETIRED', {
+              sessionId: state.sessionId,
+              agentId: state.agentId,
+              generation: state.acpSessionGeneration,
+              reason: retireReason,
+              cancelReason: outcome?.reason ?? null,
+              ackLatencyMs: outcome?.ackLatencyMs ?? null,
+              graceMs: outcome?.graceMs ?? null,
+              forced: outcome?.forced ?? false,
+              inFlightTools,
+            });
+            await closeSessionConnection(state, true, outcome?.reason ?? 'stop');
+            if (dshSession && canPersist()) {
+              await persistStateRecordVerified(dshSession, state, canPersist, retireReason);
+            }
+          } else if (transportFailure) {
+            state.acpSessionHealth = 'suspect';
+            state.staleAfterTurn = true;
+            logAcpEvent('ACP_SESSION_SUSPECT', {
+              sessionId: state.sessionId,
+              generation: state.acpSessionGeneration,
+              code: streamFailure instanceof AcpProtocolError ? streamFailure.code : null,
+              inFlightTools,
+            });
+            await closeSessionConnection(state, false, outcome?.reason ?? 'consumer');
+            if (dshSession && canPersist()) {
+              const seq = await appendStateRecord(dshSession, state, canPersist);
+              if (seq === null) {
+                logAcpEvent('ACP_STATE_RECORD_WRITE_FAILED', { sessionId: state.sessionId, phase: 'suspect' });
+              } else {
+                state.tombstoneWritePending = false;
+              }
+            }
+          } else if (cancelledAck || outcome?.kind === 'normal-terminal') {
+            state.acpSessionHealth = 'healthy';
+            if (state.staleAfterTurn && state.configUpdateActive === 0) {
+              await closeSessionConnection(state, true, outcome?.reason ?? 'stop');
+            } else {
+              armIdleTimer(state);
+            }
+          } else if (state.status === 'error') {
+            if (!state.conn?.isAlive || state.staleAfterTurn) {
+              await closeSessionConnection(state, state.staleAfterTurn, outcome?.reason ?? 'consumer');
+            } else {
+              armIdleTimer(state);
+            }
+          } else if (state.staleAfterTurn || (state.conn !== null && !state.conn.isAlive)) {
+            await closeSessionConnection(state, state.staleAfterTurn, outcome?.reason ?? 'consumer');
+          } else {
+            armIdleTimer(state);
+          }
+          if (outcome) {
+            logAcpEvent('ACP_TURN_CANCEL_SETTLED', {
+              sessionId: state.sessionId,
+              reason: outcome.reason,
+              outcome: outcome.kind,
+              ackLatencyMs: outcome.ackLatencyMs,
+              graceMs: outcome.graceMs,
+              forced: outcome.forced,
+              inFlightTools,
+              retired: timedOut,
+            });
+          }
+          scheduleNotify(true);
+        }
+        } catch (err) {
+          logAcpEvent('ACP_TURN_FINALIZE_FAILED', {
+            sessionId: state.sessionId,
+            code: err instanceof AcpProtocolError || err instanceof AcpLeadError ? err.code : null,
+          });
+        } finally {
+          turnOwner.release();
+          streamDone = true;
+          notifyReader();
+        }
+      })();
+      return finalizePromise;
+    };
+
+    const requestCancel = (
+      reason: AcpTurnCancelReason,
+      graceMs: number,
+      force = false,
+    ): Promise<AcpTurnCancelOutcome | null> => {
+      if (reason === 'steer' || reason === 'steer-failure') {
+        // Fallback A is a handoff, not a user stop: keep emitting the adapter stream and let the
+        // producer settle before the next DSH step. A steer timeout still aborts the RPC.
+        if (reason === 'steer') steerSoftCancelled = true;
+        const completion = turnOwner.cancelOnce(reason, { graceMs, force });
+        if (!cancelCompletion) cancelCompletion = completion;
+        return completion;
+      }
+      turnCancelled = true;
+      outputStopped = true;
+      chunkQueue.length = 0;
+      openBlock = null;
+      receiptPrefix = '';
+      if (state.turnEpoch === myEpoch) {
+        state.turnActive = false;
+        if (state.status === 'running' || state.status === 'waiting_permission') {
+          state.status = 'idle';
+          state.waitingKind = undefined;
+        }
+      }
+      streamDone = true;
+      notifyReader();
+      const completion = turnOwner.cancelOnce(reason, { graceMs, force });
+      if (!cancelCompletion) cancelCompletion = completion;
+      if (!finalizePromise) {
+        const final = finalizeTurn();
+        state.settling = final;
+        void final.finally(() => {
+          if (state.settling === final) state.settling = null;
+        });
+      }
+      return completion;
     };
 
     try {
@@ -2155,6 +2525,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       let awaitingNativeSteer = false;
       let steerStopped = false;
       let steerFailure: unknown;
+      let steerAbortFailure: unknown;
       const approvalPending = () => state.status === 'waiting_permission' && !!state.pendingLatch && !state.pendingLatch.isSettled;
       const canSteer = () => promptPending && !isTurnDead() && conn.isAlive && !steerSoftCancelled && !steerStopped;
 
@@ -2168,18 +2539,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             // Recheck the live queue here, including after approval or a failed native steer.
             if (!pending.some(message => asObject(message.source)?.kind === 'user')) return;
             steerSoftCancelled = true;
-            conn.cancel(acpSessionId);
-            clearSteerCancelTimer();
-            if (steerCancelSettleTimeoutMs > 0 && Number.isFinite(steerCancelSettleTimeoutMs)) {
-              steerCancelTimer = setTimeout(() => {
-                steerCancelTimer = null;
-                if (!promptSettled && promptPending && !isTurnDead()) {
-                  steerCancelTimedOut = true;
-                  promptAbortController.abort();
-                }
-              }, steerCancelSettleTimeoutMs);
-              steerCancelTimer.unref?.();
-            }
+            void requestCancel('steer', steerCancelSettleTimeoutMs);
             return;
           }
           const blocks: AcpPromptBlock[] = [];
@@ -2196,10 +2556,23 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           let outcome: Awaited<ReturnType<AcpClientConnection['steerSession']>>['outcome'];
           awaitingNativeSteer = true;
           try {
-            ({ outcome } = await conn.steerSession(acpSessionId, blocks, { idleBehavior: 'promptRequired', signal: options.signal }));
+            ({ outcome } = await conn.steerSession(acpSessionId, blocks, {
+              idleBehavior: 'promptRequired',
+              signal: options.signal,
+              timeoutMs: steerRequestTimeoutMs,
+            }));
           } catch (err) {
             if (isTurnDead()) return;
-            if (!(err instanceof AcpProtocolError) || err.code !== 'ACP_METHOD_NOT_FOUND') throw err;
+            if (!(err instanceof AcpProtocolError) || err.code !== 'ACP_METHOD_NOT_FOUND') {
+              if (err instanceof AcpProtocolError && err.code === 'ACP_RPC_TIMEOUT') {
+                // The native steering request timed out. Independently start the bounded
+                // cancel/abort controller instead of parking behind the prompt response.
+                steerAbortFailure = err;
+                steerStopped = true;
+                void requestCancel('steer-failure', steerCancelSettleTimeoutMs);
+              }
+              throw err;
+            }
             outcome = 'failed';
           } finally {
             awaitingNativeSteer = false;
@@ -2441,7 +2814,11 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
                   scheduleNotify(true);
                   flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_UPDATE, true);
                 }
-                if (outcome.optionId) {
+                // ACP cancellation is not a selection. Even when the evaluation carries a
+                // reject option id, a cancelled latch must answer { outcome: 'cancelled' }.
+                if (outcome.actor === 'cancel') {
+                  resolve({ outcome: { outcome: 'cancelled' } });
+                } else if (outcome.optionId) {
                   resolve({ outcome: { outcome: 'selected', optionId: outcome.optionId } });
                 } else {
                   resolve({ outcome: { outcome: 'cancelled' } });
@@ -2484,20 +2861,15 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         ensureRecordStarted();
       }
 
+      // Switch, restore-native, clear-session and dispose share the same forced cancel path.
+      state.activeTurnCancel = (reason) => {
+        void requestCancel(reason, 0, true);
+      };
+
       abortListener = () => {
-        turnCancelled = true;
-        clearSteerCancelTimer();
-        if (state.turnEpoch === myEpoch) {
-          if (state.pendingLatch && !state.pendingLatch.isSettled) {
-            state.pendingLatch.cancel('Turn aborted');
-          }
-          if (promptPending && !steerSoftCancelled) conn.cancel(acpSessionId);
-          if (promptDispatched && !promptSettled) {
-            state.staleAfterTurn = true;
-          }
-        }
-        promptAbortController.abort();
-        notifyReader();
+        // Do not abort the prompt RPC in the same stack as session/cancel: retain the pending
+        // entry so a healthy adapter can still answer with stopReason cancelled inside grace.
+        void requestCancel('stop', stopCancelGraceMs);
       };
       options.signal?.addEventListener('abort', abortListener, { once: true });
 
@@ -2507,7 +2879,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           if (isTurnDead()) {
             throw new AcpLeadError('ACP_ABORTED', 'Turn aborted before prompt dispatch.');
           }
-          promptDispatched = true;
+          turnOwner.markRunning();
           const response = conn.promptBlocks(acpSessionId, promptBlocks, promptAbortController.signal);
           promptPending = true;
           try {
@@ -2523,18 +2895,52 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             }
             promptRes = await response;
             promptSettled = true;
-            if (state.turnEpoch === myEpoch) {
-              state.consecutiveUnsettledAborts = 0;
-            }
+            turnOwner.markPromptSettled(promptRes.stopReason === 'cancelled' ? 'cancelled' : 'normal');
           } catch (err) {
-            if (isTurnDead() || !steerSoftCancelled || !(err instanceof AcpProtocolError) || err.code !== 'ACP_ABORTED') throw err;
-            promptRes = { stopReason: 'cancelled' };
+            promptSettled = true;
+            turnOwner.markPromptSettled(isAcpTransportProtocolError(err) ? 'transport' : 'rejected');
+            if (turnOwner.cancelReason === 'steer-failure') {
+              // A native steering timeout wakes the turn independently: surface the adapter
+              // error (the finalizer retires the poisoned session on the grace timeout).
+              const failure = steerAbortFailure ?? steerFailure;
+              if (!isTurnDead() && failure !== undefined) {
+                flushPendingText();
+                closeOpenBlock();
+                streamFailure = failure;
+                state.status = 'error';
+                state.errorCode = failure instanceof AcpProtocolError || failure instanceof AcpLeadError
+                  ? failure.code
+                  : 'ACP_LEAD_STEER_FAILED';
+                state.errorMessage = connRef ? connRef.redact(failure instanceof Error ? failure.message : String(failure)) : 'Steering failed.';
+                state.summary = state.errorMessage || '纠偏失败';
+                ensureRecordStarted();
+              }
+              return;
+            }
+            if (turnOwner.cancelReason === 'steer') {
+              // The handoff grace expired and the RPC was aborted. Never fabricate a cancelled
+              // ACK: close the visible step and let the finalizer retire the poisoned session.
+              if (!isTurnDead()) {
+                flushPendingText();
+                closeOpenBlock();
+                pushChunk({ type: 'finish', reason: { kind: 'stop' } });
+                state.status = 'idle';
+                state.waitingKind = undefined;
+                state.steps = state.steps.map((s) => (s.status === 'running' ? { ...s, status: 'warn' } : s));
+                state.summary = state.steps.length > 0
+                  ? '共执行 ' + state.steps.length + ' 步'
+                  : (state.summary || '已结束');
+              }
+              return;
+            }
+            if (isTurnDead() || turnCancelled || turnOwner.cancelled) return;
+            throw err;
           } finally {
             promptPending = false;
-            clearSteerCancelTimer();
             stopObservingInbox();
           }
 
+          if (!promptRes) return;
           const cancelledAck = promptRes.stopReason === 'cancelled';
           turnCancelled ||= cancelledAck && !steerSoftCancelled;
           if (!ownsTurn() || (options.signal?.aborted && !cancelledAck)) return;
@@ -2607,46 +3013,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             state.status = 'idle';
           }
         } finally {
-          clearSteerCancelTimer();
-          stopObservingInbox();
-          if (abortListener) {
-            options.signal?.removeEventListener('abort', abortListener);
-          }
-          disposeTurnHandlers?.();
-          disposeTurnHandlers = null;
-          if (ownsTurn()) {
-            state.turnActive = false;
-            state.bridge?.setTurnActive(false);
-            state.updatedAt = Date.now();
-            if (state.processEntry) {
-              state.processEntry.lastUsedAt = state.updatedAt;
-            }
-            if (durableStarted && !durableEnded) {
-              durableEnded = true;
-              const stopped = state.status !== 'error' && (turnCancelled || isTurnDead());
-              if (stopped || state.status === 'error') {
-                const settledStatus = state.status === 'error' ? 'err' : 'warn';
-                state.steps = state.steps.map((s) => (s.status === 'running' ? { ...s, status: settledStatus } : s));
-              }
-              flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_END, true, stopped ? 'stopped' : undefined);
-            }
-            if (!steerCancelTimedOut && turnContextUsageUpdated && state.contextUsage && dshSession && !isTurnDead()) {
-              await appendStateRecord(dshSession, state, () => !isTurnDead());
-            }
-            const connectionDirty = promptDispatched && !promptSettled;
-            if (connectionDirty) {
-              await handleDirtyTurnTeardown();
-            } else if (!isTurnDead()) {
-              if ((state.staleAfterTurn && !state.turnActive && state.configUpdateActive === 0) || (state.conn && !state.conn.isAlive)) {
-                void closeSessionConnection(state);
-              } else {
-                armIdleTimer(state);
-              }
-            }
-          }
-          streamDone = true;
-          scheduleNotify(true);
-          notifyReader();
+          await finalizeTurn();
         }
       })();
 
@@ -2667,8 +3034,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         throw streamFailure;
       }
     } catch (err) {
-      if (!isTurnDead()) {
-        if (state.turnEpoch === myEpoch) {
+      if (state.turnEpoch === myEpoch) {
+        if (!isTurnDead()) {
           state.status = 'error';
           state.errorCode = err instanceof AcpProtocolError || err instanceof AcpLeadError ? err.code : 'ACP_LEAD_TURN_FAILED';
           const rawMsg = err instanceof Error ? err.message : String(err);
@@ -2678,66 +3045,21 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             durableStarted = true;
             flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_START, true);
           }
-        }
-      } else if (state.turnEpoch === myEpoch) {
-        turnCancelled = true;
-        state.status = 'idle';
-        state.waitingKind = undefined;
-      }
-      throw err;
-    } finally {
-      clearSteerCancelTimer();
-      stopObservingInbox();
-      if (abortListener) {
-        options.signal?.removeEventListener('abort', abortListener);
-      }
-      disposeTurnHandlers?.();
-      disposeTurnHandlers = null;
-      if (!streamDone) {
-        consumerClosed = true;
-        if (state.status !== 'error') {
+        } else {
           turnCancelled = true;
-        }
-        if (state.turnEpoch === myEpoch) {
-          if (state.pendingLatch && !state.pendingLatch.isSettled) {
-            state.pendingLatch.cancel('Consumer stopped reading');
-          }
-          if (connRef && acpSessionIdRef && promptPending && !steerSoftCancelled) {
-            connRef.cancel(acpSessionIdRef);
-          }
-        }
-        promptAbortController.abort();
-      }
-      if (state.turnEpoch === myEpoch) {
-        state.turnActive = false;
-        state.bridge?.setTurnActive(false);
-        const curStatus = state.status as AcpLeadStatus;
-        if (curStatus === 'running' || curStatus === 'waiting_permission') {
           state.status = 'idle';
           state.waitingKind = undefined;
         }
-        state.updatedAt = Date.now();
-        if (state.processEntry) {
-          state.processEntry.lastUsedAt = state.updatedAt;
-        }
-        if (durableStarted && !durableEnded) {
-          durableEnded = true;
-          const stopped = state.status !== 'error' && (turnCancelled || isTurnDead());
-          if (stopped || state.status === 'error') {
-            const settledStatus = state.status === 'error' ? 'err' : 'warn';
-            state.steps = state.steps.map((s) => (s.status === 'running' ? { ...s, status: settledStatus } : s));
-          }
-          flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_END, true, stopped ? 'stopped' : undefined);
-        }
-        const connectionDirty = promptDispatched && !promptSettled;
-        if (connectionDirty) {
-          await handleDirtyTurnTeardown();
-        } else if ((state.staleAfterTurn && state.configUpdateActive === 0) || (state.conn && !state.conn.isAlive)) {
-          void closeSessionConnection(state);
-        } else {
-          armIdleTimer(state);
-        }
       }
+      throw err;
+    } finally {
+      if (!streamDone) {
+        consumerClosed = true;
+        if (state.status !== 'error') turnCancelled = true;
+        void requestCancel('consumer', stopCancelGraceMs);
+        notifyReader();
+      }
+      await finalizeTurn();
       scheduleNotify(true);
     }
   }
@@ -3391,7 +3713,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     for (const state of sessions.values()) {
       state.turnEpoch += 1;
       state.turnActive = false;
-      ops.push(closeSessionConnection(state));
+      ops.push(closeSessionConnection(state, false, 'dispose'));
     }
     ops.push(disposeProcessPool());
     for (const bridge of [...activeBridges]) {

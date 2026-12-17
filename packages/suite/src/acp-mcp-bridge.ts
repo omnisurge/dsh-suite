@@ -164,6 +164,8 @@ export interface AcpMcpBridgeHandle {
   readonly mcpServerEntries: readonly AcpMcpServerEntry[];
   getCatalogSnapshot(signal: AbortSignal, disclosedPurposes?: ReadonlyMap<string, string>): Promise<AcpBridgeCatalogSnapshot>;
   setTurnActive(active: boolean): void;
+  /** Number of tool calls currently in flight; used for turn-cancel observability. */
+  getInFlightCallCount(): number;
   close(): Promise<void>;
 }
 
@@ -448,6 +450,17 @@ function sendJson(res: ServerResponse, status: number, payload: unknown, extraHe
     ...extraHeaders,
   });
   res.end(body);
+}
+
+/** Write once; a settled/aborted HTTP response must never receive a late tool result. */
+function sendJsonIfWritable(res: ServerResponse, status: number, payload: unknown): boolean {
+  if (res.headersSent || res.writableEnded || res.destroyed) return false;
+  try {
+    sendJson(res, status, payload);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<{ readonly ok: true; readonly data: unknown } | { readonly ok: false; readonly status: number; readonly error: string }> {
@@ -917,11 +930,35 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
             callController.abort(new Error(`Bridge tool call "${toolName}" timed out after ${effectiveCallTimeoutMs}ms.`));
           }, effectiveCallTimeoutMs);
           timer.unref?.();
-          const result = await executeAllowedTool(toolName, def, toolArgs, callController.signal);
-          sendJson(res, 200, { jsonrpc: '2.0', id, result });
+          const execution = executeAllowedTool(toolName, def, toolArgs, callController.signal);
+          // A downstream tool that ignores AbortSignal must not stall the HTTP settlement:
+          // race the execution against the controller so turn deactivation and the timeout
+          // return an error now, then absorb the late result quietly.
+          void execution.catch(() => undefined);
+          let removeAbortListener = () => {};
+          const aborted = new Promise<never>((_, reject) => {
+            const onAbort = () => {
+              reject(callController.signal.reason instanceof Error
+                ? callController.signal.reason
+                : new Error('ACP MCP bridge call aborted.'));
+            };
+            if (callController.signal.aborted) {
+              onAbort();
+              return;
+            }
+            callController.signal.addEventListener('abort', onAbort, { once: true });
+            removeAbortListener = () => callController.signal.removeEventListener('abort', onAbort);
+          });
+          let result: Awaited<ReturnType<typeof executeAllowedTool>>;
+          try {
+            result = await Promise.race([execution, aborted]);
+          } finally {
+            removeAbortListener();
+          }
+          sendJsonIfWritable(res, 200, { jsonrpc: '2.0', id, result });
         } catch (err) {
           const message = redactAll(err instanceof Error ? err.message : String(err));
-          sendJson(res, 200, {
+          sendJsonIfWritable(res, 200, {
             jsonrpc: '2.0',
             id,
             result: {
@@ -1024,6 +1061,9 @@ export async function createAcpMcpBridge(options: AcpMcpBridgeOptions): Promise<
       if (!active) {
         abortControllers(inFlightCallControllers, 'ACP turn is no longer active.');
       }
+    },
+    getInFlightCallCount() {
+      return inFlightCallControllers.size;
     },
     close() {
       if (closePromise) return closePromise;

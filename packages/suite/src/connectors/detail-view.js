@@ -211,9 +211,13 @@ function TemplateGuideBlock({t,templateSpec,collapsible}){
     h('ol',{className:'omni-ui-stack'},
       steps.map((stepKey,idx)=>h('li',{key:stepKey,className:'omni-ui-hint','data-testid':'connector-template-step-'+idx},t(stepKey))),
     ),
-    templateSpec.docsUrl?h('p',{className:'omni-ui-metaLine'},
+    templateSpec.tokenSetupUrl?h('p',{className:'omni-ui-metaLine'},
+      t('fieldTokenSetupUrl')+': ',
+      h('a',{href:templateSpec.tokenSetupUrl,target:'_blank',rel:'noreferrer noopener','data-testid':'connector-template-token-url'},templateSpec.tokenSetupUrl),
+    ):null,
+    templateSpec.docsUrl&&templateSpec.docsUrl!==templateSpec.tokenSetupUrl?h('p',{className:'omni-ui-metaLine'},
       t('fieldDocsUrl')+': ',
-      h('a',{href:templateSpec.docsUrl,target:'_blank',rel:'noreferrer noopener'},templateSpec.docsUrl),
+      h('a',{href:templateSpec.docsUrl,target:'_blank',rel:'noreferrer noopener','data-testid':'connector-template-docs-url'},templateSpec.docsUrl),
     ):null,
   );
   if(collapsible){
@@ -369,6 +373,138 @@ function SuiteOauthSection({t,item,onRefreshSuite}){
       ),
     ),
   );
+}
+
+const DISCLOSURE_POLICIES=new Set(['default','always-visible','on-demand']);
+
+/**
+ * ADR-162: one connector's progressive-disclosure policy.
+ *
+ * The policy is stored by connector NAME, not by row id (ADR-159). Two consequences are visible here:
+ * a name shared by more than one connector pauses editing, because one switch would silently rewrite the
+ * sibling's policy too; and an unreadable snapshot pauses it for the same fail-closed reason. The card owns
+ * only this one field — the official connector form keeps its own fields and write path untouched.
+ */
+function DisclosurePolicyCard({t,item,allNames,suiteRemote}){
+  const name=item&&typeof item.name==='string'?item.name:'';
+  const supported=Boolean(name.length>0&&suiteRemote&&typeof suiteRemote.readMcpDisclosure==='function'&&typeof suiteRemote.setMcpServerDisclosure==='function');
+  const [snapshot,setSnapshot]=React.useState(null);
+  const [reading,setReading]=React.useState(false);
+  const [saving,setSaving]=React.useState(false);
+  const [saved,setSaved]=React.useState(false);
+  const [hidden,setHidden]=React.useState(false);
+  const [issue,setIssue]=React.useState(null);
+  const mountedRef=React.useRef(true);
+  const genRef=React.useRef(0);
+  const readRef=React.useRef(null);
+  React.useEffect(()=>{
+    mountedRef.current=true;
+    return()=>{mountedRef.current=false;genRef.current+=1;};
+  },[]);
+  const unsupportedError=err=>{
+    const text=String(err?.code??'')+' '+String(err?.message??err);
+    return /SUITE_NAMESPACE_MISSING|METHOD_NOT_FOUND|UNKNOWN_METHOD|NOT_IMPLEMENTED|not a function|not implemented|mcp\/disclosure-unavailable/iu.test(text);
+  };
+  const conflictError=err=>{
+    const text=String(err?.code??'')+' '+String(err?.message??err);
+    return /mcp\/disclosure-conflict|conflict|stale|revision|mismatch|cas/iu.test(text);
+  };
+  const load=async({clearIssue=true}={})=>{
+    if(!supported)return;
+    if(readRef.current!==null)return readRef.current;
+    const gen=++genRef.current;
+    setReading(true);
+    const run=(async()=>{
+      try{
+        const value=unwrapRemoteResult(await suiteRemote.readMcpDisclosure());
+        if(!mountedRef.current||gen!==genRef.current)return;
+        if(!value||typeof value!=='object'||(!('unreadable' in value)&&typeof value.mode!=='string')){
+          setSnapshot(null);
+          setIssue({tone:'err',sentence:t('disclosureUnavailable')});
+          return;
+        }
+        setSnapshot({...value});
+        if(clearIssue)setIssue(null);
+      }catch(err){
+        if(!mountedRef.current||gen!==genRef.current)return;
+        if(unsupportedError(err)){setHidden(true);return;}
+        setSnapshot(null);
+        if(clearIssue)setIssue({tone:'err',sentence:t('disclosureUnavailable'),raw:redactDiagnostic(err?.message??err)});
+      }finally{
+        if(mountedRef.current&&gen===genRef.current)setReading(false);
+      }
+    })();
+    readRef.current=run;
+    try{await run;}finally{readRef.current=null;}
+  };
+  React.useEffect(()=>{
+    setSnapshot(null);setIssue(null);setSaved(false);setHidden(false);
+    if(supported)void load();
+  },[supported,name]);
+  if(!supported||hidden)return null;
+  const unreadable=snapshot!==null&&snapshot.unreadable!==null&&snapshot.unreadable!==undefined;
+  const rawPolicy=snapshot!==null&&snapshot.servers&&typeof snapshot.servers[name]==='string'?snapshot.servers[name]:'default';
+  const policy=DISCLOSURE_POLICIES.has(rawPolicy)?rawPolicy:'default';
+  const sameNameCount=Array.isArray(allNames)?allNames.filter(other=>other===name).length:1;
+  const duplicate=sameNameCount>1;
+  const disabled=reading||saving||duplicate||unreadable||snapshot===null;
+  const save=async nextPolicy=>{
+    if(disabled||snapshot===null||nextPolicy===policy)return;
+    setSaving(true);setSaved(false);setIssue(null);
+    const gen=++genRef.current;
+    try{
+      const value=unwrapRemoteResult(await suiteRemote.setMcpServerDisclosure(name,nextPolicy,snapshot.revision));
+      if(!mountedRef.current||gen!==genRef.current)return;
+      const base=value&&typeof value==='object'?value:{};
+      setSnapshot(current=>current===null?current:({
+        ...current,
+        revision:Number.isFinite(base.revision)?base.revision:current.revision,
+        mode:base.mode==='auto'||base.mode==='always'||base.mode==='off'?base.mode:current.mode,
+        threshold:Number.isFinite(base.threshold)?base.threshold:current.threshold,
+        servers:base.servers&&typeof base.servers==='object'?base.servers:current.servers,
+        unreadable:null,
+      }));
+      setSaved(true);
+    }catch(err){
+      if(!mountedRef.current||gen!==genRef.current)return;
+      if(conflictError(err)){
+        setIssue({tone:'warn',sentence:t('disclosureConflict')});
+        // Re-read for the latest revision, but keep the conflict notice: it is the reason the user must choose again.
+        void load({clearIssue:false});
+      }else{
+        setIssue({tone:'err',sentence:t('disclosureSaveFailed'),raw:redactDiagnostic(err?.message??err)});
+      }
+    }finally{
+      if(mountedRef.current)setSaving(false);
+    }
+  };
+  const statusKey=policy==='always-visible'?'disclosureAlwaysHint':policy==='on-demand'?'disclosureOnDemandHint':'disclosureDefaultHint';
+  return h(Card,{title:t('sectionDisclosure'),'data-testid':'connector-disclosure-card'},
+    h('div',{className:'omni-ui-stack'},
+      duplicate?h(Banner,{tone:'warn',role:'status','data-testid':'connector-disclosure-duplicate'},fill(t('disclosureDuplicate'),{count:sameNameCount,name})):null,
+      unreadable?h(Banner,{tone:'warn',role:'status','data-testid':'connector-disclosure-unreadable'},t('disclosureUnreadable')):null,
+      issue?h(Banner,{tone:issue.tone,role:issue.tone==='err'?'alert':'status','data-testid':'connector-disclosure-feedback'},
+        h('div',{className:'omni-ui-stack'},
+          h('span',null,issue.sentence),
+          issue.raw?h(DiagnosticDisclosure,{title:t('technicalDetails'),text:issue.raw}):null,
+          issue.tone==='err'&&snapshot===null?h(ActionGroup,{align:'start'},
+            h(Button,{size:'sm',busy:reading,onClick:()=>void load(),'data-testid':'connector-disclosure-retry'},t('disclosureReload'))):null)):null,
+      snapshot===null&&reading?h(StatusLine,{tone:'loading','data-testid':'connector-disclosure-loading'},t('disclosureLoading')):null,
+      snapshot!==null?h(Field,{label:t('sectionDisclosure'),hint:t('disclosureHint')},
+        h('div',{'data-testid':'connector-disclosure-mode'},
+          h(CapsuleSwitch,{
+            'aria-label':t('sectionDisclosure'),
+            value:policy,
+            disabled,
+            options:[
+              {id:'default',label:t('disclosureDefault')},
+              {id:'always-visible',label:t('disclosureAlways')},
+              {id:'on-demand',label:t('disclosureOnDemand')},
+            ],
+            onChange:next=>{void save(next);},
+          }))):null,
+      snapshot!==null&&!unreadable?h(StatusLine,{tone:saved?'ok':'neutral','data-testid':'connector-disclosure-summary'},saved?t('disclosureSaved'):t(statusKey)):null,
+    ));
 }
 
 export function ConnectorDetailView({
@@ -1226,6 +1362,9 @@ export function ConnectorDetailView({
         ),
       ),
     ):null,
+    // ADR-162 / ADR-159: the one policy stored by connector name sits between the usage note and the
+    // danger zone. It hides itself when the Suite Remote is absent, so the official form never depends on it.
+    mode==='server'&&item?h(DisclosurePolicyCard,{key:'disclosure-policy',t,item,allNames,suiteRemote}):null,
     showDeleteSection?h(Card,{title:t('sectionDanger'),'data-testid':'connector-danger-card'},
       item.inherited
         ?h(Banner,{tone:'neutral',role:'note'},t('inheritedNotice'))

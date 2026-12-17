@@ -22,10 +22,21 @@ export interface SharedProcessEntry {
   readonly poolKey: string;
   readonly conn: AcpClientConnection;
   readonly activeSessions: Set<string>;
+  /** PID health, decoupled from any external acpSessionId health. */
+  state: AcpProcessEntryState;
   lastUsedAt: number;
   closing: boolean;
+  /** Kept in sync with state !== 'ready' for callers that predate the explicit state. */
   retired: boolean;
   disposeCloseListener: (() => void) | null;
+}
+
+export type AcpProcessEntryState = 'ready' | 'draining' | 'closed';
+
+/** A process may accept a new session only while ready, alive and still writable (a transport failure leaves the
+ * process running but every session on it unable to send another turn). */
+export function isSharedProcessEntryReady(entry: SharedProcessEntry): boolean {
+  return entry.state === 'ready' && !entry.retired && !entry.closing && entry.conn.isUsable;
 }
 
 interface PendingProcessStart {
@@ -87,8 +98,14 @@ export function createAcpLeadProcessPool<Session extends PoolSession>(options: P
   }
 
   function retireSharedProcessEntry(entry: SharedProcessEntry): void {
+    if (entry.state === 'closed') return;
+    entry.state = 'draining';
     entry.retired = true;
-    processPool.delete(entry);
+    // Keep a draining entry in the pool until its last attached session leaves: co-resident
+    // sessions finish their current turn, then migrate to a fresh PID on their next turn.
+    if (entry.activeSessions.size === 0) {
+      void closeSharedProcessEntry(entry);
+    }
   }
 
   function closeSharedProcessEntry(entry: SharedProcessEntry): Promise<void> {
@@ -97,6 +114,7 @@ export function createAcpLeadProcessPool<Session extends PoolSession>(options: P
     }
     entry.closing = true;
     entry.retired = true;
+    entry.state = 'closed';
     processPool.delete(entry);
     entry.disposeCloseListener?.();
     entry.disposeCloseListener = null;
@@ -180,7 +198,7 @@ export function createAcpLeadProcessPool<Session extends PoolSession>(options: P
   function findReusableProcessEntry(poolKey: string): SharedProcessEntry | null {
     let best: SharedProcessEntry | null = null;
     for (const entry of processPool) {
-      if (entry.closing || entry.retired || !entry.conn.isAlive) continue;
+      if (!isSharedProcessEntryReady(entry)) continue;
       if (entry.poolKey !== poolKey) continue;
       if (entry.activeSessions.size >= maxSessionsPerProcess) continue;
       if (!best || entry.activeSessions.size < best.activeSessions.size) {
@@ -237,6 +255,7 @@ export function createAcpLeadProcessPool<Session extends PoolSession>(options: P
           poolKey,
           conn,
           activeSessions: new Set<string>(),
+          state: 'ready',
           lastUsedAt: Date.now(),
           closing: false,
           retired: false,
@@ -244,6 +263,8 @@ export function createAcpLeadProcessPool<Session extends PoolSession>(options: P
         };
         entry.disposeCloseListener = conn.addUnexpectedCloseListener(() => {
           entry.closing = true;
+          entry.retired = true;
+          entry.state = 'closed';
           processPool.delete(entry);
           const attached = [...entry.activeSessions];
           entry.activeSessions.clear();
@@ -309,7 +330,7 @@ export function createAcpLeadProcessPool<Session extends PoolSession>(options: P
           throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
         }
         settled = true;
-        if (!entry.closing && !entry.retired && entry.conn.isAlive && entry.activeSessions.size < maxSessionsPerProcess) {
+        if (isSharedProcessEntryReady(entry) && entry.activeSessions.size < maxSessionsPerProcess) {
           entry.activeSessions.add(sessionId);
           entry.lastUsedAt = Date.now();
           return entry;
@@ -342,11 +363,9 @@ export function createAcpLeadProcessPool<Session extends PoolSession>(options: P
     }
     for (const entry of [...processPool]) {
       if (!entry.poolKey.startsWith(prefix)) continue;
-      entry.retired = true;
-      processPool.delete(entry);
-      if (entry.activeSessions.size === 0) {
-        ops.push(closeSharedProcessEntry(entry));
-      }
+      const alreadyIdle = entry.activeSessions.size === 0;
+      retireSharedProcessEntry(entry);
+      if (alreadyIdle) ops.push(closeSharedProcessEntry(entry));
     }
     await Promise.allSettled(ops);
   }

@@ -219,3 +219,323 @@ export function redactPermissionEvaluation(
     ...(rawEval.hardguardReason ? { hardguardReason: redact(rawEval.hardguardReason) } : {}),
   };
 }
+
+/**
+ * ADR-167 Phase A turn lifecycle. A turn is owned by exactly one instance:
+ *
+ *   preparing -> running -> cancelling -> settled | abandoned -> released
+ *
+ * Cancellation is idempotent: the wire effects (stop streaming, deactivate the MCP bridge,
+ * settle pending permissions, send one session/cancel) run exactly once, and the original
+ * session/prompt RPC retains its pending entry for a bounded grace window so a healthy
+ * adapter can still answer with stopReason cancelled. Only a grace timeout (or an explicit
+ * forced stop) aborts the RPC; a late ACK is never fabricated by this module.
+ */
+export type AcpTurnPhase = 'preparing' | 'running' | 'cancelling' | 'settled' | 'abandoned' | 'released';
+
+export type AcpTurnCancelReason = 'stop' | 'consumer' | 'steer' | 'steer-failure' | 'switch' | 'dispose';
+
+export type AcpTurnPromptOutcome = 'cancelled' | 'normal' | 'rejected' | 'transport';
+
+export type AcpTurnCancelOutcomeKind =
+  | 'pre-dispatch'
+  | 'ack-cancelled'
+  | 'normal-terminal'
+  | 'rpc-rejected'
+  | 'transport'
+  | 'timeout'
+  | 'forced';
+
+export interface AcpTurnCancelOutcome {
+  readonly reason: AcpTurnCancelReason;
+  readonly kind: AcpTurnCancelOutcomeKind;
+  /** Epoch millis when the idempotent cancel began, or null when the turn was never cancelled. */
+  readonly cancelRequestedAt: number | null;
+  /** Time between session/cancel and a stopReason cancelled ACK; null when not observed. */
+  readonly ackLatencyMs: number | null;
+  /** Grace window that was granted to the adapter, in millis. */
+  readonly graceMs: number;
+  /** A forced stop aborted the RPC before the grace window elapsed. */
+  readonly forced: boolean;
+}
+
+export interface AcpTurnCancelOptions {
+  readonly graceMs: number;
+  /** Abort the prompt RPC immediately instead of waiting for the grace window. */
+  readonly force?: boolean;
+}
+
+export interface AcpTurnOwnerOptions {
+  /** Idempotent wire side effects: stop output, deactivate bridge, cancel permissions, send session/cancel once. */
+  readonly onCancel: (reason: AcpTurnCancelReason) => void;
+  /** Called once when the grace window expires (or a forced stop is requested) to abort the RPC pending entry. */
+  readonly onGraceTimeout: (reason: AcpTurnCancelReason) => void;
+  readonly now?: () => number;
+  readonly onPhaseChange?: (phase: AcpTurnPhase, previous: AcpTurnPhase) => void;
+}
+
+export interface AcpTurnOwner {
+  readonly phase: AcpTurnPhase;
+  readonly cancelReason: AcpTurnCancelReason | null;
+  readonly cancelled: boolean;
+  readonly terminal: boolean;
+  /** Resolves when the turn reaches a terminal phase; null when the turn never needed cancellation. */
+  readonly completion: Promise<AcpTurnCancelOutcome | null>;
+  markRunning(): void;
+  cancelOnce(reason: AcpTurnCancelReason, options: AcpTurnCancelOptions): Promise<AcpTurnCancelOutcome | null>;
+  /** Record the transport fact of the original session/prompt RPC. Safe to call after a grace timeout. */
+  markPromptSettled(outcome: AcpTurnPromptOutcome): void;
+  settle(): void;
+  release(): void;
+}
+
+const ACP_TURN_TERMINAL_PHASES: ReadonlySet<AcpTurnPhase> = new Set(['settled', 'abandoned', 'released']);
+
+export function createAcpTurnOwner(options: AcpTurnOwnerOptions): AcpTurnOwner {
+  const now = options.now ?? (() => Date.now());
+  let phase: AcpTurnPhase = 'preparing';
+  let cancelReason: AcpTurnCancelReason | null = null;
+  let cancelRequestedAt: number | null = null;
+  let graceMs = 0;
+  let graceDeadline = 0;
+  let forced = false;
+  let graceTimer: ReturnType<typeof setTimeout> | null = null;
+  let completionSettled = false;
+  let resolveCompletion!: (value: AcpTurnCancelOutcome | null) => void;
+  const completion = new Promise<AcpTurnCancelOutcome | null>((resolve) => {
+    resolveCompletion = resolve;
+  });
+
+  const transition = (next: AcpTurnPhase): void => {
+    if (next === phase) return;
+    const previous = phase;
+    phase = next;
+    try {
+      options.onPhaseChange?.(next, previous);
+    } catch {
+      // Observability must never break the turn.
+    }
+  };
+
+  const clearGraceTimer = (): void => {
+    if (graceTimer) {
+      clearTimeout(graceTimer);
+      graceTimer = null;
+    }
+  };
+
+  const finish = (outcome: AcpTurnCancelOutcome | null): void => {
+    clearGraceTimer();
+    if (completionSettled) return;
+    completionSettled = true;
+    resolveCompletion(outcome);
+  };
+
+  const armGraceTimer = (): void => {
+    clearGraceTimer();
+    const remaining = Math.max(0, graceDeadline - now());
+    graceTimer = setTimeout(() => {
+      graceTimer = null;
+      if (phase !== 'cancelling') return;
+      forced = true;
+      transition('abandoned');
+      try {
+        options.onGraceTimeout(cancelReason ?? 'stop');
+      } catch {
+        // The hard abort path must not throw into the timer.
+      }
+      finish({
+        reason: cancelReason ?? 'stop',
+        kind: 'timeout',
+        cancelRequestedAt,
+        ackLatencyMs: null,
+        graceMs,
+        forced: true,
+      });
+    }, remaining);
+    graceTimer.unref?.();
+  };
+
+  return {
+    get phase() {
+      return phase;
+    },
+    get cancelReason() {
+      return cancelReason;
+    },
+    get cancelled() {
+      return cancelReason !== null;
+    },
+    get terminal() {
+      return ACP_TURN_TERMINAL_PHASES.has(phase);
+    },
+    completion,
+    markRunning(): void {
+      if (phase === 'preparing') transition('running');
+    },
+    cancelOnce(reason, cancelOptions): Promise<AcpTurnCancelOutcome | null> {
+      if (ACP_TURN_TERMINAL_PHASES.has(phase)) {
+        return completion;
+      }
+      if (phase === 'preparing') {
+        cancelReason = reason;
+        cancelRequestedAt = now();
+        graceMs = Math.max(0, cancelOptions.graceMs);
+        transition('cancelling');
+        try {
+          options.onCancel(reason);
+        } catch {
+          // Cancellation effects are best-effort; the lifecycle still settles.
+        }
+        transition('abandoned');
+        finish({
+          reason,
+          kind: 'pre-dispatch',
+          cancelRequestedAt,
+          ackLatencyMs: null,
+          graceMs,
+          forced: false,
+        });
+        return completion;
+      }
+
+      // phase === 'running' or already 'cancelling'.
+      const isNewCancel = phase === 'running';
+      if (isNewCancel) {
+        cancelReason = reason;
+        cancelRequestedAt = now();
+        graceMs = Math.max(0, cancelOptions.graceMs);
+        graceDeadline = (cancelRequestedAt ?? now()) + graceMs;
+        transition('cancelling');
+        try {
+          options.onCancel(reason);
+        } catch {
+          // Keep settling even if a wire effect failed.
+        }
+      } else {
+        // Idempotent second cancel (typically a Stop after a steer handoff): keep the first
+        // reason for observability, but honor a shorter grace window and forced escalation.
+        const requestedGrace = Math.max(0, cancelOptions.graceMs);
+        const requestedDeadline = now() + requestedGrace;
+        if (requestedDeadline < graceDeadline) {
+          graceMs = requestedGrace;
+          graceDeadline = requestedDeadline;
+        }
+        if (reason === 'stop' && cancelReason !== 'stop') {
+          cancelReason = 'stop';
+        }
+      }
+
+      if (cancelOptions.force) {
+        forced = true;
+        transition('abandoned');
+        try {
+          options.onGraceTimeout(cancelReason ?? reason);
+        } catch {
+          // Forced abort is best-effort.
+        }
+        finish({
+          reason: cancelReason ?? reason,
+          kind: 'forced',
+          cancelRequestedAt,
+          ackLatencyMs: null,
+          graceMs,
+          forced: true,
+        });
+        return completion;
+      }
+
+      if (graceMs <= 0) {
+        forced = true;
+        transition('abandoned');
+        try {
+          options.onGraceTimeout(cancelReason ?? reason);
+        } catch {
+          // Hard abort is best-effort.
+        }
+        finish({
+          reason: cancelReason ?? reason,
+          kind: 'timeout',
+          cancelRequestedAt,
+          ackLatencyMs: null,
+          graceMs,
+          forced: true,
+        });
+        return completion;
+      }
+
+      armGraceTimer();
+      return completion;
+    },
+    markPromptSettled(outcome: AcpTurnPromptOutcome): void {
+      if (completionSettled) return;
+      if (phase !== 'cancelling') {
+        if (outcome === 'cancelled' || outcome === 'normal') {
+          transition('settled');
+        } else {
+          transition('abandoned');
+        }
+        finish(null);
+        return;
+      }
+      const latency = cancelRequestedAt === null ? null : Math.max(0, now() - cancelRequestedAt);
+      switch (outcome) {
+        case 'cancelled':
+          transition('settled');
+          finish({
+            reason: cancelReason ?? 'stop',
+            kind: 'ack-cancelled',
+            cancelRequestedAt,
+            ackLatencyMs: latency,
+            graceMs,
+            forced,
+          });
+          return;
+        case 'normal':
+          transition('settled');
+          finish({
+            reason: cancelReason ?? 'stop',
+            kind: 'normal-terminal',
+            cancelRequestedAt,
+            ackLatencyMs: null,
+            graceMs,
+            forced,
+          });
+          return;
+        case 'transport':
+          transition('abandoned');
+          finish({
+            reason: cancelReason ?? 'stop',
+            kind: 'transport',
+            cancelRequestedAt,
+            ackLatencyMs: null,
+            graceMs,
+            forced,
+          });
+          return;
+        default:
+          transition('abandoned');
+          finish({
+            reason: cancelReason ?? 'stop',
+            kind: 'rpc-rejected',
+            cancelRequestedAt,
+            ackLatencyMs: null,
+            graceMs,
+            forced,
+          });
+      }
+    },
+    settle(): void {
+      // A normal settle is a no-op once cancellation owns the outcome: the completion must
+      // stay pending until the adapter ACK, a transport failure, or the grace timeout.
+      if (ACP_TURN_TERMINAL_PHASES.has(phase) || phase === 'cancelling') return;
+      transition('settled');
+      finish(null);
+    },
+    release(): void {
+      clearGraceTimer();
+      finish(null);
+      transition('released');
+    },
+  };
+}

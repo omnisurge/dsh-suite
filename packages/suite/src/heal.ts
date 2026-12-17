@@ -36,17 +36,25 @@ export interface HealPorts {
  ownModules:()=>Promise<string[]>;
  /** Running Suite package version, used to grant Suite-owned disabled rows one fresh re-open after an upgrade. */
  suiteVersion?:()=>Promise<string|null>;
+ /** True while a same-process hot upgrade holds plugin-manager's package.json lock; automatic heal defers until it settles. */
+ upgradeInFlight?:()=>Promise<boolean>;
 }
 export interface HealOptions {
  /** Official packages: never disabled automatically, whatever they do. Detection still reports them. */
  protectedPrefixes?:string[];
  /** How long to let the official loader settle before reading the inventory for the first time. */
  settleMs?:number;
+ /** Poll interval while waiting for an in-flight same-process hot upgrade to release the plugin-manager lock. */
+ upgradeWaitPollMs?:number;
+ /** Upper bound on deferring begin() for an in-flight hot upgrade (covers plugin-manager's 120s file lock). */
+ upgradeWaitMaxMs?:number;
 }
 
 const DEFAULT_PROTECTED=['@deepseek-ai/','cordis','@cordisjs/'];
 const RECORD_FILE='heal.json';
 const HMR_NESTED_PATTERN=/\bHMR transactions cannot be nested\b/iu;
+const DEFAULT_UPGRADE_WAIT_POLL_MS=500;
+const DEFAULT_UPGRADE_WAIT_MAX_MS=130_000;
 /** How many judgements a target gets in total: the containment, then one re-open on a later boot.
  *  One constant, because "how many times may we touch the user's row" is one budget — the loop bound and
  *  the re-open bound were two numbers for the same counter and drifted (0.2.2-3 review P2). */
@@ -128,6 +136,9 @@ function sameTarget(record:HealRecord,entry:InventoryEntry):boolean{
 export class StartupHealer {
  private readonly protectedPrefixes:string[];
  private readonly settleMs:number;
+ private readonly upgradeWaitPollMs:number;
+ private readonly upgradeWaitMaxMs:number;
+ private readonly waitCancels=new Set<()=>void>();
  private records:HealRecord[]|null=null;
  private scanning:Promise<HealRecord[]>|null=null;
  private disposing=false;
@@ -139,9 +150,32 @@ export class StartupHealer {
  constructor(private readonly ports:HealPorts,options:HealOptions={}){
   this.protectedPrefixes=options.protectedPrefixes??DEFAULT_PROTECTED;
   this.settleMs=options.settleMs??1200;
+  this.upgradeWaitPollMs=Math.max(1,options.upgradeWaitPollMs??DEFAULT_UPGRADE_WAIT_POLL_MS);
+  this.upgradeWaitMaxMs=Math.max(0,options.upgradeWaitMaxMs??DEFAULT_UPGRADE_WAIT_MAX_MS);
  }
  private async directory():Promise<string>{
   return profileStateDirectory(await this.ports.stateDirectory());
+ }
+ private sleep(ms:number):Promise<void>{
+  if(this.disposed||this.disposing||ms<=0)return Promise.resolve();
+  return new Promise(resolve=>{
+   let settled=false;
+   const done=()=>{
+    if(settled)return;
+    settled=true;
+    clearTimeout(timer);
+    this.waitCancels.delete(done);
+    resolve();
+   };
+   const timer=setTimeout(done,ms);
+   timer.unref?.();
+   this.waitCancels.add(done);
+  });
+ }
+ private async isUpgradeInFlight():Promise<boolean>{
+  if(!this.ports.upgradeInFlight)return false;
+  try{return await this.ports.upgradeInFlight()===true;}
+  catch{return false;}
  }
  /** Durable act log. A missing or unreadable file is an empty log, never a crash of the Suite. */
  async load():Promise<HealRecord[]>{
@@ -156,18 +190,33 @@ export class StartupHealer {
   if(this.records===null||this.disposed)return;
   await writeProfileState(await this.directory(),RECORD_FILE,this.records);
  }
- /** Wait out the loader's own settling, then scan once. Never throws into the caller's boot path. */
+ /** Wait out the loader's own settling and any same-process hot upgrade holding the plugin-manager lock,
+  *  then scan once. Never throws into the caller's boot path. */
  async begin():Promise<HealRecord[]>{
-  await new Promise(resolve=>{const timer=setTimeout(resolve,this.settleMs);timer.unref?.();});
-  return this.scan();
+  await this.sleep(this.settleMs);
+  if(this.disposed||this.disposing)return this.load();
+  const deadline=Date.now()+this.upgradeWaitMaxMs;
+  while(!this.disposed&&!this.disposing&&Date.now()<deadline){
+   if(!(await this.isUpgradeInFlight()))break;
+   if(this.disposed||this.disposing)return this.load();
+   const remaining=deadline-Date.now();
+   if(remaining<=0)break;
+   await this.sleep(Math.min(this.upgradeWaitPollMs,remaining));
+  }
+  if(this.disposed||this.disposing)return this.load();
+  return this.scan({bypassUpgradeDefer:true});
  }
  /**
   * One pass. Every action is derived from a fresh inventory read, and a toggle is only recorded as
   * `disabled` after the official inventory stops reporting the entry as enabled.
   */
- async scan(options?:{readonly manual?:boolean}):Promise<HealRecord[]>{
+ async scan(options?:{readonly manual?:boolean;readonly bypassUpgradeDefer?:boolean}):Promise<HealRecord[]>{
   if(this.disposed||this.disposing)return this.load();
   const manual=options?.manual===true;
+  if(!manual&&options?.bypassUpgradeDefer!==true&&await this.isUpgradeInFlight()){
+   return this.load();
+  }
+  if(this.disposed||this.disposing)return this.load();
   if(this.scanning!==null){
    if(!manual)return this.scanning;
    await this.scanning.catch(()=>undefined);
@@ -454,10 +503,12 @@ export class StartupHealer {
  }
  /** Unload: no further record may be written, and an in-flight pass finishes on its own. */
  async dispose():Promise<void>{
-  // Order matters: block any new or queued manual pass immediately, let the pass already running
-  // finish and record its own outcome *before* `disposed` refuses writes. Marking `disposed` first
-  // would let an official toggle that already happened go unrecorded -- a silent disable.
+  // Order matters: block any new or queued manual pass immediately, wake any begin() timer wait,
+  // and let the pass already running finish and record its own outcome *before* `disposed` refuses
+  // writes. Marking `disposed` first would let an official toggle that already happened go
+  // unrecorded -- a silent disable.
   this.disposing=true;
+  for(const cancel of [...this.waitCancels])cancel();
   await this.scanning?.catch(()=>undefined);
   this.disposed=true;
  }

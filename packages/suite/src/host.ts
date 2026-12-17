@@ -160,6 +160,7 @@ export class SuiteDevelopment extends TypertRemoteService {
     try{return await this.carriedVersion();}
     catch{return null;}
    },
+   upgradeInFlight:()=>this.isSameProcessUpgradeInFlight(),
   });
   // ADR-068: the update source is configuration, and the fetched root is derived from the official
   // DSH_HOME. Only an explicit check probes the source; status never invokes the fetcher.
@@ -279,9 +280,19 @@ export class SuiteDevelopment extends TypertRemoteService {
   await this.boot;
   await this.guard.markReady();
   // A status read also settles the containment pass: the page must not see a half-finished one.
-  await this.heal?.catch(()=>undefined);
-  await this.healer.scan();
+  // While a same-process hot upgrade holds plugin-manager's package.json lock, avoid stalling the
+  // page poll behind begin()'s upgrade wait or racing scan() into the lock; once the upgrade settles,
+  // begin() and subsequent polls resume normal scanning.
+  if(!(await this.isSameProcessUpgradeInFlight())){
+   await this.heal?.catch(()=>undefined);
+   await this.healer.scan();
+  }
   return {components,recovery:await this.guard.latestReceipt(),heal:await this.healer.list()};
+ }
+ private async isSameProcessUpgradeInFlight():Promise<boolean>{
+  if(this.upgradePending!==undefined)return true;
+  const record=await this.installRecordStore().read();
+  return record!==null&&record.phase==='installing'&&record.pid===process.pid;
  }
  @Remote
  async componentsStatus():Promise<ComponentSetStatus>{return this.componentsStatusCore();}

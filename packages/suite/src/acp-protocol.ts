@@ -23,8 +23,14 @@ import {
 } from './acp-types.js';
 
 export const ACP_DEFAULT_RPC_TIMEOUT_MS = 30_000;
+export const ACP_DEFAULT_STEER_TIMEOUT_MS = 15_000;
 const ACP_MAX_LINE_BYTES = 8 * 1024 * 1024;
 const ACP_MAX_STDERR_BYTES = 4096;
+const ACP_MAX_OUTBOUND_QUEUE_FRAMES = 256;
+const ACP_MAX_OUTBOUND_QUEUE_BYTES = 1024 * 1024;
+/** Adapter-authored error text is classified on a bounded prefix (see classifyAcpResumeFailure): the text is
+ * never displayed, and its length is the adapter's to choose, up to a whole 8 MB JSON-RPC line. */
+const RESUME_CLASSIFY_TEXT_LIMIT = 8 * 1024;
 
 const CHILD_PROXY_ENV_ALLOWLIST = [
   'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
@@ -143,6 +149,47 @@ interface PendingRpc {
   readonly timer: ReturnType<typeof setTimeout> | null;
   readonly resolve: (value: unknown) => void;
   readonly reject: (err: Error) => void;
+}
+
+interface QueuedFrame {
+  readonly line: string;
+  readonly bytes: number;
+}
+
+export type AcpResumeFailureKind = 'unsupported' | 'auth' | 'transient' | 'session-missing' | 'unknown';
+
+/**
+ * Classify a failed session/resume or session/load attempt without re-sending anything.
+ * Lead recovery uses this to decide whether a new session may safely replace the old one:
+ * only an explicitly missing/unsupported session may be replaced; auth and transient failures
+ * must never silently overwrite a live external session.
+ */
+export function classifyAcpResumeFailure(err: unknown): AcpResumeFailureKind {
+  const code = err instanceof AcpProtocolError ? err.code : '';
+  if (code === 'ACP_RESUME_UNSUPPORTED' || code === 'ACP_METHOD_NOT_FOUND') return 'unsupported';
+  if (code === 'ACP_AUTH_REQUIRED') return 'auth';
+  if (
+    code === 'ACP_RPC_TIMEOUT'
+    || code === 'ACP_ABORTED'
+    || code === 'ACP_CLOSED'
+    || code === 'ACP_NOT_CONNECTED'
+    || code === 'ACP_PROCESS_EXITED'
+    || code === 'ACP_WRITE_FAILED'
+    || code === 'ACP_WRITE_BACKPRESSURE'
+  ) {
+    return 'transient';
+  }
+  // The session-missing pattern backtracks quadratically over a long run of `session`/`thread` tokens that never
+  // reaches a matching tail, so an adapter that names its known sessions in one error could freeze the Host event
+  // loop for minutes. Classification only needs a prefix: evidence, not display.
+  const message = (err instanceof Error ? err.message : String(err)).slice(0, RESUME_CLASSIFY_TEXT_LIMIT);
+  if (/(?:session|thread)\b[^]*?(?:not\s+found|unknown|missing|expired|invalid)|no\s+such\s+session|unknown\s+session/i.test(message)) {
+    return 'session-missing';
+  }
+  if (/\b(?:auth(?:entication|orization)?|login|sign[ -]?in|unauthori[sz]ed|forbidden|401|403)\b/i.test(message)) {
+    return 'auth';
+  }
+  return 'unknown';
 }
 
 export function buildSanitizedChildEnv(
@@ -533,6 +580,10 @@ export class AcpClientConnection {
   private exitResolve: (() => void) | null = null;
   private readonly exitPromise: Promise<void>;
   private closePromise: Promise<void> | null = null;
+  private writeBlocked = false;
+  private transportFailure: AcpProtocolError | null = null;
+  private readonly outboundQueue: QueuedFrame[] = [];
+  private outboundQueueBytes = 0;
   private configOptions: readonly AcpDiscoveredOption[] | undefined;
   capabilities: AcpAgentCapabilitiesView = { loadSession: false, resumeSession: false };
   protocolVersion: number | null = null;
@@ -549,6 +600,12 @@ export class AcpClientConnection {
 
   get isAlive(): boolean {
     return this.child !== null && !this.closed && !this.exited;
+  }
+
+  /** A connection may serve another turn only while the process is alive AND its transport still works: after a
+   * stdin write failure every session sharing it is dead for new turns, even though the process has not exited. */
+  get isUsable(): boolean {
+    return this.isAlive && this.transportFailure === null;
   }
 
   setHandlers(next: AcpConnectionHandlers): void {
@@ -744,8 +801,16 @@ export class AcpClientConnection {
         this.appendStderr(this.stderrDecoder.write(chunk));
       });
 
-      child.stdin.on('error', () => {
-        // EPIPE during close/teardown is expected and handled by exit/close listeners.
+      child.stdin.on('error', (error: Error) => {
+        // EPIPE during close/teardown is expected; a broken pipe while the turn is live must
+        // settle every pending RPC explicitly instead of leaving it pending forever.
+        if (this.closed || this.exited) return;
+        this.failTransport(new AcpProtocolError('ACP_WRITE_FAILED', this.redact(error.message || 'ACP stdin write failed.')));
+      });
+
+      child.stdin.on('drain', () => {
+        this.writeBlocked = false;
+        this.flushOutboundQueue();
       });
 
       child.once('close', (code, signal) => {
@@ -920,14 +985,88 @@ export class AcpClientConnection {
     });
   }
 
-  private writeFrame(payload: Record<string, unknown>): void {
-    const child = this.child;
-    if (!child || this.closed || this.exited || !child.stdin.writable) return;
+  /** Mark the transport unusable, settle every pending RPC, and stop accepting new writes. */
+  private failTransport(err: AcpProtocolError): void {
+    if (this.transportFailure || this.closed || this.exited) return;
+    this.transportFailure = err;
+    this.writeBlocked = false;
+    this.outboundQueue.length = 0;
+    this.outboundQueueBytes = 0;
+    this.failAllPending(err);
+  }
+
+  private writeLine(child: ChildProcessWithoutNullStreams, line: string): boolean {
     try {
-      child.stdin.write(JSON.stringify(payload) + '\n');
-    } catch {
-      // Ignore write failures when shutting down.
+      const accepted = child.stdin.write(line, (error?: Error | null) => {
+        if (error) {
+          this.failTransport(new AcpProtocolError('ACP_WRITE_FAILED', this.redact(error.message || 'ACP stdin write failed.')));
+        }
+      });
+      if (!accepted) this.writeBlocked = true;
+      return true;
+    } catch (error) {
+      this.failTransport(new AcpProtocolError(
+        'ACP_WRITE_FAILED',
+        this.redact(error instanceof Error ? error.message : 'ACP stdin write failed.'),
+      ));
+      return false;
     }
+  }
+
+  private flushOutboundQueue(): void {
+    if (this.closed || this.exited || this.transportFailure || this.writeBlocked) return;
+    const child = this.child;
+    if (!child || !child.stdin.writable || child.stdin.destroyed) {
+      this.failTransport(new AcpProtocolError('ACP_WRITE_FAILED', 'ACP transport stdin is not writable.'));
+      return;
+    }
+    while (this.outboundQueue.length > 0) {
+      const next = this.outboundQueue.shift()!;
+      this.outboundQueueBytes -= next.bytes;
+      if (!this.writeLine(child, next.line)) return;
+      if (this.writeBlocked) return;
+    }
+  }
+
+  private writeFrame(payload: Record<string, unknown>): boolean {
+    const child = this.child;
+    if (
+      !child
+      || this.closed
+      || this.exited
+      || this.transportFailure
+      || !child.stdin.writable
+      || child.stdin.destroyed
+    ) {
+      if (!this.closed && !this.exited && !this.transportFailure) {
+        this.failTransport(new AcpProtocolError('ACP_WRITE_FAILED', 'ACP transport stdin is not writable.'));
+      }
+      return false;
+    }
+    let line: string;
+    try {
+      line = JSON.stringify(payload) + '\n';
+    } catch {
+      this.failTransport(new AcpProtocolError('ACP_WRITE_FAILED', 'ACP frame could not be serialized.'));
+      return false;
+    }
+    const bytes = Buffer.byteLength(line);
+    if (this.writeBlocked) {
+      if (
+        this.outboundQueue.length + 1 > ACP_MAX_OUTBOUND_QUEUE_FRAMES
+        || this.outboundQueueBytes + bytes > ACP_MAX_OUTBOUND_QUEUE_BYTES
+      ) {
+        this.failTransport(new AcpProtocolError(
+          'ACP_WRITE_BACKPRESSURE',
+          'ACP transport backpressure queue exceeded its bounded capacity.',
+        ));
+        return false;
+      }
+      this.outboundQueue.push({ line, bytes });
+      this.outboundQueueBytes += bytes;
+      return true;
+    }
+    return this.writeLine(child, line);
   }
 
   private failAllPending(err: Error): void {
@@ -989,7 +1128,17 @@ export class AcpClientConnection {
         },
       });
 
-      this.writeFrame({ jsonrpc: '2.0', id, method, params });
+      if (!this.writeFrame({ jsonrpc: '2.0', id, method, params })) {
+        const pending = this.pending.get(id);
+        if (pending) {
+          this.pending.delete(id);
+          if (pending.timer) clearTimeout(pending.timer);
+          // writeFrame already failed every pending entry through failTransport when it
+          // returned false; only reject here if that did not cover this entry so the
+          // original reason (write failure or backpressure) is never masked.
+          pending.reject(this.transportFailure ?? new AcpProtocolError('ACP_WRITE_FAILED', method + ': request could not be written.'));
+        }
+      }
     });
   }
 
@@ -1079,11 +1228,18 @@ export class AcpClientConnection {
     mcpServers: readonly AcpMcpServerEntry[] = [],
     signal?: AbortSignal,
   ): Promise<void> {
-    const tryOrder: ('session/resume' | 'session/load')[] = this.capabilities.resumeSession
-      ? ['session/resume', 'session/load']
-      : this.capabilities.loadSession
-        ? ['session/load', 'session/resume']
-        : ['session/resume', 'session/load'];
+    // Strictly obey the handshake: when neither capability is declared, do not blind-probe
+    // both methods. A declared method may still fall back to the other declared method when
+    // the adapter reports METHOD_NOT_FOUND (some CLIs advertise a capability they gate off).
+    const tryOrder: ('session/resume' | 'session/load')[] = [];
+    if (this.capabilities.resumeSession) tryOrder.push('session/resume');
+    if (this.capabilities.loadSession) tryOrder.push('session/load');
+    if (tryOrder.length === 0) {
+      throw new AcpProtocolError(
+        'ACP_RESUME_UNSUPPORTED',
+        'External ACP agent declares neither session/resume nor session/load; refusing to probe undocumented methods.',
+      );
+    }
 
     let lastErr: unknown = null;
     for (const method of tryOrder) {
@@ -1111,7 +1267,7 @@ export class AcpClientConnection {
     if (lastErr instanceof AcpProtocolError && lastErr.code === 'ACP_METHOD_NOT_FOUND') {
       throw new AcpProtocolError(
         'ACP_RESUME_UNSUPPORTED',
-        'External ACP agent supports neither session/resume nor session/load.',
+        'External ACP agent advertised a resume capability but does not implement it.',
       );
     }
     throw lastErr instanceof Error
@@ -1238,7 +1394,7 @@ export class AcpClientConnection {
       sessionId: acpSessionId,
       prompt: [...prompt],
       _meta: { steering: { idleBehavior: options?.idleBehavior ?? 'promptRequired' } },
-    }, { timeoutMs: options?.timeoutMs ?? 15_000, signal: options?.signal }));
+    }, { timeoutMs: options?.timeoutMs ?? ACP_DEFAULT_STEER_TIMEOUT_MS, signal: options?.signal }));
     const outcome = result?.outcome;
     if (outcome !== 'injected' && outcome !== 'promptRequired' && outcome !== 'startedNewTurn' && outcome !== 'failed') {
       throw new AcpProtocolError('ACP_STEERING_INVALID', '_session/steering returned an invalid outcome.');
@@ -1254,6 +1410,9 @@ export class AcpClientConnection {
   async close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
+    this.outboundQueue.length = 0;
+    this.outboundQueueBytes = 0;
+    this.writeBlocked = false;
     this.sessionHandlers.clear();
     this.unexpectedCloseListeners.clear();
     this.sessionConfigOptions.clear();

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const CURRENT = '0.3.0-rc.2';
+const CURRENT = '0.3.0-rc.3';
 const BASIC = '@deepseek-ai/dsh-compaction-basic';
 export const SDK_ENTRY_PINS = Object.freeze({
   [BASIC]: 'c140eb3624e511c3bae341312a90047511db31628e18a1a33ec428e7fa881e7c',

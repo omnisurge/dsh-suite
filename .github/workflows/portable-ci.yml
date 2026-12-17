@@ -44,7 +44,7 @@ jobs:
       - name: Pack Suite candidate
         run: node portable-checks/pack-suite.mjs "$RUNNER_TEMP/suite-pack"
       - name: Install official CLI
-        run: pnpm add -D --ignore-scripts @deepseek-ai/dsh@0.3.0-rc.2
+        run: pnpm add -D --ignore-scripts @deepseek-ai/dsh@0.3.0-rc.3
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: CLI web host smoke

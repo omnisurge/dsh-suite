@@ -27,7 +27,7 @@ import {clock,codeOf,failure,reason,refusalKind} from './client-format.js';
 import {MCP_OAUTH_REQUEST_TIMEOUT_MS,mcpOauthCall} from './oauth-control.js';
 import {en,zh,skillsEn,skillsZh} from './locale.js';
 import {SkillsTab} from './skills-tab.js';
-import {McpTab} from './mcp-tab.js';
+import {ToolsTab} from './tools-tab.js';
 import {SshTab} from './ssh-tab.js';
 import {registerCapabilityOnContext} from '../suite/capability-overview.js';
 
@@ -40,6 +40,12 @@ export const TOOLS_LOCALE_NS='omnisurge.tools';
 export const SKILLS_LOCALE_NS='omnisurge.skills';
 /** Cordis service name provided by the Capabilities & Connections host for extensible tabs (ADR-151 D3). */
 export const TOOLS_TAB_SERVICE='omnisurgeToolsTab';
+
+/** ADR-162: the retired MCP tab id is a transparent alias for the tools tab, never a second page. */
+const LEGACY_TAB_IDS=Object.freeze({mcp:'tools'});
+export const canonicalToolsTabId=id=>typeof id==='string'&&LEGACY_TAB_IDS[id]!==undefined?LEGACY_TAB_IDS[id]:id;
+/** One slot lookup for both the canonical id and the legacy alias a live window may still carry. */
+const slotOfPanel=(panel,tab)=>panel[tab]??(tab==='tools'?panel.mcp:undefined);
 
 const h=React.createElement;
 const NAMESPACE_INJECT=['remote','remote.omnisurgeSkillsMcp'];
@@ -63,11 +69,10 @@ const BUILTIN_TOOLS_TABS=Object.freeze([
     render:({t,tSkills,panel,start,mutate,onDirtyChange})=>h(SkillsTab,{t,skillsT:tSkills,panel:panel.skills,start:()=>start('skills'),mutate,onDirtyChange}),
   }),
   Object.freeze({
-    id:'mcp',
+    id:'tools',
     order:20,
-    label:t=>t('tabMcp'),
-    unsavedText:t=>t('unsavedMcpText'),
-    render:({t,panel,start,mutate,onDirtyChange})=>h(McpTab,{t,panel:panel.mcp,start:()=>start('mcp'),mutate,onDirtyChange}),
+    label:t=>t('tabTools'),
+    render:({t,panel,start,mutate,navigation})=>h(ToolsTab,{t,panel:slotOfPanel(panel,'tools'),start:()=>start('tools'),mutate,navigation}),
   }),
   Object.freeze({
     id:'ssh',
@@ -174,7 +179,7 @@ export function ToolsPanelIcon({size=18,active=false}){
 
 /** No reader face (a headless fixture mounted the page without its contribution): render and name it. */
 const DETACHED_ISSUE={kind:'namespace',raw:'SUITE_NAMESPACE_MISSING tools panel (the page was mounted without its reader)'};
-const DETACHED={tab:'skills',skills:{data:null,complete:null,lastRead:null,phase:'idle',started:true,issue:DETACHED_ISSUE},mcp:{data:null,purposes:null,purposesIssue:DETACHED_ISSUE,lastRead:null,phase:'idle',started:true,issue:DETACHED_ISSUE},ssh:{data:null,lastRead:null,phase:'idle',started:true,issue:DETACHED_ISSUE}};
+const DETACHED={tab:'skills',skills:{data:null,complete:null,lastRead:null,phase:'idle',started:true,issue:DETACHED_ISSUE},tools:{data:null,purposes:null,purposesIssue:DETACHED_ISSUE,lastRead:null,phase:'idle',started:true,issue:DETACHED_ISSUE},ssh:{data:null,lastRead:null,phase:'idle',started:true,issue:DETACHED_ISSUE}};
 const noopSubscribe=()=>()=>{};
 const zeroRevision=()=>0;
 
@@ -191,13 +196,16 @@ export function ToolsPanel(props){
   const tabRegistry=props.tabRegistry??null;
   const subscribeTabs=tabRegistry&&typeof tabRegistry.subscribe==='function'?tabRegistry.subscribe:noopSubscribe;
   const getTabsRevision=tabRegistry&&typeof tabRegistry.getRevision==='function'?tabRegistry.getRevision:zeroRevision;
+  const navigationSource=props.navigation;
+  const navigation=typeof navigationSource==='function'?(navigationSource()??null):(navigationSource??null);
   // The registration-time state object is the only store: switching tabs re-renders, it never re-reads.
   React.useSyncExternalStore(subscribe,getRevision,getRevision);
   React.useSyncExternalStore(subscribeTabs,getTabsRevision,getTabsRevision);
   const sshEnabled=props.sshEnabled!==false;
   const rawTabs=tabRegistry&&typeof tabRegistry.list==='function'?tabRegistry.list():BUILTIN_TOOLS_TABS;
   const tabs=sshEnabled?rawTabs:rawTabs.filter(item=>item.id!=='ssh');
-  const activeTab=tabs.find(item=>item.id===panel.tab)??tabs[0]??null;
+  const requestedTab=canonicalToolsTabId(panel.tab);
+  const activeTab=tabs.find(item=>item.id===requestedTab)??tabs[0]??null;
   const tab=activeTab?.id??'skills';
   const dirtyRef=React.useRef(false);
   const confirmRef=React.useRef(null);
@@ -206,9 +214,15 @@ export function ToolsPanel(props){
   // "This tab already ran its first read" is this page's own fact, keyed by tab: it must not depend on the identity
   // of the slot object the Host/registration store owns, and it must survive switching tabs (this component stays
   // mounted while the tab content swaps). The slot keeps its own started flag for the store's readers.
-  const firstReadRef=React.useRef({skills:false,mcp:false,ssh:false});
+  const firstReadRef=React.useRef({skills:false,tools:false,ssh:false});
   React.useEffect(()=>{
-    const slot=panel[tab];
+    // A window that still carries the retired id (or a pre-upgrade fixture) is adopted in place: the
+    // canonical id is written back once and the legacy slot is read, so no state is lost and nothing blanks.
+    if(requestedTab!==panel.tab){
+      panel.tab=requestedTab;
+      notify();
+    }
+    const slot=slotOfPanel(panel,tab);
     if(slot&&(firstReadRef.current[tab]!==true||slot.started===false)){
       firstReadRef.current[tab]=true;
       slot.started=true;
@@ -217,8 +231,9 @@ export function ToolsPanel(props){
       firstReadRef.current[tab]=true;
       activeTab.onActivate();
     }
-  },[tab,panel,start,activeTab]);
+  },[tab,panel,start,activeTab,requestedTab,notify]);
   const select=nextId=>{
+    nextId=canonicalToolsTabId(nextId);
     if(panel.tab===nextId)return;
     if(dirtyRef.current===true){
       if(confirmRef.current!==null)confirmRef.current.close();
@@ -253,7 +268,7 @@ export function ToolsPanel(props){
     h('div',{className:'omni-ui-pageInner','data-testid':'tools-panel-inner'},
       h(SectionTabs,{value:tab,ariaLabel:t('tabsLabel'),panelIdPrefix:'tools',options:tabOptions,onChange:select}),
       h('div',{role:'tabpanel',id:'tools-panel-'+tab,'aria-labelledby':'tools-tab-'+tab,className:'omni-ui-stack'},
-        activeTab?activeTab.render({t,tSkills,panel,start,mutate,onDirtyChange:handleDirtyChange}):null)));
+        activeTab?activeTab.render({t,tSkills,panel,start,mutate,onDirtyChange:handleDirtyChange,navigation}):null)));
 }
 
 /**
@@ -346,21 +361,22 @@ export function applyToolsPanel(ctx,options={}){
   // reuses what this object already holds, and disabling its owning Host row resets that tab's cache.
   let disposed=false,revision=0;
   const listeners=new Set();
-  const tabControllers=new Map([['skills',new Set()],['mcp',new Set()],['ssh',new Set()]]);
+  const tabControllers=new Map([['skills',new Set()],['tools',new Set()],['ssh',new Set()]]);
   const queuedReads=new Set();
   const freshSkillsSlot=()=>({data:null,complete:null,lastRead:null,phase:'idle',started:false,issue:null});
-  const freshMcpSlot=()=>({data:null,purposes:null,purposesIssue:null,lastRead:null,phase:'idle',started:false,issue:null});
+  const freshToolsSlot=()=>({data:null,purposes:null,purposesIssue:null,lastRead:null,phase:'idle',started:false,issue:null});
   const freshSshSlot=()=>({data:null,lastRead:null,phase:'idle',started:false,issue:null});
   const panel={
     tab:'skills',
     skills:{data:null,complete:null,lastRead:null,phase:'idle',started:false,issue:null},
-    mcp:{data:null,purposes:null,purposesIssue:null,lastRead:null,phase:'idle',started:false,issue:null},
+    tools:{data:null,purposes:null,purposesIssue:null,lastRead:null,phase:'idle',started:false,issue:null},
     ssh:{data:null,lastRead:null,phase:'idle',started:false,issue:null},
   };
   const subscribe=listener=>{listeners.add(listener);return()=>{listeners.delete(listener);};};
   const getRevision=()=>revision;
   const notify=()=>{revision+=1;for(const listener of [...listeners])listener();};
   const abortTabReads=tab=>{
+    tab=canonicalToolsTabId(tab);
     queuedReads.delete(tab);
     const set=tabControllers.get(tab);
     if(!set)return;
@@ -368,9 +384,13 @@ export function applyToolsPanel(ctx,options={}){
     set.clear();
   };
   const resetTabState=tab=>{
+    tab=canonicalToolsTabId(tab);
     abortTabReads(tab);
     if(tab==='skills')Object.assign(panel.skills,freshSkillsSlot());
-    else if(tab==='mcp')Object.assign(panel.mcp,freshMcpSlot());
+    else if(tab==='tools'){
+      const slot=slotOfPanel(panel,'tools');
+      if(slot)Object.assign(slot,freshToolsSlot());
+    }
     else if(tab==='ssh')Object.assign(panel.ssh,freshSshSlot());
   };
 
@@ -457,7 +477,7 @@ export function applyToolsPanel(ctx,options={}){
   };
   /** One user-triggered MCP read: the server list and the purpose snapshot are independent facts, so a purpose
    * read that is refused keeps the list (and vice versa) instead of blanking the whole tab. */
-  const readMcpTab=async signal=>{
+  const readToolsTab=async signal=>{
     const servers=await readMcpServers(signal);
     try{return {servers,purposes:await readMcpPurposes(signal),purposesIssue:null};}
     catch(failed){return {servers,purposes:null,purposesIssue:failed&&failed.failure?failed.failure:{kind:'refused',raw:String(failed&&failed.message?failed.message:failed)}};}
@@ -474,10 +494,11 @@ export function applyToolsPanel(ctx,options={}){
 
   /** One user-visible read chain per tab: in place, coalescing concurrent invalidations cleanly. */
   const read=tab=>{
-    const slot=panel[tab];
+    tab=canonicalToolsTabId(tab);
+    const slot=slotOfPanel(panel,tab);
     if(disposed||slot===undefined)return;
     if(tab==='ssh'&&sshLivenessTracked&&!sshActive)return;
-    if((tab==='skills'||tab==='mcp')&&toolsLivenessTracked&&!toolsActive)return;
+    if((tab==='skills'||tab==='tools')&&toolsLivenessTracked&&!toolsActive)return;
     if(slot.phase==='loading'){queuedReads.add(tab);return;}
     queuedReads.delete(tab);
     slot.started=true;
@@ -487,12 +508,12 @@ export function applyToolsPanel(ctx,options={}){
     const bucket=tabControllers.get(tab);
     bucket?.add(controller);
     const settle=()=>{bucket?.delete(controller);};
-    const pending=tab==='skills'?readSkills(controller.signal):tab==='mcp'?readMcpTab(controller.signal):readSshConnections(controller.signal);
+    const pending=tab==='skills'?readSkills(controller.signal):tab==='tools'?readToolsTab(controller.signal):readSshConnections(controller.signal);
     pending.then(value=>{
       settle();
       if(disposed||controller.signal.aborted)return;
       if(tab==='skills'){slot.data={skills:value.skills,roots:value.roots};slot.complete=value.complete;}
-      else if(tab==='mcp'){
+      else if(tab==='tools'){
         slot.data={servers:value.servers.servers,reload:value.servers.reload,authority:value.servers.authority,issue:value.servers.issue};
         slot.purposes=value.purposes;
         slot.purposesIssue=value.purposesIssue;
@@ -514,7 +535,10 @@ export function applyToolsPanel(ctx,options={}){
     });
   };
 
-  const face={panel,subscribe,getRevision,start:read,notify,tSkills,mutate:call,tabRegistry};
+  // The official plugin navigation is optional: a fixture or a window that did not mount it must still get a
+  // page, and the tools tab then explains where Connectors live instead of offering a dead button.
+  let pluginNavigation=null;
+  const face={panel,subscribe,getRevision,start:read,notify,tSkills,mutate:call,tabRegistry,navigation:()=>pluginNavigation};
   const TOOLS_TABS=BUILTIN_TOOLS_TABS.filter(item=>item.id!=='ssh');
   const SSH_TAB=BUILTIN_TOOLS_TABS.find(item=>item.id==='ssh');
 
@@ -553,7 +577,7 @@ export function applyToolsPanel(ctx,options={}){
     }else{
       disposeToolsUi();
       resetTabState('skills');
-      resetTabState('mcp');
+      resetTabState('tools');
       if(wasActive)notify();
     }
   };
@@ -640,6 +664,20 @@ export function applyToolsPanel(ctx,options={}){
     });
     return()=>{suiteWire.namespace=null;void scoped.dispose();};
   },'omnisurge: hold the suite Remote namespace for Suite-level toggles while the Host serves it');
+  // The official plugin page is the Connectors entry point. It is an optional seam: when this window does
+  // not mount it, the tools tab names the path instead of inventing a second server management surface.
+  ctx.effect(()=>{
+    if(typeof ctx.inject!=='function')return undefined;
+    const scoped=ctx.inject(['pluginNavigation'],inner=>{
+      pluginNavigation=inner?.pluginNavigation??null;
+      return()=>{pluginNavigation=null;};
+    });
+    return()=>{
+      pluginNavigation=null;
+      if(typeof scoped==='function')scoped();
+      else void scoped?.dispose?.();
+    };
+  },'omnisurge: hold the official plugin navigation while the Host serves it');
   // Owner-level cancellation: a disabled or unloaded component stops its in-flight reads and keeps no timer.
   ctx.effect(()=>()=>{
     disposed=true;

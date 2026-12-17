@@ -21,7 +21,7 @@ export const CONNECTOR_TEMPLATES:readonly ConnectorTemplateSpec[]=Object.freeze(
   auth:'token',
   tokenRefPrefix:'MCP_GITHUB_TOKEN',
   docsUrl:'https://github.com/github/github-mcp-server',
-  tokenSetupUrl:'https://github.com/settings/personal-access-tokens',
+  tokenSetupUrl:'https://github.com/settings/personal-access-tokens/new',
  }),
  Object.freeze({
   id:'kdocs',
@@ -36,7 +36,6 @@ export const CONNECTOR_TEMPLATES:readonly ConnectorTemplateSpec[]=Object.freeze(
   ]),
   auth:'token',
   tokenRefPrefix:'MCP_KDOCS_TOKEN',
-  docsUrl:'https://www.kdocs.cn/latest',
   tokenSetupUrl:'https://www.kdocs.cn/latest',
  }),
 ]);

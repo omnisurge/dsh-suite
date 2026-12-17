@@ -694,7 +694,7 @@ export function applyConnectorsClient(rootCtx){
       const activeTemplate=view.kind==='new'&&snap.pendingTemplateId
         ?findConnectorTemplate(snap.pendingTemplateId)??null
         :selectedItem?.classification?.template??null;
-      return h('div',{className:'omni-ui omni-ui-stack','data-testid':'suite-connectors-root'},
+      return h('div',{className:'omni-ui-tokens omni-ui-stack','data-testid':'suite-connectors-root'},
         h(ConnectorDetailView,{
           t,
           mode:view.kind,
@@ -825,7 +825,7 @@ export function applyConnectorsClient(rootCtx){
       }));
     }
 
-    return h('div',{className:'omni-ui omni-ui-stack','data-testid':'suite-connectors-root'},
+    return h('div',{className:'omni-ui-tokens omni-ui-cardList','data-testid':'suite-connectors-root'},
       snap.officialStatus==='error'?h(Banner,{tone:'err',role:'alert','data-testid':'connectors-load-error'},
         h('div',{className:'omni-ui-stack'},
           h('span',null,t('loadFailed')),

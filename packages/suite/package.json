@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.6.0",
+  "version": "0.6.2",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -363,6 +363,10 @@
       {
         "version": "0.3.0-rc.2",
         "gateScope": "G1-G5 (macOS arm64, isolated loopback native GUI)"
+      },
+      {
+        "version": "0.3.0-rc.3",
+        "gateScope": "G1-G5 (macOS arm64, isolated loopback native GUI)"
       }
     ],
     "note": "Runtimes this generation was actually exercised on. The Client compares the official boot manifest's release version against this list and reports anything else as unverified. Admission to load is a separate decision owned by engines.dsh (ADR-015, this repository's own decision log).",
@@ -381,7 +385,7 @@
     "zod": "4.4.3"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/cordis": "4.2.1",
     "@deepseek-ai/dsh-api-gateway": ">=0.2.0-rc.2 <1.0.0",
     "@deepseek-ai/dsh-app-boot": ">=0.2.0-rc.2 <1.0.0",
     "@deepseek-ai/dsh-credentials": ">=0.2.0-rc.2 <1.0.0",
@@ -389,7 +393,7 @@
     "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <1.0.0",
     "@deepseek-ai/dsh-typert-protocol": ">=0.2.0-rc.2 <1.0.0",
     "@deepseek-ai/dsh-web": ">=0.2.0-rc.2 <1.0.0",
-    "@deepseek-ai/schemastery": "3.20.0"
+    "@deepseek-ai/schemastery": "3.20.1"
   },
   "engines": {
     "dsh": ">=0.2.0-rc.2 <1.0.0"

@@ -40,6 +40,9 @@ const observedRuntime=()=>bootReleaseVersion(globalThis.__DSH_BOOT__)??undefined
 // The first read retries on a short budget (the owned Remote may not be mounted yet at apply time), and
 // returning to the application checks again -- that is when the user can act on an announcement.
 const AMBIENT_INTERVAL_MS=600000;
+// A local release shelf costs a directory scan; the public channel costs a network round trip. Only the cheap
+// one is re-read often enough that a candidate published minutes ago is already on screen.
+const AMBIENT_LOCAL_INTERVAL_MS=90000;
 const AMBIENT_FIRST_DELAY_MS=5000;
 const AMBIENT_FIRST_ATTEMPTS=12;
 const RECONCILE_POLL_MS=2000;
@@ -481,6 +484,11 @@ export default {
        const {updateSource:source=PUBLIC_SOURCE,releaseDirectory}=snapshot.value;
        return source.kind==='local'?JSON.stringify(['local',releaseDirectory]):JSON.stringify(['github',source.owner,source.repo,source.channel,source.credentialRef]);
       };
+      const liveSourceKind=()=>{
+       const snapshot=wire.form?.getSnapshot();
+       if(snapshot?.status!=='ready')return null;
+       return (snapshot.value?.updateSource??PUBLIC_SOURCE).kind==='local'?'local':'github';
+      };
       const checkAgain=()=>showToast({text:say('upgradeInstallCheckAgain'),kind:'suite-source-action',tone:'warn',durationMs:5000,closeLabel:say('closeLabel')});
       const sourceChanged=captured=>{
        const live=liveSource();
@@ -490,6 +498,10 @@ export default {
       // ADR-068: the settings form owns the selected source and its only write path.
       ctx.inject(['configForms'],inner=>{
        try{wire.form=inner.configForms.get(CONFIG_NS)??null;}catch{wire.form=null;}
+       // ADR-140: the form stays `loading` until the shared settings mirror holds an answer, and nothing in
+       // this contribution ever asked for one — so ambient discovery stayed refused and the sidebar card and
+       // the one-time announcement only appeared after the user opened Suite Settings themselves.
+       try{const mirror=typeof inner.configForms.describe==='function'?inner.configForms.describe():null;void mirror?.ensure?.();}catch{/* an older settings provider without the cross-namespace face: the form subscription still binds it when the page loads */}
        const unsubscribe=wire.form?.subscribe?.(()=>publishUpdate({}));
        publishUpdate({});
        return ()=>{unsubscribe?.();wire.form=null;publishUpdate({});};
@@ -549,7 +561,10 @@ export default {
          if(!reconcileOnly){
           const {channel,receipt,install}=update;
           const latest=candidate.latest;
-          const version=install||receipt?.code==='SUITE_UPGRADE_RESTART_REQUIRED'?null:ambient.decide(latest);
+          // A toast lives twenty seconds and nobody reads a hidden window: announcing there would spend the
+          // once-per-version budget on a sentence the user can never see. Wait for a visible tick instead.
+          const visible=typeof document==='undefined'||document.visibilityState!=='hidden';
+          const version=install||receipt?.code==='SUITE_UPGRADE_RESTART_REQUIRED'||!visible?null:ambient.decide(latest);
           if(version!==null)ambientNotice=showToast({text:say('upgradeAmbient',{version,current:String(candidate.currentVersion??'')}),kind:'suite-upgrade-available',tone:'warn',durationMs:20000,closeLabel:say('closeLabel'),
            action:{label:say('upgradeAmbientAction'),run:()=>confirmUpgrade(latest,candidate.currentVersion,channel,source,{announce:true})}});
          }
@@ -577,7 +592,7 @@ export default {
         // A boot-time miss retries on a fixed budget (the Remote mounts after apply); afterwards the
         // cadence is the long one, so an unreachable Host cannot turn this into a retry loop.
         if(!reached&&attempts<AMBIENT_FIRST_ATTEMPTS)attempts+=1;else attempts=0;
-        const delay=reached===false&&attempts>0?AMBIENT_FIRST_DELAY_MS:AMBIENT_INTERVAL_MS;
+        const delay=reached===false&&attempts>0?AMBIENT_FIRST_DELAY_MS:(liveSourceKind()==='local'?AMBIENT_LOCAL_INTERVAL_MS:AMBIENT_INTERVAL_MS);
         timer=setTimeout(()=>void tick(false),delay);
        };
        const onReturn=()=>{if(document.visibilityState==='hidden')return;attempts=0;reconcilePolls=0;if(timer!==null)clearTimeout(timer);void tick(false);};

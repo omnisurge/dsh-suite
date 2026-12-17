@@ -584,7 +584,7 @@ export interface ConnectorTemplateSpec {
  readonly alternateUrls?:readonly ConnectorTemplateUrlOption[];
  readonly auth:ConnectorTemplateAuthKind;
  readonly tokenRefPrefix?:string;
- readonly docsUrl:string;
+ readonly docsUrl?:string;
  readonly tokenSetupUrl?:string;
  readonly deprecatedReasonKey?:string;
  readonly retiredReasonKey?:string;

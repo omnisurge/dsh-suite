@@ -17,7 +17,7 @@ export const GROUP={
   'tools/client.js':'client',
   'tools/locale.js':'client',
   'tools/skills-tab.js':'client',
-  'tools/mcp-tab.js':'client',
+  'tools/tools-tab.js':'client',
   'tools/ssh-tab.js':'client',
   'tools/client-format.js':'client',
   'tools/oauth-control.js':'client',
