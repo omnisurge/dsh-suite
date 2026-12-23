@@ -10,6 +10,7 @@
  */
 
 import type { Session } from '@deepseek-ai/dsh-session-store';
+import {SdkHistory,extendSdk,isOwnedPlaceholder,retireParts,sdkBatches} from './ptc-plus-sdk.js';
 
 type PromptSession = Pick<Session, 'seq' | 'readEvents'>;
 
@@ -47,6 +48,7 @@ export interface PromptAssemblyLike {
 
 export interface PtcSdkDedupHookOptions {
   readonly isEnabled: () => boolean;
+  readonly incremental?: (agent:{ctx:unknown}) => boolean;
   readonly onObserved?: (stats: PtcSdkDedupStats) => void;
   readonly warn?: (message: string, detail?: Record<string, unknown>) => void;
 }
@@ -1076,136 +1078,86 @@ export function dedupPtcSdkSection(text: string): PtcSdkDedupOutcome {
   }
 }
 
-interface CommittedSdk {
-  readonly seq: Session['seq'];
-  readonly sdk: { text: string; order: number } | undefined;
-  readonly rebuilding: boolean;
-}
-
-// Read the inherited prefix once. Only committed events count, never an assembly
-// that the host may discard. A summary or legacy prompt stays pending until reset.
-async function committedSdk(cache: WeakMap<PromptSession, CommittedSdk>, session: PromptSession) {
-  const prior = cache.get(session);
-  const end = session.seq;
-  if (prior?.seq === end) return prior;
-  let sdk = prior?.sdk;
-  let rebuilding = prior?.rebuilding ?? false;
-  for (const event of await session.readEvents(prior?.seq, end)) {
-    const type: string = event.type;
-    if (type === 'compaction/summary') {
-      rebuilding = true;
-    } else if (event.type === 'system/message') {
-      const { source, content } = event.data.message;
-      if (!source.sections) {
-        rebuilding = true;
-        continue;
-      }
-      if (source.reset) {
-        rebuilding = false;
-        sdk = undefined;
-      }
-      const section = source.sections.find(item => item.name === 'tools:sdk');
-      if (section) {
-        const block = section.state === 'active' ? content[section.contentIndex] : undefined;
-        sdk = !source.complete && section.state === 'active' && block?.type === 'text'
-          ? { text: block.text, order: section.order } : undefined;
-      }
-    }
-  }
-  const snapshot = { seq: end, sdk: rebuilding ? undefined : sdk, rebuilding };
-  // A later snapshot can finish before this read. Never move its cursor back.
-  if (cache.get(session) === prior) cache.set(session, snapshot);
-  return snapshot;
+interface AssemblyContext {
+  session?: PromptSession;
+  signal?: AbortSignal;
+  toolStep?: {agent: {ctx:unknown; session:PromptSession}; declarations: readonly {name:string}[]};
 }
 
 export function attachPtcSdkDedup(
-  ctx: { readonly on: Function },
+  ctx: { readonly on: Function; readonly systemPrompt?: {section(block:{name:string;order:number;text:string;interpolate:false}):()=>void} },
   options: PtcSdkDedupHookOptions,
 ): () => void {
-  const on = ctx.on as (
-    event: string,
-    listener: (
-      assembly: PromptAssemblyLike,
-      context: { session?: PromptSession },
-      next: () => Promise<PromptAssemblyLike>,
-    ) => Promise<PromptAssemblyLike>,
-  ) => () => void;
-
-  const committed = new WeakMap<PromptSession, CommittedSdk>();
-  return on.call(ctx, ASSEMBLE_EVENT, async (assembly, context, next) => {
-    const assembled = await next();
-    if (!options.isEnabled()) {
-      return assembled;
-    }
-    const sections = assembled?.sections;
-    if (!Array.isArray(sections) || sections.length === 0) {
-      return assembled;
-    }
-    let sdkIndex = -1;
-    for (let i = 0; i < sections.length; i += 1) {
-      if (sections[i]?.name === 'tools:sdk') {
-        sdkIndex = i;
-        break;
-      }
-    }
-    if (sdkIndex < 0) {
-      return assembled;
-    }
-    const target = sections[sdkIndex]!;
-    if (typeof target.text !== 'string' || target.retire || sections.some(section => section.complete)) {
-      return assembled;
-    }
+  const history=new SdkHistory();
+  const prompt=options.incremental && ctx.systemPrompt;
+  const batches=prompt?sdkBatches.map((name,i)=>prompt.section({name,order:5001+i,text:'',interpolate:false})):[];
+  let live=true;
+  const detach=ctx.on(ASSEMBLE_EVENT, async (assembly:PromptAssemblyLike, context:AssemblyContext, next:()=>Promise<PromptAssemblyLike>)=>{
+    const captured=assembly?.sections?.find(s=>s.name==='tools:sdk')?.text;
+    const response=await next();
+    if (!Array.isArray(response?.sections)) return response;
+    const reserved=batches.length?response.sections.filter(isOwnedPlaceholder):[];
+    const sections=batches.length?response.sections.filter(s=>!isOwnedPlaceholder(s)):response.sections;
+    const result=sections.length===response.sections.length?response:{...response,sections};
+    if (sections.some(s=>s.complete)) return result;
+    const target=sections.find(s=>s.name==='tools:sdk');
+    const {session,toolStep}=context;
+    const agent=toolStep?.agent;
+    const eligible=()=>Boolean(live && batches.length && session && agent && agent.session===session && !context.signal?.aborted &&
+      toolStep?.declarations.length===1 && toolStep.declarations[0].name==='run_code' && options.incremental?.(agent));
+    const canCompact=()=>live && options.isEnabled() && target && !target.retire && typeof target.text==='string';
+    // Withdrawal also applies when the tool provider itself disappears. Never infer a
+    // new capability from history, even on a resumed session without a ToolStep.
+    const trackParts=Boolean(options.incremental && session && target);
+    // An inactive source only generates a notice if the host still has it at admission.
+    // That includes another assembly committing after our read, or a failed history read.
+    const withdrawals=session?retireParts(reserved):[];
+    if (!target && withdrawals.length) return {...result,sections:[...sections,...withdrawals]};
+    if (!canCompact() && !trackParts) return result;
+    let retired:PromptSectionLike[]=withdrawals;
+    const full=(text?:string)=>{
+      const changed=target && text!==undefined && text!==target.text;
+      if (!changed && !retired.length) return result;
+      return {...result,sections:[...sections.map(s=>changed && s===target?{...target,text}:s),...retired]};
+    };
     try {
-      const outcome = dedupPtcSdkSection(target.text);
-      const session = context.session;
-      if (outcome.status === 'deduped' && session?.readEvents) {
-        let previous = await committedSdk(committed, session);
-        // Catch up once. If writers keep appending, use the current compact SDK
-        // instead of delaying admission or relying on a stale match.
-        if (previous.seq !== session.seq && options.isEnabled()) {
-          previous = await committedSdk(committed, session);
-        }
-        if (!options.isEnabled()) return assembled;
-        if (previous.seq === session.seq && previous.sdk && previous.sdk.order === target.order
-            && previous.sdk.text === target.text.trim()) {
-          options.onObserved?.({
-            lastRunAt: new Date().toISOString(), status: 'unchanged',
-            originalChars: target.text.length, finalChars: target.text.length,
-            savedChars: 0, hoistedTypes: 0, factoredUnions: 0,
-          });
-          return assembled;
+      const compact=(text:string)=>session && trackParts?history.compact(session,text,dedupPtcSdkSection):dedupPtcSdkSection(text);
+      const outcome=canCompact() ? compact(target.text) : undefined;
+      const needsHistory=trackParts || outcome?.status==='deduped';
+      let state=needsHistory && session?.readEvents ? await history.read(session) : undefined;
+      if (state && session && state.seq!==session.seq) state=await history.read(session);
+      const occupied=new Set<string>(sections.map(s=>s.name));
+      const parts=state?[...state.parts.values()].filter(s=>!occupied.has(s.name)):[];
+      const useBatches=eligible();
+      retired=useBatches || !state || state.seq!==session?.seq
+        ? [...withdrawals,...retireParts(parts.filter(p=>!sdkBatches.includes(p.name)))]
+        : retireParts(parts);
+      if (!outcome || !canCompact()) return full();
+      const stable=state && session && state.seq===session.seq && !state.rebuilding;
+      const verbatim=stable && state?.sdk && state.sdk.order===target.order && state.sdk.text===target.text.trim();
+      const text=verbatim?target.text:outcome.text;
+      const {text:_,...stats}=outcome;
+      options.onObserved?.({ ...stats, lastRunAt:new Date().toISOString(), ...(verbatim && outcome.status==='deduped' ? {
+        status:'unchanged' as const, finalChars:text.length, savedChars:0, hoistedTypes:0, factoredUnions:0,
+      } : {}) });
+      if (stable && state && state.sdk?.text!==text && captured && captured===target.text && outcome.status!=='skipped' && useBatches) {
+        const projected=extendSdk(captured,{...target,text},state,parts,compact,occupied);
+        if (projected) {
+          const active=new Set(projected.map(s=>s.name));
+          const unused=retired.filter(s=>!active.has(s.name));
+          return {...result,sections:[...sections.flatMap(s=>s===target?projected:[s]),...unused]};
         }
       }
-      options.onObserved?.({
-        lastRunAt: new Date().toISOString(),
-        status: outcome.status,
-        originalChars: outcome.originalChars,
-        finalChars: outcome.finalChars,
-        savedChars: outcome.savedChars,
-        hoistedTypes: outcome.hoistedTypes,
-        factoredUnions: outcome.factoredUnions,
-      });
-      if (outcome.status !== 'deduped' || outcome.text === target.text) {
-        return assembled;
-      }
-      const nextSections = sections.slice();
-      nextSections[sdkIndex] = { ...target, text: outcome.text };
-      return { ...assembled, sections: nextSections };
+      return full(text);
     } catch (error) {
-      const originalChars = target.text.length;
-      options.onObserved?.({
-        lastRunAt: new Date().toISOString(),
-        status: 'fallback',
-        originalChars,
-        finalChars: originalChars,
-        savedChars: 0,
-        hoistedTypes: 0,
-        factoredUnions: 0,
+      const originalChars=target?.text?.length??0;
+      options.onObserved?.({lastRunAt:new Date().toISOString(),status:'fallback',originalChars,finalChars:originalChars,
+        savedChars:0,hoistedTypes:0,factoredUnions:0});
+      options.warn?.('PTC SDK rendering failed; using the complete current declaration',{
+        error:error instanceof Error ? error.name : 'unknown',
       });
-      options.warn?.('PTC SDK deduplication failed; falling back to original section text', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return assembled;
+      return full();
     }
   });
+  return ()=>{live=false; detach(); for (const release of batches) release();};
 }

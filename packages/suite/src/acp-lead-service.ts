@@ -26,7 +26,7 @@ import {
   extractSessionId,
   resolveAcpAgentSecrets,
   type AcpCredentialProviderLike,
-} from './acp-service.js';
+} from './acp-runtime.js';
 import {
   applyAcpToolCallUpdate,
   asObject,
@@ -90,6 +90,7 @@ import {
   buildInitialSystemPrompt,
   buildReconnectReminderText,
   bridgeToolGuidance,
+  initialLeadTitle,
   isChildSessionScope,
   renderAcpBridgeCatalogSection,
   type AcpBridgeCatalogSnapshot,
@@ -194,6 +195,8 @@ interface InternalLeadSession {
   summary: string;
   steps: AcpStepEntry[];
   seenStepIds: Set<string>;
+  turnStartedAt: number;
+  countedStepIds: Set<string>;
   plan: AcpPlanEntry[];
   configOptions: AcpConfigOptions;
   discoveredOptions: AcpDiscoveredOption[];
@@ -244,7 +247,7 @@ interface InternalLeadSession {
   idleTimer: ReturnType<typeof setTimeout> | null;
   runId: string;
   outputTail: string;
-  anchorSeq: number;
+  leadAfterSeq: number | undefined;
 }
 
 function normalizeNativeSelection(raw: unknown): AcpLeadNativeModelRef | null {
@@ -610,6 +613,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       pendingPermission: toPendingView(s.pendingLatch),
       summary: s.summary,
       steps: s.steps.map((step) => ({ ...step })),
+      stepCount: s.countedStepIds.size,
       plan: s.plan.map((entry) => ({ ...entry })),
       configOptions: { ...s.configOptions },
       ...(discovered && discovered.length > 0 ? { discoveredOptions: discovered.map((o) => ({ ...o })) } : {}),
@@ -668,6 +672,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       summary: '',
       steps: [],
       seenStepIds: new Set<string>(),
+      turnStartedAt: 0,
+      countedStepIds: new Set<string>(),
       plan: [],
       configOptions: {},
       discoveredOptions: [],
@@ -716,7 +722,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       idleTimer: null,
       runId: `acp-lead-${randomUUID().slice(0, 8)}`,
       outputTail: '',
-      anchorSeq: 0,
+      leadAfterSeq: undefined,
     };
   }
 
@@ -1022,8 +1028,10 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     }
     const writeNow = () => {
       try {
-        const seq = resolvedAppendRecord?.(session, type, {
+        resolvedAppendRecord?.(session, type, {
           runId: state.runId,
+          ...(type === ACP_PLUGIN_RECORD_START && state.leadAfterSeq !== undefined
+            ? { leadAfterSeq: state.leadAfterSeq } : {}),
           acpSessionId: state.acpSessionId,
           childSessionId: null,
           parentSessionId: state.sessionId,
@@ -1040,16 +1048,14 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           activityPhase: state.pendingLatch ? 'waiting_approval' : state.turnActive ? 'tool' : 'idle',
           summary: state.summary,
           steps: state.steps.slice(-ACP_MAX_STEPS).map((s) => ({ ...s })),
+          stepCount: state.countedStepIds.size,
           outputTail: '',
-          startedAt: state.updatedAt,
+          startedAt: state.turnStartedAt,
           updatedAt: Date.now(),
           lastEventAt: Date.now(),
           eventCount: state.steps.length,
           turnCount: Math.max(1, state.turnCount),
         });
-        if (type === ACP_PLUGIN_RECORD_START && typeof seq === 'number' && Number.isFinite(seq)) {
-          state.anchorSeq = seq;
-        }
         state.lastDurableFlushAt = Date.now();
       } catch {
         // Durable progress failure must never abort the active turn stream.
@@ -1061,6 +1067,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     }
     const elapsed = Date.now() - state.lastDurableFlushAt;
     if (elapsed >= flushIntervalMs) {
+      if (state.durableTimer) clearTimeout(state.durableTimer);
+      state.durableTimer = null;
       writeNow();
       return;
     }
@@ -1178,11 +1186,13 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
   }
 
   function pushStep(state: InternalLeadSession, step: AcpStepEntry): void {
+    state.countedStepIds.add(step.id);
     pushBoundedStep(state.steps, step, ACP_MAX_STEPS, state.seenStepIds);
   }
 
   function resetSteps(state: InternalLeadSession, clearSeen = false): void {
     state.steps = [];
+    state.countedStepIds.clear();
     if (clearSeen) {
       state.seenStepIds.clear();
     }
@@ -1917,6 +1927,14 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
               kind,
               code: err instanceof AcpProtocolError ? err.code : null,
             });
+            if (kind === 'busy') {
+              throw new AcpLeadError('ACP_RECOVERY_UNVERIFIED',
+                'The other client is using this ACP session. Close the session there and retry to resume the same thread.');
+            }
+            if (kind === 'invalid-params') {
+              throw new AcpLeadError('ACP_RECOVERY_UNVERIFIED',
+                'The ACP adapter rejected the resume parameters. Check its configuration and retry. The previous session was preserved.');
+            }
             throw new AcpLeadError(
               kind === 'auth'
                 ? 'ACP_RECOVERY_AUTH_REQUIRED'
@@ -1948,6 +1966,13 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         state.acpSessionGeneration += 1;
       }
 
+      if (createdAcpSessionId && conn.capabilities.setTitle && !isStale()) {
+        const title = await initialLeadTitle(ctx, dshSession, state.isChildSession).catch(() => {
+          logAcpEvent('ACP_TITLE_SOURCE_UNAVAILABLE', { sessionId: state.sessionId });
+          return undefined;
+        });
+        if (!isStale()) await conn.trySetInitialTitle(createdAcpSessionId, title, signal);
+      }
       if (isStale()) {
         throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
       }
@@ -1960,6 +1985,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       state.connFingerprint = expectedConnKey;
       state.connCwd = cwd;
       state.connAcpSessionId = acpSessionId;
+      if (!resumed) state.contextUsage = null;
       state.acpSessionId = acpSessionId;
       state.acpSessionAgentId = agentConfig.id;
       state.acpSessionCwd = cwd;
@@ -2130,10 +2156,15 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     const myEpoch = state.turnEpoch;
     state.turnCount += 1;
     state.runId = `acp-lead-${randomUUID().slice(0, 8)}`;
+    // Session.seq is the next durable event. Remember the input boundary before any live output,
+    // without creating a process card for text-only replies.
+    const nextSeq = asObject(dshSession)?.seq;
+    state.leadAfterSeq = typeof nextSeq === 'number' && nextSeq > 0 ? nextSeq - 1 : undefined;
     state.turnActive = true;
     state.isChildSession = isChildSessionScope(dshAgent);
     clearIdleTimer(state);
     state.updatedAt = Date.now();
+    state.turnStartedAt = state.updatedAt;
     resetSteps(state);
     state.plan = [];
     state.outputTail = '';
@@ -2152,6 +2183,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     let disposeTurnHandlers: (() => void) | null = null;
     let durableStarted = false;
     let durableEnded = false;
+    let pendingStarts = 0;
     let turnCancelled = false;
     let turnContextUsageUpdated = false;
     let promptPending = false;
@@ -2216,20 +2248,28 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     // Hold only a possible receipt after our own cancel, never an ordinary answer.
     const cancelReceipt = 'The request was cancelled by the client.';
     let receiptPrefix = '';
-    const emitText = (text: string) => {
-      if (outputStopped) return;
-      const normalized = textLinkNormalizer.push(text);
+    let lastMessageId: string | undefined;
+    let stepSinceText = false;
+    const emitText = (text: string, messageId?: unknown) => {
+      if (outputStopped || !text) return;
+      const id = typeof messageId === 'string' && messageId ? messageId : undefined;
+      // An explicit message spans arbitrary chunks, even across tool updates. Older agents
+      // may omit IDs, so only a newly observed step can separate their adjacent replies.
+      const startsParagraph = lastMessageId && id ? lastMessageId !== id : stepSinceText;
+      if (id) lastMessageId = id;
+      stepSinceText = false;
+      const normalized = textLinkNormalizer.push(text, startsParagraph);
       if (normalized) appendDelta('text', normalized);
     };
-    const flushPendingText = (cancelled = false) => {
+    const flushPendingText = (reason: 'end' | 'thought' | 'cancelled' = 'end') => {
       if (outputStopped) {
         receiptPrefix = '';
         textLinkNormalizer.flush();
         return;
       }
-      if (receiptPrefix && !(cancelled && receiptPrefix.trim() === cancelReceipt)) emitText(receiptPrefix);
+      if (receiptPrefix && !(reason === 'cancelled' && receiptPrefix.trim() === cancelReceipt)) emitText(receiptPrefix);
       receiptPrefix = '';
-      const tail = textLinkNormalizer.flush();
+      const tail = textLinkNormalizer.flush(reason !== 'thought');
       if (tail) appendDelta('text', tail);
     };
 
@@ -2635,6 +2675,13 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         const kind = typeof rawUpdate.sessionUpdate === 'string' ? rawUpdate.sessionUpdate : '';
         let meaningful = false;
         if (kind === 'tool_call' || kind === 'tool_call_update') {
+          // Flush a pending batch of parallel starts before its first status update.
+          if (kind === 'tool_call_update') {
+            if (pendingStarts > 1 && state.durableTimer) {
+              flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_UPDATE, true);
+            }
+            pendingStarts = 0;
+          }
           const projected = applyAcpToolCallUpdate({
             eventKind: kind,
             rawUpdate,
@@ -2644,8 +2691,18 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             sanitizeDisplayText: sanitizeAcpDisplayText,
           });
           if (!projected.applied) return;
+          const summaryChanged = projected.summary !== undefined && projected.summary !== state.summary;
+          if (projected.changed !== true && !summaryChanged) return;
+          if (projected.newStep && projected.stepId) {
+            stepSinceText = true;
+            state.countedStepIds.add(projected.stepId);
+            if (kind === 'tool_call' && projected.status === 'running') pendingStarts++;
+          }
           state.updatedAt = Date.now();
-          meaningful = true;
+          // Keep at least one snapshot per window, even if a batch arrives in one event-loop turn.
+          const count = state.countedStepIds.size;
+          meaningful = projected.status === 'err' || projected.status === 'warn'
+            || (projected.newStep === true && (count === 1 || count % ACP_MAX_STEPS === 0));
           ensureRecordStarted();
           if (projected.summary !== undefined) {
             state.summary = projected.summary;
@@ -2686,7 +2743,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         if (kind === 'agent_thought_chunk') {
           const content = asObject(rawUpdate.content);
           const rawThought = typeof content?.text === 'string' ? content.text : String(rawUpdate.text ?? '');
-          flushPendingText();
+          flushPendingText('thought');
           appendDelta('reasoning', redact(rawThought));
           scheduleNotify(false);
           return;
@@ -2711,7 +2768,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
               return;
             }
           }
-          emitText(cleaned);
+          emitText(cleaned, rawUpdate.messageId);
           const now = Date.now();
           if (now - lastTextNotifyAt >= 5_000) {
             lastTextNotifyAt = now;
@@ -2760,7 +2817,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             }),
             redact,
           );
-          const stepId = `perm-${Date.now()}-${state.steps.length}`;
+          const stepId = `perm-${Date.now()}-${state.countedStepIds.size}`;
           if (evalRes.decision === 'allow') {
             state.updatedAt = Date.now();
             pushStep(state, { id: stepId, status: 'ok', kind: '权限放行', detail: evalRes.auditText, startedAt: Date.now() });
@@ -2915,7 +2972,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
                 state.waitingKind = undefined;
                 state.steps = state.steps.map((s) => (s.status === 'running' ? { ...s, status: 'warn' } : s));
                 state.summary = state.steps.length > 0
-                  ? '共执行 ' + state.steps.length + ' 步'
+                  ? '共执行 ' + state.countedStepIds.size + ' 步'
                   : (state.summary || '已结束');
               }
               return;
@@ -2957,7 +3014,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           }
 
           if (!isTurnDead()) {
-            flushPendingText(cancelledAck && steerSoftCancelled);
+            flushPendingText(cancelledAck && steerSoftCancelled ? 'cancelled' : 'end');
             if (nextBlockIndex === 0 && !steerSoftCancelled) {
               appendDelta('text', state.summary || `${agentConfig.displayName} 已完成本轮操作。`);
             }
@@ -2980,7 +3037,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             state.summary = durableStarted
               ? (turnCancelled
                   ? (state.summary || '已停止')
-                  : (state.steps.length > 0 ? `共执行 ${state.steps.length} 步` : (state.summary || '已完成执行步骤')))
+                  : (state.steps.length > 0 ? `共执行 ${state.countedStepIds.size} 步` : (state.summary || '已完成执行步骤')))
               : '';
           }
         } catch (err) {
@@ -3721,6 +3778,13 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     decideLeadPermission,
     syncDiscoveredOptions,
     invalidateAgentConnections,
+    liveAccountConnection(agentId: string, fingerprint: string): AcpClientConnection | undefined {
+      for (const state of sessions.values()) {
+        if (!state.staleAfterTurn && state.connAgentId === agentId && state.conn?.isUsable
+          && state.processEntry?.state === 'ready' && state.connFingerprint?.startsWith(`${fingerprint}:none:`)) return state.conn;
+      }
+      return undefined;
+    },
     listLeadStates,
     followLeadStates,
     clearSession,

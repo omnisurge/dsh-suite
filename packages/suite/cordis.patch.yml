@@ -23,6 +23,9 @@
     - id: omnisurge-effort-slider
       name: '@omnisurge/dsh-suite/effort-slider'
       config: {}
+    - id: omnisurge-model-plus
+      name: '@omnisurge/dsh-suite/model-plus'
+      config: {}
     - id: omnisurge-appearance
       name: '@omnisurge/dsh-suite/appearance'
       config: {}
@@ -31,10 +34,6 @@
       name: '@omnisurge/dsh-suite/agent-teams'
       config: {}
     # ADR-113: the retired guard is no longer a declared row; only the inert tombstone export remains.
-    # ADR-100: the separate budget summary hook below is optional and leaves transactions official.
-    - id: omnisurge-compaction-budget
-      name: '@omnisurge/dsh-suite/compaction-budget'
-      config: {}
     - id: omnisurge-web-search-searxng
       name: '@omnisurge/dsh-suite/searxng'
       config: {}
@@ -48,4 +47,7 @@
     - id: omnisurge-suite-omnidesign
       name: '@omnisurge/dsh-suite/omnidesign'
       disabled: true
+      config: {}
+    - id: preset-ptc-plus
+      name: '@omnisurge/dsh-suite/ptc-plus'
       config: {}

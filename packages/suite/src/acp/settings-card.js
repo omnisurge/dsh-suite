@@ -27,6 +27,7 @@ import { DiagnosticDisclosure } from '../shared/DiagnosticDisclosure.js';
 import { fillTemplate } from '../shared/client-copy.js';
 import { assertRemoteEnvelope } from '../shared/client-remote.js';
 import { AcpAgentBadgeIcon, encodeAgentIconFile } from './agent-emblem.js';
+import { AcpAccountDrawer, accountButtonLabel, accountRowSummary, useAcpAccount } from './account.js';
 
 const h = React.createElement;
 const DISCOVERY_SOURCE_LABEL = {
@@ -492,6 +493,10 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
 
   const toastRef = React.useRef(null);
   const prevRemoteReadyRef = React.useRef(Boolean(liveStore?.getSnapshot?.().remoteReady));
+  const account = useAcpAccount({ readRemote, remoteReady: Boolean(liveStore?.getSnapshot?.().remoteReady) });
+  const accountRef = React.useRef(account);
+  accountRef.current = account;
+  const [accountAgentId, setAccountAgentId] = React.useState(null);
 
   const notify = React.useCallback((text, tone = 'neutral') => {
     toastRef.current?.close?.();
@@ -606,6 +611,8 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
           setCatalog(null);
           setDrawerOpen(false);
           setDeleteTarget(null);
+          accountRef.current?.resetAll();
+          setAccountAgentId(null);
           setLoadError(t('remoteUnavailable'));
           setLoading(false);
         }
@@ -929,6 +936,10 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
   };
 
   const openEditor = (agent) => {
+    if (accountAgentId) {
+      account.reset(accountAgentId);
+      setAccountAgentId(null);
+    }
     drawerTicket.current += 1;
     iconPickTicket.current += 1;
     resetPreview();
@@ -1044,6 +1055,7 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
       if (!res?.ok) throw remoteFailure(res, 'ACP_SAVE_FAILED');
       liveStore?.upsertAgentVisual?.(res.agent ?? agentPayload);
       forgetProbe(draft.id);
+      accountRef.current?.reset(draft.id);
       closeEditor();
       notify(t('toastSaved'), 'ok');
       await refresh();
@@ -1057,6 +1069,19 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
   const closeDelete = () => {
     setDeleteTarget(null);
     setDeleteDiagnostic('');
+  };
+
+  const openAccount = (agent) => {
+    const id = agent.id;
+    if (accountAgentId && accountAgentId !== id) account.reset(accountAgentId);
+    setAccountAgentId(id);
+    const entry = account.entries[id];
+    if (!entry || !entry.view) void account.read(id);
+  };
+
+  const closeAccount = () => {
+    if (accountAgentId) account.cancel(accountAgentId);
+    setAccountAgentId(null);
   };
 
   const handleDeleteCustom = async () => {
@@ -1098,6 +1123,17 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
       (agent.aliases ?? []).some((alias) => alias.toLowerCase().includes(normQuery))
     );
   });
+
+  const accountAgent = accountAgentId
+    ? allAgents.find((agent) => agent.id === accountAgentId) ?? null
+    : null;
+
+  React.useEffect(() => {
+    if (!accountAgentId) return;
+    if (allAgents.some((agent) => agent.id === accountAgentId)) return;
+    account.cancel(accountAgentId);
+    setAccountAgentId(null);
+  }, [account, accountAgentId, allAgents]);
 
   const knownRefs = Array.isArray(catalog?.knownCredentialRefs) ? catalog.knownCredentialRefs : [];
   const drawerAgent = draft.isNew ? null : allAgents.find((agent) => agent.id === draft.id);
@@ -1243,6 +1279,8 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
           { className: 'omni-ui-list omni-ui-list--compact' },
           ...filteredAgents.map((agent) => {
             const badgeSpec = singleRowBadgeSpec(t, agent);
+            const accountEntry = agent.builtIn && agent.detected ? account.entries[agent.id] : null;
+            const accountSummary = accountEntry ? accountRowSummary(t, agent, accountEntry) : null;
             return h(ListRow, {
               key: agent.id,
               'data-testid': `acp-agent-row-${agent.id}`,
@@ -1258,11 +1296,33 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
                 h('span', { className: 'omni-ui-agentTitleText' }, agent.displayName),
               ),
               badge: h(Badge, { tone: badgeSpec.tone }, badgeSpec.label),
-              children: buildRowMeta(t, agent),
+              children: h(
+                React.Fragment,
+                null,
+                buildRowMeta(t, agent),
+                accountSummary && h('span', {
+                  className: 'omni-ui-hint',
+                  'data-testid': `acp-account-summary-${agent.id}`,
+                }, accountSummary),
+              ),
               error: agent.hasDanglingCredentials,
               actions: h(
                 ActionGroup,
                 null,
+                agent.builtIn && agent.detected && h(
+                  Button,
+                  {
+                    variant: 'default',
+                    size: 'sm',
+                    orbit: accountEntry?.phase === 'loading',
+                    disabled: storeBlocked,
+                    'data-testid': `acp-account-${agent.id}`,
+                    onClick: () => {
+                      openAccount(agent);
+                    },
+                  },
+                  accountButtonLabel(t, agent, accountEntry),
+                ),
                 h(
                   Button,
                   {
@@ -1700,6 +1760,21 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
         ),
       ),
     ),
+    h(AcpAccountDrawer, {
+      key: 'acp-account-drawer',
+      open: Boolean(accountAgent),
+      t,
+      agent: accountAgent,
+      entry: accountAgent ? account.entries[accountAgent.id] : null,
+      onClose: closeAccount,
+      onRead: (id) => {
+        void account.read(id);
+      },
+      onAction: (id, action) => {
+        void account.perform(id, action);
+      },
+      onCancel: (id) => account.cancel(id),
+    }),
     h(
       Dialog,
       {

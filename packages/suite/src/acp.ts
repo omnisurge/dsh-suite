@@ -1,4 +1,7 @@
 import type {Context} from '@deepseek-ai/cordis';
+import {getDshRuntimeVersion} from '@deepseek-ai/dsh-app-boot';
+import {installAcpPressure} from './acp-context-pressure.js';
+import type {AccountRequest,AccountFrame} from './acp-types.js';
 import {Remote,TypertRemoteService} from '@deepseek-ai/dsh-typert-protocol';
 import {createAcpLeadService,type AcpLeadService} from './acp-lead-service.js';
 import {createAcpService,type AcpCredentialProviderLike,type AcpService} from './acp-service.js';
@@ -40,7 +43,18 @@ import {mcpRowsOf,type LoaderLike} from './mcp-servers.js';
 export const name='omnisurge-acp';
 export const inject=['tools'];
 declare module '@deepseek-ai/cordis' {interface Context {omnisurgeAcp:AcpHost;}}
-export function apply(ctx:Context){new AcpHost(ctx);}
+export function apply(ctx:Context, config:{contextPressure?:boolean} = {}){
+ new AcpHost(ctx);
+ if(config.contextPressure===false)return;
+ if(!'__OMNISURGE_VERIFIED_RUNTIMES__'.split(',').includes(getDshRuntimeVersion())){
+  ctx.logger.warn('ACP_CONTEXT_PRESSURE_UNAVAILABLE: 当前宿主版本尚未验证，保留原生统计。');
+  return;
+ }
+ ctx.inject(['sessionData','sessionProjections','tokenMeter','sessionController','sessions'] as never[],async scope=>{
+  const undo=await installAcpPressure(scope);
+  scope.effect(()=>undo,'omnisurge acp: restore native context pressure');
+ });
+}
 
 function combined(left?:AbortSignal,right?:AbortSignal):AbortSignal|undefined{
  if(!left)return right;
@@ -63,6 +77,7 @@ export class AcpHost extends TypertRemoteService {
    credentials:()=>ctx.get('credentials') as AcpCredentialProviderLike|undefined,
    knownMcpServers:()=>this.knownMcpServerNames(),
    onCliMutated:agentId=>this.acpLeadService.invalidateAgentConnections(agentId),
+   liveLead:(agentId,fingerprint)=>this.acpLeadService.liveAccountConnection(agentId,fingerprint),
   });
   this.acpLeadService=createAcpLeadService({
    ctx:bridgeCtx,
@@ -83,7 +98,7 @@ export class AcpHost extends TypertRemoteService {
     ?rec.header.id.trim()
     :(typeof rec?.id==='string'?rec.id.trim():'');
    if(sessionId){
-    void this.acpService.clearSession(sessionId);
+    void this.acpService.clearSession(sessionId,session);
     void this.acpLeadService.clearSession(sessionId);
    }
   },{global:true});
@@ -182,6 +197,11 @@ export class AcpHost extends TypertRemoteService {
  @Remote
  async inspectAcpCredentialRef(request:AcpInspectCredentialRefRequest):Promise<AcpInspectCredentialRefResult>{
   return this.acpService.inspectCredentialRef(request.ref);
+ }
+
+ @Remote({mode:'stream'})
+ acpAccount(request:AccountRequest,signal?:AbortSignal):AsyncIterable<AccountFrame>{
+  return this.acpService.account(request,combined(signal,this.lifetimeAbort.signal));
  }
 
  @Remote({mode:'stream'})

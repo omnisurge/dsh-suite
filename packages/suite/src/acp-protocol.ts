@@ -6,7 +6,15 @@ import { acpAbsolutePathDirs, getBuiltInAcpPreset, resolveAcpBinary } from './ac
 import { preparePrivateAcpGeminiHome } from './acp-store.js';
 import { resolveDshHome } from './dsh-home.js';
 import {
+  accountCapabilities,
+  isDeviceElicitationId,
+  isDeviceLoginRequest,
+  readDeviceCodeElicitation,
+  type AccountCapabilities,
+} from './acp-account-wire.js';
+import {
   ACP_SECRET_VALUE_RE,
+  hasAcpCredentialUrl,
   isAcpConfigId,
   isAcpSelectionId,
   isForbiddenAcpEnvName,
@@ -69,11 +77,14 @@ const CHILD_ENV_ALLOWLIST: readonly string[] = [
 
 export class AcpProtocolError extends Error {
   readonly code: string;
+  /** Structured JSON-RPC error detail when this failure came from an adapter error response. */
+  readonly rpc?: { readonly code: number | null; readonly message: string };
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, rpc?: { readonly code: number | null; readonly message: string }) {
     super(message.startsWith(code) ? message : `${code}: ${message}`);
     this.name = 'AcpProtocolError';
     this.code = code;
+    if (rpc) this.rpc = rpc;
   }
 }
 
@@ -93,6 +104,8 @@ export interface AcpInitializeResult {
   readonly protocolVersion: number;
   readonly authMethods: readonly AcpAuthMethod[];
   readonly capabilities: AcpAgentCapabilitiesView;
+  /** What the same initialize response declared for account state, sign-in, sign-out, and quota. */
+  readonly account?: AccountCapabilities;
 }
 
 export interface AcpNewSessionResult {
@@ -142,10 +155,15 @@ export interface AcpConnectionOptions {
   readonly graceEofMs?: number;
   readonly graceTermMs?: number;
   readonly handlers?: AcpConnectionHandlers;
+  /** Account-only connections: declares URL elicitation so the official Codex device-code login can reach this sink.
+   * The URL and one-time code are never logged, stored, or forwarded to a session. */
+  readonly onDeviceCode?: (url: string, code: string) => void;
 }
 
 interface PendingRpc {
   readonly method: string;
+  /** True only for the official Codex device-code authenticate request that owns a URL elicitation. */
+  readonly deviceLogin: boolean;
   readonly timer: ReturnType<typeof setTimeout> | null;
   readonly resolve: (value: unknown) => void;
   readonly reject: (err: Error) => void;
@@ -156,7 +174,21 @@ interface QueuedFrame {
   readonly bytes: number;
 }
 
-export type AcpResumeFailureKind = 'unsupported' | 'auth' | 'transient' | 'session-missing' | 'unknown';
+export type AcpResumeFailureKind =
+  | 'unsupported'
+  | 'auth'
+  | 'transient'
+  | 'busy'
+  | 'invalid-request'
+  | 'invalid-params'
+  | 'session-missing'
+  | 'unknown';
+
+// Match the subject of the reason. A parent thread or a missing session field
+// says nothing about whether the requested session can still be recovered.
+const MISSING_SESSION = /^(?:session|thread)(?:\s+id)?\s+(?:(?:is |was |has been )?(?:not found|missing|expired|unknown)|(?:does not|doesn't|did not|no longer) exists?)(?=$|[.:!])/i;
+const UNKNOWN_SESSION = /^(?:no such|unknown) (?:session|thread)(?=$|[.:!])/i;
+const ACP_RESUME_BUSY_RE = /\b(?:lock(?:ed)?|in\s+use|another\s+(?:client|process|agent)|already\s+(?:in\s+use|open|active))\b/i;
 
 /**
  * Classify a failed session/resume or session/load attempt without re-sending anything.
@@ -179,16 +211,26 @@ export function classifyAcpResumeFailure(err: unknown): AcpResumeFailureKind {
   ) {
     return 'transient';
   }
-  // The session-missing pattern backtracks quadratically over a long run of `session`/`thread` tokens that never
-  // reaches a matching tail, so an adapter that names its known sessions in one error could freeze the Host event
-  // loop for minutes. Classification only needs a prefix: evidence, not display.
-  const message = (err instanceof Error ? err.message : String(err)).slice(0, RESUME_CLASSIFY_TEXT_LIMIT);
-  if (/(?:session|thread)\b[^]*?(?:not\s+found|unknown|missing|expired|invalid)|no\s+such\s+session|unknown\s+session/i.test(message)) {
-    return 'session-missing';
+  const rpc = err instanceof AcpProtocolError ? err.rpc : undefined;
+  const rpcCode = rpc?.code ?? Number(/^ACP_RPC_(-?[0-9]+)$/.exec(code)?.[1]);
+  // The composed message starts with ACP_RPC_<n>: <method>: <adapter reason>. The method is
+  // session/resume or session/load, so matching the composed text let that prefix plus any later
+  // invalid/expired/unknown word pretend the target session was missing. Classify only the adapter's
+  // own reason text, bounded: evidence, not display (a long session list must not stall the Host).
+  let message = rpc ? rpc.message : (err instanceof Error ? err.message : String(err));
+  if (!rpc) {
+    if (err instanceof AcpProtocolError && message.startsWith(err.code + ': ')) message = message.slice(err.code.length + 2);
+    message = message.replace(/^(?:session\/resume|session\/load):\s*/i, '');
   }
-  if (/\b(?:auth(?:entication|orization)?|login|sign[ -]?in|unauthori[sz]ed|forbidden|401|403)\b/i.test(message)) {
-    return 'auth';
-  }
+  message = message.slice(0, RESUME_CLASSIFY_TEXT_LIMIT).trim();
+
+  // A standard JSON-RPC rejection names the request layer, not the session's existence. Handle those
+  // before any phrase match: a write-lock invalid request or malformed MCP params mentions the session.
+  if (rpcCode === -32600) return ACP_RESUME_BUSY_RE.test(message) ? 'busy' : 'invalid-request';
+  if (rpcCode === -32602) return 'invalid-params';
+  if (rpcCode === -32000) return 'auth';
+  if (/\b(?:auth(?:entication|orization)?|login|sign[ -]?in|unauthori[sz]ed|forbidden|401|403)\b/i.test(message)) return 'auth';
+  if (MISSING_SESSION.test(message) || UNKNOWN_SESSION.test(message)) return 'session-missing';
   return 'unknown';
 }
 
@@ -248,7 +290,7 @@ function proxySecretValues(childEnv: Readonly<Record<string, string>>): string[]
   return [...values];
 }
 
-async function launchEnvironment(options: AcpConnectionOptions): Promise<{ childEnv: Record<string, string>; args: readonly string[] }> {
+export async function launchEnvironment(options: AcpConnectionOptions): Promise<{ childEnv: Record<string, string>; args: readonly string[] }> {
   const { childEnv } = buildSanitizedChildEnv(options.env, options.secrets, process.env, options.launchEnvironment);
   const node = await resolveAcpBinary('node');
   const path = new Set([
@@ -561,6 +603,7 @@ export class AcpClientConnection {
   private secretValues: readonly string[];
   private handlers: AcpConnectionHandlers;
   private readonly sessionHandlers = new Map<string, AcpConnectionHandlers>();
+  private readonly namedSessions = new Set<string>();
   private readonly unexpectedCloseListeners = new Set<(error: Error) => void>();
   private readonly sessionConfigOptions = new Map<string, readonly AcpDiscoveredOption[] | undefined>();
   private readonly graceEofMs: number;
@@ -587,6 +630,9 @@ export class AcpClientConnection {
   private configOptions: readonly AcpDiscoveredOption[] | undefined;
   capabilities: AcpAgentCapabilitiesView = { loadSession: false, resumeSession: false };
   protocolVersion: number | null = null;
+  private initializeResult: AcpInitializeResult | undefined;
+  private readonly authStatusWaiters = new Set<(snapshot: Record<string, unknown> | null) => void>();
+  private openDeviceElicitationId: string | null = null;
 
   constructor(private readonly options: AcpConnectionOptions) {
     this.handlers = options.handlers ?? {};
@@ -606,6 +652,11 @@ export class AcpClientConnection {
    * stdin write failure every session sharing it is dead for new turns, even though the process has not exited. */
   get isUsable(): boolean {
     return this.isAlive && this.transportFailure === null;
+  }
+
+  /** The negotiated initialize result, kept so a live connection can answer capability-gated account reads. */
+  get accountInit(): AcpInitializeResult | undefined {
+    return this.initializeResult;
   }
 
   setHandlers(next: AcpConnectionHandlers): void {
@@ -778,6 +829,7 @@ export class AcpClientConnection {
         this.exited = true;
         this.exitResolve?.();
         this.failAllPending(wrapped);
+        this.settleAuthStatusWaiters();
         if (!settled) {
           settled = true;
           reject(wrapped);
@@ -825,6 +877,7 @@ export class AcpClientConnection {
         const exitMsg = `ACP process exited (code=${String(code)}, signal=${String(signal)})${detail ? `: ${detail}` : ''}`;
         const err = new AcpProtocolError('ACP_PROCESS_EXITED', exitMsg);
         this.failAllPending(err);
+        this.settleAuthStatusWaiters();
         if (!settled) {
           settled = true;
           reject(err);
@@ -884,6 +937,9 @@ export class AcpClientConnection {
         const params = asObject(msg.params) ?? {};
         const sessionId = typeof params.sessionId === 'string' && params.sessionId.trim() ? params.sessionId.trim() : undefined;
         const rawUpdate = asObject(params.update) ?? params;
+        if (sessionId && rawUpdate.sessionUpdate === 'session_info_update' && typeof rawUpdate.title === 'string' && rawUpdate.title.trim()) {
+          this.namedSessions.add(sessionId);
+        }
         if (rawUpdate.sessionUpdate === 'config_option_update') {
           const prevOptions = sessionId
             ? this.sessionConfigOptions.get(sessionId)
@@ -928,6 +984,17 @@ export class AcpClientConnection {
         } catch {
           // Isolate update listener failures.
         }
+      } else if (method === 'auth/status_update') {
+        // A live read that got an unknown state waits once for this snapshot; nothing is cached or replayed.
+        const snapshot = asObject(msg.params) ?? {};
+        const waiters = [...this.authStatusWaiters];
+        this.authStatusWaiters.clear();
+        for (const waiter of waiters) waiter(snapshot);
+      } else if (method === 'elicitation/complete') {
+        const elicitationId = asObject(msg.params)?.elicitationId;
+        if (typeof elicitationId === 'string' && elicitationId === this.openDeviceElicitationId) {
+          this.openDeviceElicitationId = null;
+        }
       }
       return;
     }
@@ -943,7 +1010,7 @@ export class AcpClientConnection {
         const mappedCode =
           rpcCode === -32601 ? 'ACP_METHOD_NOT_FOUND' : rpcCode === -32000 ? 'ACP_AUTH_REQUIRED'
             : rpcCode === null ? 'ACP_RPC_REJECTED' : `ACP_RPC_${rpcCode}`;
-        entry.reject(new AcpProtocolError(mappedCode, `${entry.method}: ${rpcMessage}`));
+        entry.reject(new AcpProtocolError(mappedCode, `${entry.method}: ${rpcMessage}`, { code: rpcCode, message: rpcMessage }));
         return;
       }
       entry.resolve(msg.result);
@@ -974,6 +1041,11 @@ export class AcpClientConnection {
       return;
     }
 
+    if (method === 'elicitation/create') {
+      this.handleDeviceCodeElicitation(id, params);
+      return;
+    }
+
     // Explicitly reject filesystem/terminal delegation and unknown host methods so external agents never stall.
     this.writeFrame({
       jsonrpc: '2.0',
@@ -983,6 +1055,41 @@ export class AcpClientConnection {
         message: `Client method not supported: ${method}`,
       },
     });
+  }
+
+  /**
+   * Answer only the official Codex device-code challenge of this connection's own pending login.
+   * The request must be scoped to the authenticate request this client sent, carry the official
+   * https verification page, and include a well-formed one-time code. Anything else is declined.
+   * The URL and code go to the account sink and nowhere else: no frame, log, error, or session.
+   */
+  private handleDeviceCodeElicitation(id: string | number, params: Record<string, unknown>): void {
+    const onDeviceCode = this.options.onDeviceCode;
+    if (!onDeviceCode) {
+      // This connection never declared URL elicitation; answer like any other unsupported client method.
+      this.writeFrame({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: 'Client method not supported: elicitation/create' },
+      });
+      return;
+    }
+    const requestId = params.requestId;
+    const pendingRpc = typeof requestId === 'number' ? this.pending.get(requestId) : undefined;
+    const challenge = pendingRpc?.deviceLogin ? readDeviceCodeElicitation(params) : null;
+    if (!challenge) {
+      // URL mode was advertised, so an unsolicited or malformed challenge is a decline, not a fake success.
+      this.writeFrame({ jsonrpc: '2.0', id, result: { action: 'decline' } });
+      return;
+    }
+    try {
+      onDeviceCode(challenge.url, challenge.code);
+    } catch {
+      this.writeFrame({ jsonrpc: '2.0', id, result: { action: 'decline' } });
+      return;
+    }
+    this.openDeviceElicitationId = isDeviceElicitationId(params.elicitationId) ? params.elicitationId : null;
+    this.writeFrame({ jsonrpc: '2.0', id, result: { action: 'accept' } });
   }
 
   /** Mark the transport unusable, settle every pending RPC, and stop accepting new writes. */
@@ -1117,6 +1224,7 @@ export class AcpClientConnection {
 
       this.pending.set(id, {
         method,
+        deviceLogin: isDeviceLoginRequest(method, params),
         timer,
         resolve: (val) => {
           options?.signal?.removeEventListener('abort', onAbort);
@@ -1146,17 +1254,53 @@ export class AcpClientConnection {
     this.writeFrame({ jsonrpc: '2.0', method, params });
   }
 
+  /** Resolve with the next auth/status_update snapshot, or null when the bounded wait ends first
+   * (timeout, abort, close). One wait per call; the connection caches nothing. */
+  waitAuthStatusUpdate(timeoutMs: number, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+    if (this.closed || this.exited) return Promise.resolve(null);
+    return new Promise<Record<string, unknown> | null>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (snapshot: Record<string, unknown> | null): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        this.authStatusWaiters.delete(finish);
+        signal?.removeEventListener('abort', onAbort);
+        resolve(snapshot);
+      };
+      const onAbort = (): void => finish(null);
+      this.authStatusWaiters.add(finish);
+      timer = setTimeout(() => finish(null), Math.max(1, timeoutMs));
+      if (signal?.aborted) {
+        finish(null);
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  private settleAuthStatusWaiters(): void {
+    const waiters = [...this.authStatusWaiters];
+    this.authStatusWaiters.clear();
+    for (const waiter of waiters) waiter(null);
+  }
+
   async initialize(options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal }): Promise<AcpInitializeResult> {
+    const clientCapabilities: Record<string, unknown> = {
+      fs: { readTextFile: false, writeTextFile: false },
+      terminal: false,
+      session: { configOptions: { boolean: {} } },
+    };
+    // Only an account connection declares URL elicitation, and only to drive the official Codex
+    // device-code login. Ordinary connections must not advertise a flow they cannot present.
+    if (this.options.onDeviceCode) clientCapabilities.elicitation = { url: {} };
     const res = asObject(
       await this.request(
         'initialize',
         {
           protocolVersion: 1,
-          clientCapabilities: {
-            fs: { readTextFile: false, writeTextFile: false },
-            terminal: false,
-            session: { configOptions: { boolean: {} } },
-          },
+          clientCapabilities,
           clientInfo: {
             name: 'omnisurge-acp',
             version: '1.0.0',
@@ -1178,7 +1322,8 @@ export class AcpClientConnection {
       const id = acpWireSelection(method?.id, this.secretValues);
       if (!id) return [];
       const name = acpWireText(method?.name, this.secretValues, 160);
-      return [{ id, ...(name ? { name } : {}) }];
+      const type = method?.type === 'terminal' ? 'terminal' as const : method?.type === 'agent' ? 'agent' as const : undefined;
+      return [{ id, ...(name ? { name } : {}), ...(type ? { type } : {}) }];
     });
     const caps = asObject(res?.agentCapabilities);
     const sessionCaps = asObject(caps?.sessionCapabilities);
@@ -1190,6 +1335,7 @@ export class AcpClientConnection {
       loadSession: caps?.loadSession === true,
       resumeSession: Boolean(sessionCaps?.resume),
       ...(sessionCaps?.close ? { closeSession: true } : {}),
+      ...(asObject(sessionCaps?.title) ? { setTitle: true } : {}),
       mcpHttp: mcpCaps?.http === true,
       mcpSse: mcpCaps?.sse === true,
       ...(promptCaps?.image === true ? { promptImage: true } : {}),
@@ -1197,7 +1343,8 @@ export class AcpClientConnection {
     };
     this.protocolVersion = protocolVersion;
     this.capabilities = capabilities;
-    return { protocolVersion, authMethods, capabilities };
+    this.initializeResult = { protocolVersion, authMethods, capabilities, account: accountCapabilities(res) };
+    return this.initializeResult;
   }
 
   async authenticate(methodId: string, timeoutMs = ACP_DEFAULT_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<void> {
@@ -1218,7 +1365,22 @@ export class AcpClientConnection {
     const normalized = normalizeConfigOptions(res, this.secretValues);
     this.configOptions = normalized;
     this.sessionConfigOptions.set(sessionId, normalized);
+    if (typeof res?.title === 'string' && res.title.trim()) this.namedSessions.add(sessionId);
     return { sessionId, configOptions: normalized ?? [] };
+  }
+
+  /** Metadata is optional. Its failure must never retry session/new or replay a turn. */
+  async trySetInitialTitle(sessionId: string, raw: string | undefined, signal?: AbortSignal): Promise<void> {
+    if (!this.capabilities.setTitle || !raw || signal?.aborted || this.namedSessions.has(sessionId)) return;
+    if (this.redact(raw) !== raw || ACP_SECRET_VALUE_RE.test(raw) || hasAcpCredentialUrl(raw)) return;
+    const title = sanitizeAcpDisplayText(raw, 80);
+    if (!title || this.redact(title) !== title || hasAcpCredentialUrl(title)) return;
+    try {
+      await this.request('session/set_title', { sessionId, title }, { timeoutMs: 1500, signal });
+    } catch (error) {
+      // A rejected, unsupported, or slow title request leaves naming to the adapter.
+      if (!(error instanceof AcpProtocolError)) throw error;
+    }
   }
 
   async resumeOrLoadSession(
@@ -1281,6 +1443,7 @@ export class AcpClientConnection {
     signal?: AbortSignal,
   ): Promise<void> {
     this.sessionConfigOptions.delete(acpSessionId);
+    this.namedSessions.delete(acpSessionId);
     const existingHandlers = this.sessionHandlers.get(acpSessionId);
     this.sessionHandlers.delete(acpSessionId);
     if (existingHandlers?.onUnexpectedClose) {
@@ -1416,6 +1579,9 @@ export class AcpClientConnection {
     this.sessionHandlers.clear();
     this.unexpectedCloseListeners.clear();
     this.sessionConfigOptions.clear();
+    this.namedSessions.clear();
+    this.settleAuthStatusWaiters();
+    this.openDeviceElicitationId = null;
     this.closePromise = (async () => {
       const child = this.child;
       const pid = typeof child?.pid === 'number' && child.pid > 0 ? child.pid : null;

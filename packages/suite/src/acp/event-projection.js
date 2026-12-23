@@ -15,6 +15,10 @@ function asObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
 }
 
+function normalizeStepCount(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 function tailOutput(text) {
   if (typeof text !== 'string') return '';
   return text.length <= ACP_MAX_OUTPUT_CHARS ? text : text.slice(text.length - ACP_MAX_OUTPUT_CHARS);
@@ -59,6 +63,7 @@ export function normalizeDurableRun(raw) {
   const rec = asObject(raw);
   if (!rec || typeof rec.runId !== 'string' || !rec.runId.trim()) return null;
   const usage = normalizeAcpUsage(rec.usage);
+  const stepCount = normalizeStepCount(rec.stepCount);
   return {
     runId: rec.runId.trim(),
     acpSessionId: typeof rec.acpSessionId === 'string' ? rec.acpSessionId : null,
@@ -74,6 +79,7 @@ export function normalizeDurableRun(raw) {
     activityPhase: typeof rec.activityPhase === 'string' ? rec.activityPhase : 'idle',
     summary: typeof rec.summary === 'string' ? rec.summary : '',
     steps: normalizeSteps(rec.steps),
+    ...(stepCount !== undefined ? { stepCount } : {}),
     outputTail: tailOutput(rec.outputTail),
     ...(typeof rec.outputTruncated === 'boolean' ? { outputTruncated: rec.outputTruncated } : {}),
     ...(typeof rec.errorCode === 'string' && rec.errorCode ? { errorCode: rec.errorCode } : {}),
@@ -118,10 +124,22 @@ export function mergeDurableAndLiveRun(durableData, liveRun, liveLoaded, interru
       liveRun.updatedAt >= durableData.updatedAt ||
       liveRun.turnCount > durableData.turnCount ||
       liveRun.pendingPermission !== null;
+    const sameTurn = liveRun.runId === durableData.runId && liveRun.turnCount === durableData.turnCount;
+    // steps is only the latest 30; stepCount is the optional real total. A live frame or durable
+    // record written before the field existed can lack it, so a same-turn twin may lend its count.
+    const inheritedStepCount = sameTurn
+      ? normalizeStepCount(preferLive ? durableData.stepCount : liveRun.stepCount)
+      : undefined;
     if (preferLive) {
       // The live snapshot is complete for its moment; merging the durable record underneath it would
       // keep a finished turn's errorCode or waitingKind alive into the next turn.
+      if (normalizeStepCount(liveRun.stepCount) === undefined && inheritedStepCount !== undefined) {
+        return { ...liveRun, stepCount: inheritedStepCount };
+      }
       return { ...liveRun };
+    }
+    if (normalizeStepCount(durableData.stepCount) === undefined && inheritedStepCount !== undefined) {
+      return { ...durableData, stepCount: inheritedStepCount };
     }
   }
   // Only a run that is absent from the live stream is orphaned. A live snapshot that is merely a
@@ -180,13 +198,21 @@ export function createAcpConversationDefinition() {
     },
     buildViewNode(context) {
       if (!context?.start || !context.state) return null;
+      const { event, location } = context.start;
+      const stepStart = location?.kind === 'step' ? location.step.start?.seq : undefined;
+      const after = event.data.leadAfterSeq;
+      // Only Lead owns the entire reply. The first live chunk sits at +0.5 in this gap.
+      // Keep the actual task event as the anchor for delegates and incomplete history.
+      const anchorSeq = context.id.startsWith('acp-lead-') && Number.isSafeInteger(after)
+        && after >= stepStart && after < event.seq
+        ? after + 0.25 : event.seq;
       return {
         key: context.key,
         kind: ACP_CHAT_NODE_KIND,
         id: context.id,
         target: 'chat',
-        anchorSeq: context.start.event.seq,
-        location: context.start.location,
+        anchorSeq,
+        location,
         visibility: 'visible',
         groupTree: 'turn',
         data: context.state,

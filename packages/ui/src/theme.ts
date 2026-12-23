@@ -40,7 +40,6 @@ type GlassMode = {
   readonly islandFilter: string;
   readonly islandBorder: string;
   readonly islandRim: string;
-  readonly reloadVeilTint: number;
   readonly darwinMenuTint: number;
   readonly hostElevationStroke: string;
   readonly hostMenuShadow: string;
@@ -65,7 +64,7 @@ const glass: Record<'off' | 'soft' | 'frosted' | 'vivid', GlassTier> = {
       toastBg: '#262930', toastFilter: 'none', toastBorder: 'var(--omni-border-subtle)', toastRim: 'inset 0 0 0 transparent',
       tooltipBg: '#262930', tooltipFilter: 'none',
       islandTint: 100, islandFilter: 'none', islandBorder: 'var(--omni-border)', islandRim: 'inset 0 0 0 transparent',
-      reloadVeilTint: 100, darwinMenuTint: 100,
+      darwinMenuTint: 100,
       hostElevationStroke: 'rgba(0, 0, 0, 0.14)',
       hostMenuShadow: 'var(--dsw-elevation-prominent)',
       hostTooltipBorder: 'rgba(255, 255, 255, 0.10)', hostTooltipRim: 'none',
@@ -78,7 +77,7 @@ const glass: Record<'off' | 'soft' | 'frosted' | 'vivid', GlassTier> = {
       toastBg: '#353842', toastFilter: 'none', toastBorder: 'var(--omni-border-subtle)', toastRim: 'inset 0 0 0 transparent',
       tooltipBg: '#353842', tooltipFilter: 'none',
       islandTint: 100, islandFilter: 'none', islandBorder: 'var(--omni-border)', islandRim: 'inset 0 0 0 transparent',
-      reloadVeilTint: 100, darwinMenuTint: 100,
+      darwinMenuTint: 100,
       hostElevationStroke: 'rgba(255, 255, 255, 0.16)',
       hostMenuShadow: 'var(--dsw-elevation-prominent)',
       hostTooltipBorder: 'rgba(255, 255, 255, 0.12)', hostTooltipRim: 'none',
@@ -99,7 +98,7 @@ const glass: Record<'off' | 'soft' | 'frosted' | 'vivid', GlassTier> = {
       islandTint: 64, islandFilter: 'blur(11px) saturate(135%)',
       islandBorder: 'color-mix(in srgb, var(--omni-border-strong) 74%, rgba(255, 255, 255, 0.72))',
       islandRim: 'inset 0 1px 0 rgba(255, 255, 255, 0.76)',
-      reloadVeilTint: 84, darwinMenuTint: 64,
+      darwinMenuTint: 64,
       hostElevationStroke: 'rgba(15, 23, 42, 0.12)',
       hostMenuShadow: 'var(--dsw-elevation-prominent), inset 0 1px 0 rgba(255, 255, 255, 0.72)',
       hostTooltipBorder: 'rgba(255, 255, 255, 0.14)', hostTooltipRim: 'inset 0 1px 0 rgba(255, 255, 255, 0.12)',
@@ -116,7 +115,7 @@ const glass: Record<'off' | 'soft' | 'frosted' | 'vivid', GlassTier> = {
       tooltipBg: 'rgba(46, 50, 62, 0.91)', tooltipFilter: 'blur(10px) saturate(135%)',
       islandTint: 70, islandFilter: 'blur(12px) saturate(140%)',
       islandBorder: 'rgba(255, 255, 255, 0.16)', islandRim: 'inset 0 1px 0 rgba(255, 255, 255, 0.14)',
-      reloadVeilTint: 84, darwinMenuTint: 70,
+      darwinMenuTint: 70,
       hostElevationStroke: 'rgba(255, 255, 255, 0.14)',
       hostMenuShadow: 'var(--dsw-elevation-prominent), inset 0 1px 0 rgba(255, 255, 255, 0.12)',
       hostTooltipBorder: 'rgba(255, 255, 255, 0.16)', hostTooltipRim: 'inset 0 1px 0 rgba(255, 255, 255, 0.12)',
@@ -137,7 +136,7 @@ const glass: Record<'off' | 'soft' | 'frosted' | 'vivid', GlassTier> = {
       tooltipBg: 'rgba(20, 24, 33, 0.80)', tooltipFilter: 'blur(12px) saturate(160%)',
       islandTint: 52, islandFilter: 'blur(9px) saturate(160%)',
       islandBorder: 'rgba(255, 255, 255, 0.72)', islandRim: 'inset 0 1px 0 rgba(255, 255, 255, 0.88)',
-      reloadVeilTint: 74, darwinMenuTint: 52,
+      darwinMenuTint: 52,
       hostElevationStroke: 'rgba(15, 23, 42, 0.10)',
       hostMenuShadow: 'var(--dsw-elevation-prominent), inset 0 1px 0 rgba(255, 255, 255, 0.88)',
       hostTooltipBorder: 'rgba(255, 255, 255, 0.16)', hostTooltipRim: 'inset 0 1px 0 rgba(255, 255, 255, 0.18)',
@@ -155,7 +154,7 @@ const glass: Record<'off' | 'soft' | 'frosted' | 'vivid', GlassTier> = {
       tooltipBg: 'rgba(42, 48, 62, 0.90)', tooltipFilter: 'blur(12px) saturate(160%)',
       islandTint: 60, islandFilter: 'blur(10px) saturate(165%)',
       islandBorder: 'rgba(255, 255, 255, 0.18)', islandRim: 'inset 0 1px 0 rgba(255, 255, 255, 0.20)',
-      reloadVeilTint: 76, darwinMenuTint: 60,
+      darwinMenuTint: 60,
       hostElevationStroke: 'rgba(255, 255, 255, 0.18)',
       hostMenuShadow: 'var(--dsw-elevation-prominent), inset 0 1px 0 rgba(255, 255, 255, 0.18)',
       hostTooltipBorder: 'rgba(255, 255, 255, 0.18)', hostTooltipRim: 'inset 0 1px 0 rgba(255, 255, 255, 0.18)',
@@ -176,7 +175,7 @@ const glass: Record<'off' | 'soft' | 'frosted' | 'vivid', GlassTier> = {
       tooltipBg: 'rgba(18, 22, 31, 0.79)', tooltipFilter: 'blur(14px) saturate(180%)',
       islandTint: 42, islandFilter: 'blur(8px) saturate(180%)',
       islandBorder: 'rgba(255, 255, 255, 0.76)', islandRim: 'inset 0 1px 0 rgba(255, 255, 255, 0.94)',
-      reloadVeilTint: 72, darwinMenuTint: 42,
+      darwinMenuTint: 42,
       hostElevationStroke: 'rgba(15, 23, 42, 0.10)',
       hostMenuShadow: 'var(--dsw-elevation-prominent), inset 0 1px 0 rgba(255, 255, 255, 0.94), inset 0 -1px 0 rgba(255, 255, 255, 0.30)',
       hostTooltipBorder: 'rgba(255, 255, 255, 0.18)', hostTooltipRim: 'inset 0 1px 0 rgba(255, 255, 255, 0.22)',
@@ -194,7 +193,7 @@ const glass: Record<'off' | 'soft' | 'frosted' | 'vivid', GlassTier> = {
       tooltipBg: 'rgba(38, 45, 60, 0.89)', tooltipFilter: 'blur(14px) saturate(180%)',
       islandTint: 50, islandFilter: 'blur(9px) saturate(185%)',
       islandBorder: 'rgba(255, 255, 255, 0.22)', islandRim: 'inset 0 1px 0 rgba(255, 255, 255, 0.26)',
-      reloadVeilTint: 74, darwinMenuTint: 50,
+      darwinMenuTint: 50,
       hostElevationStroke: 'rgba(255, 255, 255, 0.22)',
       hostMenuShadow: 'var(--dsw-elevation-prominent), inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(255, 255, 255, 0.08)',
       hostTooltipBorder: 'rgba(255, 255, 255, 0.20)', hostTooltipRim: 'inset 0 1px 0 rgba(255, 255, 255, 0.20)',
@@ -227,8 +226,6 @@ const overlay = [
   '.omni-ui-toastHost',
   '.omni-ui-toastItem',
   '.omni-ui-floatingSurface',
-  '.omni-ui-reloadVeil',
-  '.omni-ui-reloadVeilCard',
   '.omni-ui-acpLeadHeaderBadge',
   '.omni-ui-acpLeadDock',
   '.omni-ui-acpLeadDividerPill',
@@ -289,9 +286,6 @@ function glassTokens(level: keyof typeof glass, isDark: boolean): Declarations {
     'island-glass-filter': mode.islandFilter,
     'island-glass-border': mode.islandBorder,
     'island-glass-rim': mode.islandRim,
-    'reload-veil-filter': mode.floatingFilter,
-    'reload-veil-bg': solid ? 'var(--omni-bg-base)' : 'color-mix(in srgb, var(--omni-bg-base) ' + mode.reloadVeilTint + '%, transparent)',
-    'reload-veil-card-bg': solid ? 'var(--omni-bg-elevated)' : 'var(--omni-floating-bg)',
     'theme-dialog-bg': 'var(--omni-floating-bg)',
     'theme-dialog-filter': mode.floatingFilter,
     'scrim-filter': mode.scrimFilter,
@@ -383,8 +377,6 @@ const accessibilityGlass = {
   'tooltip-glass-bg': 'var(--omni-toast-bg) !important', 'tooltip-glass-filter': 'none !important',
   'island-glass-bg': 'var(--omni-bg-elevated) !important', 'island-glass-filter': 'none !important',
   'island-glass-border': 'var(--omni-border) !important', 'island-glass-rim': 'inset 0 0 0 transparent !important',
-  'reload-veil-filter': 'none !important', 'reload-veil-bg': 'var(--omni-bg-base) !important',
-  'reload-veil-card-bg': 'var(--omni-bg-elevated) !important',
 };
 const accessibilityTask = {
   'chatTask-backdrop': 'var(--omni-bg-elevated) !important', 'chatTask-glass-bg': 'var(--omni-bg) !important',

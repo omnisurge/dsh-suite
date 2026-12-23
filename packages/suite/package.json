@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.6.3",
+  "version": "0.6.5",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -49,6 +49,10 @@
       "types": "./lib/effort-slider.d.ts",
       "default": "./lib/effort-slider.js"
     },
+    "./model-plus": {
+      "types": "./lib/model-plus.d.ts",
+      "default": "./lib/model-plus.js"
+    },
     "./searxng": {
       "types": "./lib/searxng.d.ts",
       "default": "./lib/searxng.js"
@@ -56,10 +60,6 @@
     "./omnidesign": {
       "types": "./lib/omnidesign.d.ts",
       "default": "./lib/omnidesign.js"
-    },
-    "./compaction-budget": {
-      "types": "./lib/compaction-budget.d.ts",
-      "default": "./lib/compaction-budget.js"
     },
     "./compaction-guard": {
       "types": "./lib/compaction-guard.d.ts",
@@ -76,6 +76,10 @@
     "./login-gateway": {
       "types": "./lib/login-gateway.d.ts",
       "default": "./lib/login-gateway.js"
+    },
+    "./ptc-plus": {
+      "types": "./lib/ptc-plus.d.ts",
+      "default": "./lib/ptc-plus.js"
     },
     "./agent-teams": {
       "types": "./lib/agent-teams.d.ts",
@@ -120,6 +124,10 @@
     "./manager": {
       "types": "./lib/manager.d.ts",
       "default": "./lib/manager.js"
+    },
+    "./task-context": {
+      "types": "./lib/task-context.d.ts",
+      "default": "./lib/task-context.js"
     }
   },
   "files": [
@@ -128,6 +136,16 @@
     "cordis.patch.yml",
     "lib/acp.d.ts",
     "lib/acp.js",
+    "lib/acp-account.d.ts",
+    "lib/acp-account.js",
+    "lib/acp-account-wire.d.ts",
+    "lib/acp-account-wire.js",
+    "lib/acp-account-cli.d.ts",
+    "lib/acp-account-cli.js",
+    "lib/acp-runtime.d.ts",
+    "lib/acp-runtime.js",
+    "lib/acp-context-pressure.d.ts",
+    "lib/acp-context-pressure.js",
     "lib/acp-lead-service.d.ts",
     "lib/acp-lead-service.js",
     "lib/acp-lead-markdown.d.ts",
@@ -185,8 +203,12 @@
     "lib/document-parse-tool.js",
     "lib/config.d.ts",
     "lib/config.js",
-    "lib/compaction-basic-tuning.d.ts",
-    "lib/compaction-basic-tuning.js",
+    "lib/continuous-quality.d.ts",
+    "lib/continuous-quality.js",
+    "lib/continuous-quality-gate.d.ts",
+    "lib/continuous-quality-gate.js",
+    "lib/continuous-quality-store.d.ts",
+    "lib/continuous-quality-store.js",
     "lib/omnidesign.js",
     "lib/omnidesign.d.ts",
     "lib/omnidesign.html",
@@ -196,16 +218,6 @@
     "lib/omnidesign-esbuild.cjs",
     "lib/omnidesign-esbuild-runner.cjs",
     "lib/esbuild.wasm",
-    "lib/compaction-budget.d.ts",
-    "lib/compaction-budget.js",
-    "lib/compaction-budget-settings.d.ts",
-    "lib/compaction-budget-settings.js",
-    "lib/compaction-budget-core.d.ts",
-    "lib/compaction-budget-core.js",
-    "lib/compaction-budget-provenance.d.ts",
-    "lib/compaction-budget-provenance.js",
-    "lib/compaction-budget-status.d.ts",
-    "lib/compaction-budget-status.js",
     "lib/compaction-guard.d.ts",
     "lib/compaction-guard.js",
     "lib/connector-templates.d.ts",
@@ -218,6 +230,26 @@
     "lib/dsh-home.js",
     "lib/effort-slider.d.ts",
     "lib/effort-slider.js",
+    "lib/model-plus.d.ts",
+    "lib/model-plus.js",
+    "lib/model-classification.d.ts",
+    "lib/model-classification.js",
+    "lib/model-classification-store.d.ts",
+    "lib/model-classification-store.js",
+    "lib/model-advice.d.ts",
+    "lib/model-advice.js",
+    "lib/model-discovery.d.ts",
+    "lib/model-discovery.js",
+    "lib/model-quota.d.ts",
+    "lib/model-quota.js",
+    "lib/model-reference.d.ts",
+    "lib/model-reference.js",
+    "lib/model-upstream.d.ts",
+    "lib/model-upstream.js",
+    "lib/model-public-catalog.d.ts",
+    "lib/model-public-catalog.js",
+    "lib/model-fill.d.ts",
+    "lib/model-fill.js",
     "lib/environment-notes-types.d.ts",
     "lib/environment-notes-types.js",
     "lib/environment-notes.d.ts",
@@ -231,9 +263,9 @@
     "lib/index.d.ts",
     "lib/manager.d.ts",
     "lib/manager.js",
+    "lib/task-context.d.ts",
+    "lib/task-context.js",
     "lib/index.js",
-    "lib/limit-mode.d.ts",
-    "lib/limit-mode.js",
     "lib/limits.json",
     "lib/team-mode.d.ts",
     "lib/team-mode.js",
@@ -281,6 +313,14 @@
     "lib/ocr-usage.js",
     "lib/recovery.d.ts",
     "lib/recovery.js",
+    "lib/ptc-plus.d.ts",
+    "lib/ptc-plus.js",
+    "lib/ptc-plus-budget.d.ts",
+    "lib/ptc-plus-budget.js",
+    "lib/ptc-plus-guard.d.ts",
+    "lib/ptc-plus-guard.js",
+    "lib/ptc-plus-sdk.d.ts",
+    "lib/ptc-plus-sdk.js",
     "lib/ptc-sdk-dedup.d.ts",
     "lib/ptc-sdk-dedup.js",
     "lib/runtime-guard.d.ts",
@@ -357,12 +397,12 @@
   "omnisurge": {
     "verifiedRuntimes": [
       {
-        "version": "0.3.0-rc.2",
+        "version": "0.3.0-rc.3",
         "gateScope": "G1-G5 (macOS arm64, isolated loopback native GUI)"
       },
       {
-        "version": "0.3.0-rc.3",
-        "gateScope": "G1-G5 (macOS arm64, isolated loopback native GUI)"
+        "version": "0.3.0-rc.4",
+        "gateScope": "macOS arm64, isolated official desktop and package integration"
       }
     ],
     "note": "Runtimes this generation was actually exercised on. The Client compares the official boot manifest's release version against this list and reports anything else as unverified. Admission to load is a separate decision owned by engines.dsh (ADR-015, this repository's own decision log).",
@@ -374,7 +414,7 @@
         "win32",
         "linux"
       ],
-      "note": "See release-0.6.0 for 0.3.0-rc.2 macOS verification and release-0.6.0-1 for 0.3.0-rc.1 macOS verification. The published 0.5.8 release and earlier iterations retain their original evidence. Windows and Linux remain unverified. NAS execution is frozen by ADR-048."
+      "note": "See the verified runtime evidence above for macOS. Windows and Linux remain unverified. NAS execution is frozen by ADR-048."
     }
   },
   "dependencies": {

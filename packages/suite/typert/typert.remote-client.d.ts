@@ -5,18 +5,20 @@ import type {
   TypertRemoteInfo,
   TypertRemoteMethod,
 } from '@deepseek-ai/dsh-typert-protocol'
-import type { AcpAgentDeleteRequest, AcpAgentDeleteResult, AcpAgentSaveRequest, AcpAgentSaveResult, AcpAgentsCatalog, AcpCancelRunRequest, AcpCancelRunResult, AcpCheckCliUpdatesRequest, AcpCheckCliUpdatesResult, AcpDecidePermissionRequest, AcpDecidePermissionResult, AcpInspectCredentialRefRequest, AcpInspectCredentialRefResult, AcpLeadActivateRequest, AcpLeadConfigUpdateRequest, AcpLeadPermissionDecisionRequest, AcpLeadPermissionDecisionResult, AcpLeadRestoreRequest, AcpLeadSessionView, AcpLeadStreamFrame, AcpProbeAgentRequest, AcpProbeAgentResult, AcpRunsStreamFrame, AcpSettingsUpdateRequest, AcpSettingsUpdateResult, AcpUpgradeCliRequest, AcpUpgradeCliResult } from '@omnisurge/dsh-suite/acp-types'
+import type { AccountFrame, AccountRequest, AcpAgentDeleteRequest, AcpAgentDeleteResult, AcpAgentSaveRequest, AcpAgentSaveResult, AcpAgentsCatalog, AcpCancelRunRequest, AcpCancelRunResult, AcpCheckCliUpdatesRequest, AcpCheckCliUpdatesResult, AcpDecidePermissionRequest, AcpDecidePermissionResult, AcpInspectCredentialRefRequest, AcpInspectCredentialRefResult, AcpLeadActivateRequest, AcpLeadConfigUpdateRequest, AcpLeadPermissionDecisionRequest, AcpLeadPermissionDecisionResult, AcpLeadRestoreRequest, AcpLeadSessionView, AcpLeadStreamFrame, AcpProbeAgentRequest, AcpProbeAgentResult, AcpRunsStreamFrame, AcpSettingsUpdateRequest, AcpSettingsUpdateResult, AcpUpgradeCliRequest, AcpUpgradeCliResult } from '@omnisurge/dsh-suite/acp-types'
 import type { AppearanceThemeImportRequest, AppearanceThemePatch, AppearanceThemeSnapshot, AppearanceThemeStreamFrame, AppearanceThemeUpdateResult } from '@omnisurge/dsh-suite/appearance-types'
 import type { DocumentParseCapabilities, DocumentParseRequest, DocumentParseResult } from '@omnisurge/dsh-suite/document-parse-types'
 import type { EnvironmentNoteDraft, EnvironmentNotesStatePayload } from '@omnisurge/dsh-suite/environment-notes-types'
 import type { McpDisclosureConfigInput, McpDisclosureSnapshot, McpDisclosureWriteResult, McpServerDisclosurePolicy } from '@omnisurge/dsh-suite/mcp-disclosure-types'
+import type { AdviceReport, AdviceRequest, ClassEdit, ClassResult, ClassSignal, ClassSnapshot, FillResult, ModelDiscoveryReport, ModelSourceProvider, PlusCatalog, PlusReceipt, PlusRequest, QuotaView, Route } from '@omnisurge/dsh-suite/model-plus'
 import type { OcrCapabilities, OcrImageAttachment, OcrRecognizeResult, OcrRenderResult } from '@omnisurge/dsh-suite/ocr-types'
 import type { SetupCheck, SetupInspection } from '@omnisurge/dsh-suite/searxng'
 import type { SshConnectionDraft, SshConnectionsCatalog, SshDeleteResult, SshSaveMode, SshSaveResult, SshTestInput, SshTestResult, SshTrustHostKeyInput } from '@omnisurge/dsh-suite/ssh-types'
-import type { CompactionBasicApplyResult, CompactionBasicStatus, CompactionModelCatalog, ComponentSetStatus, ConnectorTemplatesSnapshot, ConnectorTemplatesWriteResult, DevelopmentStatus, EffortSliderStateFrame, HealRecord, HostLivenessFrame, LimitModeStatus, McpProbeResult, McpPurposeSnapshot, McpPurposeWriteResult, McpServerCatalog, McpServerDraft, McpServerMutation, PtcSdkDedupStatus, SecretInspectRefResponse, SecretRejectRequest, SecretRejectResponse, SecretRequestsStreamFrame, SecretSubmitRequest, SecretSubmitResponse, SetupExpectedConfiguration, SetupSettingsOwner, SkillCacheRefreshBridgeStatus, SkillDocument, SkillDraft, SkillMutation, SkillsCatalog, SkillScope, TeamModeStatus, UpgradeResult, UpgradeStatus } from '@omnisurge/dsh-suite/types'
+import type { ComponentSetStatus, ConnectorTemplatesSnapshot, ConnectorTemplatesWriteResult, ContinuousQualityStatus, DevelopmentStatus, EffortSliderStateFrame, HealRecord, HostLivenessFrame, McpProbeResult, McpPurposeSnapshot, McpPurposeWriteResult, McpServerCatalog, McpServerDraft, McpServerMutation, PtcSdkDedupStatus, SecretInspectRefResponse, SecretRejectRequest, SecretRejectResponse, SecretRequestsStreamFrame, SecretSubmitRequest, SecretSubmitResponse, SetupExpectedConfiguration, SetupSettingsOwner, SkillCacheRefreshBridgeStatus, SkillDocument, SkillDraft, SkillMutation, SkillsCatalog, SkillScope, TeamModeStatus, UpgradeResult, UpgradeStatus } from '@omnisurge/dsh-suite/types'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertRemoteNamespace$6f6d6e697375726765416370 {
+    acpAccount: (request: AccountRequest, signal?: AbortSignal) => RemoteStreamHandle<AccountFrame, never>
     acpAgentsCatalog: () => Promise<RemoteResult<AcpAgentsCatalog>>
     activateAcpLead: (request: AcpLeadActivateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     cancelAcpRun: (request: AcpCancelRunRequest) => Promise<RemoteResult<AcpCancelRunResult>>
@@ -36,11 +38,13 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     upgradeAcpCli: (request: AcpUpgradeCliRequest) => Promise<RemoteResult<AcpUpgradeCliResult>>
   }
   interface TypertRemoteNamespace$6f6d6e6973757267654167656e745465616d73 {
+    continuousQualityStatus: (sessionId: string) => Promise<RemoteResult<ContinuousQualityStatus>>
     deleteEnvironmentNoteEntry: (id: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     environmentNotes: () => Promise<RemoteResult<EnvironmentNotesStatePayload>>
-    limitModeStatus: () => Promise<RemoteResult<LimitModeStatus>>
+    followContinuousQuality: (sessionId: string, signal?: AbortSignal) => RemoteStreamHandle<ContinuousQualityStatus, never>
     saveEnvironmentNotes: (text: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     saveTeamModeDefault: (enabled: boolean) => Promise<RemoteResult<TeamModeStatus>>
+    setContinuousQuality: (sessionId: string, enabled: boolean) => Promise<RemoteResult<ContinuousQualityStatus>>
     teamModeStatus: () => Promise<RemoteResult<TeamModeStatus>>
     upsertEnvironmentNoteEntry: (draft: EnvironmentNoteDraft) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
   }
@@ -53,6 +57,22 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
   interface TypertRemoteNamespace$6f6d6e6973757267654566666f7274536c69646572 {
     followEffortSliderState: (signal?: AbortSignal) => RemoteStreamHandle<EffortSliderStateFrame, never>
+  }
+  interface TypertRemoteNamespace$6f6d6e6973757267654d6f64656c506c7573 {
+    followModelClasses: (signal?: AbortSignal) => RemoteStreamHandle<ClassSignal, never>
+    modelAdvice: (request: AdviceRequest) => Promise<RemoteResult<AdviceReport>>
+    modelClasses: (observed: Route[]) => Promise<RemoteResult<ClassSnapshot>>
+    modelFill: (provider: string, id: string, revision: number) => Promise<RemoteResult<FillResult>>
+    modelFillCatalog: () => Promise<RemoteResult<PlusCatalog>>
+    modelPlusApply: (request: PlusRequest) => Promise<RemoteResult<PlusReceipt>>
+    modelPlusCatalog: () => Promise<RemoteResult<PlusCatalog>>
+    modelPlusUndo: (token: string) => Promise<RemoteResult<PlusReceipt>>
+    modelQuota: (provider: string, action: string) => Promise<RemoteResult<QuotaView>>
+    modelSourceProviders: () => Promise<RemoteResult<ModelSourceProvider[]>>
+    modelSources: (provider: string) => Promise<RemoteResult<ModelDiscoveryReport>>
+    refreshModelClasses: () => Promise<RemoteResult<ClassResult>>
+    saveModelClass: (edit: ClassEdit) => Promise<RemoteResult<ClassResult>>
+    toggleModelFilter: (enabled: boolean, revision: number) => Promise<RemoteResult<ClassResult>>
   }
   interface TypertRemoteNamespace$6f6d6e6973757267654d756c74696d6f64616c {
     documentParse: (input: DocumentParseRequest, signal?: AbortSignal) => Promise<RemoteResult<DocumentParseResult>>
@@ -112,15 +132,12 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     trustSshHostKey: (input: SshTrustHostKeyInput) => Promise<RemoteResult<SshSaveResult>>
   }
   interface TypertRemoteNamespace$6f6d6e6973757267655375697465446576 {
-    applyCompactionSmallWindowPreset: () => Promise<RemoteResult<CompactionBasicApplyResult>>
     build: (expectedEpoch: number) => Promise<RemoteResult<DevelopmentStatus>>
     checkRelease: (runtimeVersion?: string) => Promise<RemoteResult<UpgradeStatus>>
     componentsStatus: () => Promise<RemoteResult<ComponentSetStatus>>
     healAcknowledge: (entryId: string) => Promise<RemoteResult<{ acknowledged: boolean; }>>
     healScan: () => Promise<RemoteResult<HealRecord[]>>
     ptcSdkDedupStatus: () => Promise<RemoteResult<PtcSdkDedupStatus>>
-    readCompactionBasicStatus: () => Promise<RemoteResult<CompactionBasicStatus>>
-    readCompactionModelCatalog: () => Promise<RemoteResult<CompactionModelCatalog>>
     setPtcSdkDedup: (enabled: boolean) => Promise<RemoteResult<PtcSdkDedupStatus>>
     setSkillCacheBridge: (enabled: boolean) => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
     skillCacheBridgeStatus: () => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
@@ -129,6 +146,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     upgradeSuite: (expectedVersion: string, runtimeVersion?: string, signal?: AbortSignal) => Promise<RemoteResult<UpgradeResult>>
   }
   interface TypertRemoteMap {
+    'omnisurgeAcp/acpAccount': (request: AccountRequest, signal?: AbortSignal) => RemoteStreamHandle<AccountFrame, never>
     'omnisurgeAcp/acpAgentsCatalog': () => Promise<RemoteResult<AcpAgentsCatalog>>
     'omnisurgeAcp/activateAcpLead': (request: AcpLeadActivateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     'omnisurgeAcp/cancelAcpRun': (request: AcpCancelRunRequest) => Promise<RemoteResult<AcpCancelRunResult>>
@@ -146,11 +164,13 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeAcp/updateAcpLeadConfig': (request: AcpLeadConfigUpdateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     'omnisurgeAcp/updateAcpSettings': (request: AcpSettingsUpdateRequest) => Promise<RemoteResult<AcpSettingsUpdateResult>>
     'omnisurgeAcp/upgradeAcpCli': (request: AcpUpgradeCliRequest) => Promise<RemoteResult<AcpUpgradeCliResult>>
+    'omnisurgeAgentTeams/continuousQualityStatus': (sessionId: string) => Promise<RemoteResult<ContinuousQualityStatus>>
     'omnisurgeAgentTeams/deleteEnvironmentNoteEntry': (id: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     'omnisurgeAgentTeams/environmentNotes': () => Promise<RemoteResult<EnvironmentNotesStatePayload>>
-    'omnisurgeAgentTeams/limitModeStatus': () => Promise<RemoteResult<LimitModeStatus>>
+    'omnisurgeAgentTeams/followContinuousQuality': (sessionId: string, signal?: AbortSignal) => RemoteStreamHandle<ContinuousQualityStatus, never>
     'omnisurgeAgentTeams/saveEnvironmentNotes': (text: string) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     'omnisurgeAgentTeams/saveTeamModeDefault': (enabled: boolean) => Promise<RemoteResult<TeamModeStatus>>
+    'omnisurgeAgentTeams/setContinuousQuality': (sessionId: string, enabled: boolean) => Promise<RemoteResult<ContinuousQualityStatus>>
     'omnisurgeAgentTeams/teamModeStatus': () => Promise<RemoteResult<TeamModeStatus>>
     'omnisurgeAgentTeams/upsertEnvironmentNoteEntry': (draft: EnvironmentNoteDraft) => Promise<RemoteResult<EnvironmentNotesStatePayload>>
     'omnisurgeAppearance/followAppearanceTheme': (signal?: AbortSignal) => RemoteStreamHandle<AppearanceThemeStreamFrame, never>
@@ -159,6 +179,20 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeAppearance/resetAppearanceTheme': () => Promise<RemoteResult<AppearanceThemeUpdateResult>>
     'omnisurgeAppearance/updateAppearanceTheme': (patch: AppearanceThemePatch) => Promise<RemoteResult<AppearanceThemeUpdateResult>>
     'omnisurgeEffortSlider/followEffortSliderState': (signal?: AbortSignal) => RemoteStreamHandle<EffortSliderStateFrame, never>
+    'omnisurgeModelPlus/followModelClasses': (signal?: AbortSignal) => RemoteStreamHandle<ClassSignal, never>
+    'omnisurgeModelPlus/modelAdvice': (request: AdviceRequest) => Promise<RemoteResult<AdviceReport>>
+    'omnisurgeModelPlus/modelClasses': (observed: Route[]) => Promise<RemoteResult<ClassSnapshot>>
+    'omnisurgeModelPlus/modelFill': (provider: string, id: string, revision: number) => Promise<RemoteResult<FillResult>>
+    'omnisurgeModelPlus/modelFillCatalog': () => Promise<RemoteResult<PlusCatalog>>
+    'omnisurgeModelPlus/modelPlusApply': (request: PlusRequest) => Promise<RemoteResult<PlusReceipt>>
+    'omnisurgeModelPlus/modelPlusCatalog': () => Promise<RemoteResult<PlusCatalog>>
+    'omnisurgeModelPlus/modelPlusUndo': (token: string) => Promise<RemoteResult<PlusReceipt>>
+    'omnisurgeModelPlus/modelQuota': (provider: string, action: string) => Promise<RemoteResult<QuotaView>>
+    'omnisurgeModelPlus/modelSourceProviders': () => Promise<RemoteResult<ModelSourceProvider[]>>
+    'omnisurgeModelPlus/modelSources': (provider: string) => Promise<RemoteResult<ModelDiscoveryReport>>
+    'omnisurgeModelPlus/refreshModelClasses': () => Promise<RemoteResult<ClassResult>>
+    'omnisurgeModelPlus/saveModelClass': (edit: ClassEdit) => Promise<RemoteResult<ClassResult>>
+    'omnisurgeModelPlus/toggleModelFilter': (enabled: boolean, revision: number) => Promise<RemoteResult<ClassResult>>
     'omnisurgeMultimodal/documentParse': (input: DocumentParseRequest, signal?: AbortSignal) => Promise<RemoteResult<DocumentParseResult>>
     'omnisurgeMultimodal/documentParseCapabilities': () => Promise<RemoteResult<DocumentParseCapabilities>>
     'omnisurgeMultimodal/documentParseSetEnabled': (enabled: boolean) => Promise<RemoteResult<DocumentParseCapabilities>>
@@ -206,15 +240,12 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeSsh/setSshAgentAccess': (connectionId: string, enabled: boolean) => Promise<RemoteResult<SshSaveResult>>
     'omnisurgeSsh/testSshConnection': (input: SshTestInput, signal?: AbortSignal) => Promise<RemoteResult<SshTestResult>>
     'omnisurgeSsh/trustSshHostKey': (input: SshTrustHostKeyInput) => Promise<RemoteResult<SshSaveResult>>
-    'omnisurgeSuiteDev/applyCompactionSmallWindowPreset': () => Promise<RemoteResult<CompactionBasicApplyResult>>
     'omnisurgeSuiteDev/build': (expectedEpoch: number) => Promise<RemoteResult<DevelopmentStatus>>
     'omnisurgeSuiteDev/checkRelease': (runtimeVersion?: string) => Promise<RemoteResult<UpgradeStatus>>
     'omnisurgeSuiteDev/componentsStatus': () => Promise<RemoteResult<ComponentSetStatus>>
     'omnisurgeSuiteDev/healAcknowledge': (entryId: string) => Promise<RemoteResult<{ acknowledged: boolean; }>>
     'omnisurgeSuiteDev/healScan': () => Promise<RemoteResult<HealRecord[]>>
     'omnisurgeSuiteDev/ptcSdkDedupStatus': () => Promise<RemoteResult<PtcSdkDedupStatus>>
-    'omnisurgeSuiteDev/readCompactionBasicStatus': () => Promise<RemoteResult<CompactionBasicStatus>>
-    'omnisurgeSuiteDev/readCompactionModelCatalog': () => Promise<RemoteResult<CompactionModelCatalog>>
     'omnisurgeSuiteDev/setPtcSdkDedup': (enabled: boolean) => Promise<RemoteResult<PtcSdkDedupStatus>>
     'omnisurgeSuiteDev/setSkillCacheBridge': (enabled: boolean) => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
     'omnisurgeSuiteDev/skillCacheBridgeStatus': () => Promise<RemoteResult<SkillCacheRefreshBridgeStatus>>
@@ -227,6 +258,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeAgentTeams': TypertRemoteNamespace$6f6d6e6973757267654167656e745465616d73
     'omnisurgeAppearance': TypertRemoteNamespace$6f6d6e697375726765417070656172616e6365
     'omnisurgeEffortSlider': TypertRemoteNamespace$6f6d6e6973757267654566666f7274536c69646572
+    'omnisurgeModelPlus': TypertRemoteNamespace$6f6d6e6973757267654d6f64656c506c7573
     'omnisurgeMultimodal': TypertRemoteNamespace$6f6d6e6973757267654d756c74696d6f64616c
     'omnisurgeSearxngSetup': TypertRemoteNamespace$6f6d6e69737572676553656172786e675365747570
     'omnisurgeSecretInput': TypertRemoteNamespace$6f6d6e697375726765536563726574496e707574
@@ -237,6 +269,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
 }
 
 export declare const TYPERT_REMOTE: TypertRemoteInfo<{
+  readonly 'omnisurgeAcp/acpAccount': TypertRemoteMethod<{ readonly 'request': AccountRequest }, AccountFrame, 'stream'>
   readonly 'omnisurgeAcp/acpAgentsCatalog': TypertRemoteMethod<{  }, AcpAgentsCatalog>
   readonly 'omnisurgeAcp/activateAcpLead': TypertRemoteMethod<{ readonly 'request': AcpLeadActivateRequest }, AcpLeadSessionView>
   readonly 'omnisurgeAcp/cancelAcpRun': TypertRemoteMethod<{ readonly 'request': AcpCancelRunRequest }, AcpCancelRunResult>
@@ -254,11 +287,13 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeAcp/updateAcpLeadConfig': TypertRemoteMethod<{ readonly 'request': AcpLeadConfigUpdateRequest }, AcpLeadSessionView>
   readonly 'omnisurgeAcp/updateAcpSettings': TypertRemoteMethod<{ readonly 'request': AcpSettingsUpdateRequest }, AcpSettingsUpdateResult>
   readonly 'omnisurgeAcp/upgradeAcpCli': TypertRemoteMethod<{ readonly 'request': AcpUpgradeCliRequest }, AcpUpgradeCliResult>
+  readonly 'omnisurgeAgentTeams/continuousQualityStatus': TypertRemoteMethod<{ readonly 'sessionId': string }, ContinuousQualityStatus>
   readonly 'omnisurgeAgentTeams/deleteEnvironmentNoteEntry': TypertRemoteMethod<{ readonly 'id': string }, EnvironmentNotesStatePayload>
   readonly 'omnisurgeAgentTeams/environmentNotes': TypertRemoteMethod<{  }, EnvironmentNotesStatePayload>
-  readonly 'omnisurgeAgentTeams/limitModeStatus': TypertRemoteMethod<{  }, LimitModeStatus>
+  readonly 'omnisurgeAgentTeams/followContinuousQuality': TypertRemoteMethod<{ readonly 'sessionId': string }, ContinuousQualityStatus, 'stream'>
   readonly 'omnisurgeAgentTeams/saveEnvironmentNotes': TypertRemoteMethod<{ readonly 'text': string }, EnvironmentNotesStatePayload>
   readonly 'omnisurgeAgentTeams/saveTeamModeDefault': TypertRemoteMethod<{ readonly 'enabled': boolean }, TeamModeStatus>
+  readonly 'omnisurgeAgentTeams/setContinuousQuality': TypertRemoteMethod<{ readonly 'sessionId': string; readonly 'enabled': boolean }, ContinuousQualityStatus>
   readonly 'omnisurgeAgentTeams/teamModeStatus': TypertRemoteMethod<{  }, TeamModeStatus>
   readonly 'omnisurgeAgentTeams/upsertEnvironmentNoteEntry': TypertRemoteMethod<{ readonly 'draft': EnvironmentNoteDraft }, EnvironmentNotesStatePayload>
   readonly 'omnisurgeAppearance/followAppearanceTheme': TypertRemoteMethod<{  }, AppearanceThemeStreamFrame, 'stream'>
@@ -267,6 +302,20 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeAppearance/resetAppearanceTheme': TypertRemoteMethod<{  }, AppearanceThemeUpdateResult>
   readonly 'omnisurgeAppearance/updateAppearanceTheme': TypertRemoteMethod<{ readonly 'patch': AppearanceThemePatch }, AppearanceThemeUpdateResult>
   readonly 'omnisurgeEffortSlider/followEffortSliderState': TypertRemoteMethod<{  }, EffortSliderStateFrame, 'stream'>
+  readonly 'omnisurgeModelPlus/followModelClasses': TypertRemoteMethod<{  }, ClassSignal, 'stream'>
+  readonly 'omnisurgeModelPlus/modelAdvice': TypertRemoteMethod<{ readonly 'request': AdviceRequest }, AdviceReport>
+  readonly 'omnisurgeModelPlus/modelClasses': TypertRemoteMethod<{ readonly 'observed': Route[] }, ClassSnapshot>
+  readonly 'omnisurgeModelPlus/modelFill': TypertRemoteMethod<{ readonly 'provider': string; readonly 'id': string; readonly 'revision': number }, FillResult>
+  readonly 'omnisurgeModelPlus/modelFillCatalog': TypertRemoteMethod<{  }, PlusCatalog>
+  readonly 'omnisurgeModelPlus/modelPlusApply': TypertRemoteMethod<{ readonly 'request': PlusRequest }, PlusReceipt>
+  readonly 'omnisurgeModelPlus/modelPlusCatalog': TypertRemoteMethod<{  }, PlusCatalog>
+  readonly 'omnisurgeModelPlus/modelPlusUndo': TypertRemoteMethod<{ readonly 'token': string }, PlusReceipt>
+  readonly 'omnisurgeModelPlus/modelQuota': TypertRemoteMethod<{ readonly 'provider': string; readonly 'action': string }, QuotaView>
+  readonly 'omnisurgeModelPlus/modelSourceProviders': TypertRemoteMethod<{  }, ModelSourceProvider[]>
+  readonly 'omnisurgeModelPlus/modelSources': TypertRemoteMethod<{ readonly 'provider': string }, ModelDiscoveryReport>
+  readonly 'omnisurgeModelPlus/refreshModelClasses': TypertRemoteMethod<{  }, ClassResult>
+  readonly 'omnisurgeModelPlus/saveModelClass': TypertRemoteMethod<{ readonly 'edit': ClassEdit }, ClassResult>
+  readonly 'omnisurgeModelPlus/toggleModelFilter': TypertRemoteMethod<{ readonly 'enabled': boolean; readonly 'revision': number }, ClassResult>
   readonly 'omnisurgeMultimodal/documentParse': TypertRemoteMethod<{ readonly 'input': DocumentParseRequest }, DocumentParseResult>
   readonly 'omnisurgeMultimodal/documentParseCapabilities': TypertRemoteMethod<{  }, DocumentParseCapabilities>
   readonly 'omnisurgeMultimodal/documentParseSetEnabled': TypertRemoteMethod<{ readonly 'enabled': boolean }, DocumentParseCapabilities>
@@ -314,15 +363,12 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeSsh/setSshAgentAccess': TypertRemoteMethod<{ readonly 'connectionId': string; readonly 'enabled': boolean }, SshSaveResult>
   readonly 'omnisurgeSsh/testSshConnection': TypertRemoteMethod<{ readonly 'input': SshTestInput }, SshTestResult>
   readonly 'omnisurgeSsh/trustSshHostKey': TypertRemoteMethod<{ readonly 'input': SshTrustHostKeyInput }, SshSaveResult>
-  readonly 'omnisurgeSuiteDev/applyCompactionSmallWindowPreset': TypertRemoteMethod<{  }, CompactionBasicApplyResult>
   readonly 'omnisurgeSuiteDev/build': TypertRemoteMethod<{ readonly 'expectedEpoch': number }, DevelopmentStatus>
   readonly 'omnisurgeSuiteDev/checkRelease': TypertRemoteMethod<{ readonly 'runtimeVersion'?: string }, UpgradeStatus>
   readonly 'omnisurgeSuiteDev/componentsStatus': TypertRemoteMethod<{  }, ComponentSetStatus>
   readonly 'omnisurgeSuiteDev/healAcknowledge': TypertRemoteMethod<{ readonly 'entryId': string }, { acknowledged: boolean; }>
   readonly 'omnisurgeSuiteDev/healScan': TypertRemoteMethod<{  }, HealRecord[]>
   readonly 'omnisurgeSuiteDev/ptcSdkDedupStatus': TypertRemoteMethod<{  }, PtcSdkDedupStatus>
-  readonly 'omnisurgeSuiteDev/readCompactionBasicStatus': TypertRemoteMethod<{  }, CompactionBasicStatus>
-  readonly 'omnisurgeSuiteDev/readCompactionModelCatalog': TypertRemoteMethod<{  }, CompactionModelCatalog>
   readonly 'omnisurgeSuiteDev/setPtcSdkDedup': TypertRemoteMethod<{ readonly 'enabled': boolean }, PtcSdkDedupStatus>
   readonly 'omnisurgeSuiteDev/setSkillCacheBridge': TypertRemoteMethod<{ readonly 'enabled': boolean }, SkillCacheRefreshBridgeStatus>
   readonly 'omnisurgeSuiteDev/skillCacheBridgeStatus': TypertRemoteMethod<{  }, SkillCacheRefreshBridgeStatus>

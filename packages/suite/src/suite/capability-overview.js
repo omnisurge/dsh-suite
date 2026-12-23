@@ -13,6 +13,8 @@ export const CAPABILITY_REGISTRY_SERVICE = 'omnisurgeCapabilityRegistry';
 /** Fallback internal plumbing set for snapshots that predate the explicit `internal` boolean. */
 const INTERNAL_COMPONENTS = new Set(['login-gateway']);
 
+export const MODEL_PLUS_CAPABILITY = Object.freeze({id: 'model-plus', order: 82, titleKey: 'capModelPlusTitle', entryKey: 'capModelPlusEntry'});
+
 export const OMNIDESIGN_CAPABILITY = Object.freeze({
   id: 'omnidesign',
   order: 100,
@@ -39,8 +41,8 @@ export const BUILTIN_CAPABILITIES = Object.freeze([
   }),
   Object.freeze({id: 'agent-teams', order: 70, titleKey: 'capTeamsTitle', entryKey: 'capTeamsEntry'}),
   Object.freeze({id: 'effort-slider', order: 80, titleKey: 'capEffortTitle', entryKey: 'capEffortEntry', badgeKey: 'capBadgeReady', tone: 'ok'}),
+  MODEL_PLUS_CAPABILITY,
   Object.freeze({id: 'appearance', order: 85, titleKey: 'capAppearanceTitle', entryKey: 'capAppearanceEntry', badgeKey: 'capBadgeReady', tone: 'ok'}),
-  Object.freeze({id: 'compaction-budget', order: 90, titleKey: 'capBudgetTitle', entryKey: 'capBudgetEntry'}),
   OMNIDESIGN_CAPABILITY,
 ]);
 

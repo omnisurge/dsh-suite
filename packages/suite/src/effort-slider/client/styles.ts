@@ -444,6 +444,13 @@ body[data-omniwc="chat"] .omnieff-model-menu { display: none; }
 .omnieff-advanced {
   padding: 10px 12px 8px;
 }
+.omnieff-advanced:empty, .omnieff-advanced:empty + .omnieff-menu-separator { display: none; }
+.omnieff-advanced:has(> .omnieff-compact) { padding: 3px 12px 3px 14px; }
+.omnieff-compact { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.omnieff-recovery { display: flex; align-items: center; gap: 8px; padding: 12px 14px; font-size: 13px; line-height: 20px; }
+.omnieff-recovery svg, .omnieff-model-trigger.is-missing .omnieff-model-name { color: var(--omni-warning, #c78720); }
+.omnieff-recovery svg { flex: none; }
+.omnieff-model-search { width: 100%; box-sizing: border-box; padding: 8px; border-radius: 8px; background: transparent; color: inherit; border: 1px solid var(--omni-stroke); font: inherit; }
 .omnieff-team-row {
   display: flex;
   align-items: center;
@@ -957,4 +964,24 @@ body[data-ds-dark-theme] .omnieff-adapt-panel {
     background-color: Canvas;
   }
 }
+
+/* ADR-169：持续质量模式 ∞ 入口（思考强度滑杆右端） */
+.omnieff-effort-row { display: grid; grid-template-columns: minmax(0, 1fr) 40px; gap: 9px; align-items: center; }
+.omnieff-effort.has-cq .omnieff-effort-endpoints { padding-right: 49px; }
+.omnieff-cq { display: grid; place-items: center; position: relative; width: 40px; height: 38px; padding: 0; margin: 0; border: none; background: none; outline: none; box-shadow: none; appearance: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent; cursor: pointer; color: var(--omni-label-tertiary); --omnieff-cq-left: #4231ee; --omnieff-cq-mid: #7321e6; --omnieff-cq-right: #a120e0; --omnieff-cq-bloom: .45; --omnieff-cq-thread: .62; --omnieff-cq-shine: #ffffff; }
+body[data-ds-dark-theme] .omnieff-cq { --omnieff-cq-left: #888aff; --omnieff-cq-mid: #ab75ff; --omnieff-cq-right: #e789ff; --omnieff-cq-bloom: .9; --omnieff-cq-thread: .71; }
+.omnieff-cq:disabled { cursor: default; opacity: .55; }
+.omnieff-cq[data-warning="true"]::before { content: ""; position: absolute; top: 3px; right: 2px; width: 5px; height: 5px; border-radius: 50%; background: var(--omni-warning, #d97706); }
+.omnieff-cq:focus-visible::after { content: ""; position: absolute; bottom: 0; width: 18px; height: 2px; background: var(--omni-brand); }
+.omnieff-cq svg { overflow: visible; display: block; width: 36px; height: 24px; }
+.omnieff-cq-quiet, .omnieff-cq-alive { transition: opacity .19s ease; }
+.omnieff-cq .omnieff-cq-alive, .omnieff-cq[data-on="true"] .omnieff-cq-quiet { opacity: 0; }
+.omnieff-cq[data-on="true"] .omnieff-cq-alive { opacity: 1; }
+.omnieff-cq .omnieff-cq-running { animation: omnieff-cq-glide var(--time, 2.6s) linear infinite; animation-delay: var(--delay, 0s); }
+@keyframes omnieff-cq-glide { to { stroke-dashoffset: -100; } }
+.omnieff-cq[data-on="false"] .omnieff-cq-running { animation-play-state: paused; }
+.omnieff-cq:not(:disabled):hover .omnieff-cq-quiet { color: var(--omni-label-primary); }
+.omnieff-cq:not(:disabled):active svg { transform: scale(.96); }
+@media (prefers-reduced-motion: reduce) { .omnieff-cq .omnieff-cq-running { animation: none; } .omnieff-cq-quiet, .omnieff-cq-alive { transition: none; } }
+
 `

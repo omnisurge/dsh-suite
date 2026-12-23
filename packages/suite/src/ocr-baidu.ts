@@ -1,15 +1,12 @@
 import {DEFAULT_OCR_REQUEST_TIMEOUT_MS,OcrRefusal,fetchOcrJson,sleepOcrWithSignal,throwIfOcrAborted} from './ocr-contract.js';
 import type {OcrChannel,OcrImage,OcrLine,OcrProvider,OcrProviderDescriptor,OcrRefusalCode} from './ocr-types.js';
 
-/** Baidu Intelligent Cloud OCR over the public `rest/2.0/ocr/v1` endpoints. The bearer form is the
- * API-key credential pair Baidu documents for server-side calls; no OAuth token is cached here because the
- * bearer credential is already the long-lived secret pair. Provider-private parameters stay inside this file
- * (ADR-036 D2). */
+/** Baidu OCR supports application OAuth and the original IAM bearer pair. Never expose request URLs or upstream error text. */
 export const BAIDU_HOST='aip.baidubce.com';
 const ENDPOINTS:Record<OcrChannel,string>={accurate:'accurate',handwriting:'handwriting'};
-const RETRYABLE=new Set([18,19]);
-const AUTH_CODES=new Set([6,110,111]);
-const RATE_CODES=new Set([17,18,19]);
+const RETRYABLE=new Set([4,18]);
+const AUTH_CODES=new Set([6,14,23,110,111]);
+const RATE_CODES=new Set([4,17,18,19]);
 
 export const BAIDU_DESCRIPTOR:OcrProviderDescriptor={
  id:'baidu',displayKey:'providerBaidu',channels:['accurate','handwriting'],inputs:['image','pdf'],
@@ -56,6 +53,26 @@ export interface BaiduDeps{
 export class BaiduOcr implements OcrProvider{
  readonly descriptor=BAIDU_DESCRIPTOR;
  constructor(private readonly deps:BaiduDeps={}){}
+ // recognizeOnce resolves a fresh object per page. Share only between its sequential channels.
+ private readonly tokens=new WeakMap<Record<string,string>,{token:string;until:number}>();
+ private async accessToken(credentials:Record<string,string>,transport:NonNullable<BaiduDeps['fetch']>,origin:string,timeout:number,signal?:AbortSignal){
+  const now=this.deps.now??Date.now;
+  const cached=this.tokens.get(credentials);
+  if(cached&&cached.until>now())return cached.token;
+  const body=new URLSearchParams({grant_type:'client_credentials',client_id:credentials.apiKey,client_secret:credentials.secretKey});
+  let answer:{access_token?:unknown;error?:unknown;expires_in?:unknown};
+  try{
+   answer=await fetchOcrJson(transport,origin+'/oauth/2.0/token',{method:'POST',redirect:'error',headers:{'content-type':'application/x-www-form-urlencoded'},body:body.toString()},timeout,signal);
+  }catch(error){
+   if(error instanceof OcrRefusal)throw error;
+   throw new OcrRefusal('OCR_UPSTREAM_ERROR','baidu token exchange failed');
+  }
+  if(answer.error==='invalid_client'||answer.error==='invalid_grant')throw new OcrRefusal('OCR_CREDENTIAL_INVALID','baidu rejected the application credentials');
+  if(typeof answer.access_token!=='string'||!answer.access_token.trim())throw new OcrRefusal('OCR_UPSTREAM_ERROR','baidu token response missing access token');
+  const token=answer.access_token;
+  if(typeof answer.expires_in==='number'&&answer.expires_in>60)this.tokens.set(credentials,{token,until:now()+Math.min(60000,(answer.expires_in-60)*1000)});
+  return token;
+ }
 
  async recognize(request:{channel:OcrChannel;image:OcrImage;credentials:Record<string,string>;signal?:AbortSignal}):Promise<{channel:OcrChannel;lines:OcrLine[];requestId:string|null;ms:number}>{
   throwIfOcrAborted(request.signal);
@@ -75,25 +92,34 @@ export class BaiduOcr implements OcrProvider{
    detect_direction:'true',
    probability:'true',
   }).toString();
-  const url='https://'+(this.deps.host??BAIDU_HOST)+'/rest/2.0/ocr/v1/'+ENDPOINTS[request.channel];
+  const origin='https://'+(this.deps.host??BAIDU_HOST);
+  const endpoint=new URL(origin+'/rest/2.0/ocr/v1/'+ENDPOINTS[request.channel]);
+  const headers:Record<string,string>={'content-type':'application/x-www-form-urlencoded'};
+  // Classic OCR application keys and the split IAM bearer pair are different credential families.
+  if(/^[A-Za-z0-9]{24}$/u.test(apiKey)&&/^[A-Za-z0-9]{32}$/u.test(secretKey)){
+   endpoint.searchParams.set('access_token',await this.accessToken(request.credentials,transport,origin,timeoutMs,request.signal));
+  }else{
+   const id=apiKey.startsWith('ALTAK-')?apiKey:'ALTAK-'+apiKey;
+   headers.authorization='Bearer bce-v3/'+id+'/'+secretKey;
+  }
   let lastCode=0;
   for(let attempt=0;attempt<attempts;attempt+=1){
    throwIfOcrAborted(request.signal);
    const started=now();
    let envelope:BaiduEnvelope;
    try{
-    envelope=await fetchOcrJson<BaiduEnvelope>(transport,url,{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded',authorization:'Bearer bce-v3/ALTAK-'+apiKey+'/'+secretKey},body},timeoutMs,request.signal);
+    envelope=await fetchOcrJson<BaiduEnvelope>(transport,endpoint.href,{method:'POST',redirect:'error',headers,body},timeoutMs,request.signal);
    }catch(error){
     if(error instanceof OcrRefusal)throw error;
     if(attempt+1<attempts){await sleepOcrWithSignal(250*2**attempt,sleep,request.signal);continue;}
-    throw new OcrRefusal('OCR_UPSTREAM_ERROR','the baidu endpoint could not be reached ('+(error as Error).message+')');
+    throw new OcrRefusal('OCR_UPSTREAM_ERROR','the baidu endpoint could not be reached');
    }
    const code=typeof envelope.error_code==='number'?envelope.error_code:Number(envelope.error_code??0);
    if(Number.isFinite(code)&&code!==0){
     lastCode=code;
     if(RETRYABLE.has(code)&&attempt+1<attempts){await sleepOcrWithSignal(250*2**attempt,sleep,request.signal);continue;}
-    const detail=typeof envelope.error_msg==='string'?envelope.error_msg:'provider refusal';
-    throw new OcrRefusal(refusalForBaidu(code),'baidu refused with '+code+': '+detail);
+    if(code===110||code===111)this.tokens.delete(request.credentials);
+    throw new OcrRefusal(refusalForBaidu(code),'baidu refused '+request.channel+' with '+code);
    }
    if(!Array.isArray(envelope.words_result))throw new OcrRefusal('OCR_UPSTREAM_ERROR','the provider answered without words_result (a shape we do not recognise)');
    const lines=normalizeBaiduWords(envelope.words_result);

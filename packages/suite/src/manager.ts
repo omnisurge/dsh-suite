@@ -23,17 +23,19 @@ export const name='omnisurge-suite-development';
 export const inject=['typert','typertGateway','pluginManager','profileContext','tools'];
 declare module '@deepseek-ai/cordis' {interface Context {omnisurgeSuiteDev:SuiteDevelopment;}}
 export async function apply(ctx:Context,config?:Config):Promise<void>{
- let host,release;
+ let host,release,taskContext;
  try{
-  host=await import('./host.js');
+   host=await import('./host.js');
   // ADR-068: the release fetcher is an optional capability, loaded here at the same boundary. The manager
-  // takes it as a factory instead of importing it, so a Host that never checks a source never loads the
-  // network capability — and the module graph of the manager itself stays free of it.
-  release=await import('./github-release.js');
+   // takes it as a factory instead of importing it, so a Host that never checks a source never loads the
+   // network capability — and the module graph of the manager itself stays free of it.
+   release=await import('./github-release.js');
+   taskContext=await import('./task-context.js');
  }catch(issue){
   const detail=issue instanceof Error?issue.message:String(issue);
   console.error('[suite] HOST_API_UNAVAILABLE: '+detail);
   throw new Error('HOST_API_UNAVAILABLE: this Suite cannot start on this DSH runtime ('+detail+')');
  }
+ new taskContext.TaskContextHost(ctx);
  host.startHost(ctx,config,options=>new release.GitHubReleaseFetcher(options));
 }

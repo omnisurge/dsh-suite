@@ -1,13 +1,19 @@
 import { execFile } from 'node:child_process';
+import { createAcpAccounts } from './acp-account.js';
 import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-credentials';
-import type {} from '@deepseek-ai/dsh-session/types';
+import {
+  apiKeyMethod, AcpServiceError, createAppendPluginRecordLoader, extractSessionId, resolveAcpAgentSecrets,
+  acpConnectionOptions, type AcpCredentialProviderLike, type AcpDurableRecordPayload, type AppendPluginRecordFn,
+} from './acp-runtime.js';
+export {
+  apiKeyMethod, AcpServiceError, createAppendPluginRecordLoader, extractSessionId, resolveAcpAgentSecrets,
+  resolveHostSessionModuleUrl, type AcpCredentialProviderLike, type AcpDurableRecordPayload,
+} from './acp-runtime.js';
 import {
   AcpPermissionLatch,
   evaluateAcpPermissionRequest,
@@ -16,7 +22,7 @@ import {
   resolvePathRealSafe,
 } from './acp-permission.js';
 import { extractAcpCliVersion, getBuiltInAcpPreset, isAcpCliVersion, readPassiveAcpCliVersion, resolveAcpBinary } from './acp-presets.js';
-import { AcpClientConnection, AcpProtocolError, acpConfigKind, redactAcpSecrets, type AcpInitializeResult, type AcpLaunchEnvironment, type AcpMcpServerEntry, type AcpPromptResult } from './acp-protocol.js';
+import { AcpClientConnection, AcpProtocolError, acpConfigKind, redactAcpSecrets, type AcpLaunchEnvironment, type AcpMcpServerEntry, type AcpPromptResult } from './acp-protocol.js';
 import { computeBridgePolicyFingerprint, createAcpMcpBridge, inspectAvailableBridgeCapabilities, type AcpMcpBridgeHandle } from './acp-mcp-bridge.js';
 import { applyAcpToolCallUpdate, asObject, isAgentTeamEnabled, pushBoundedStep, redactPermissionEvaluation } from './acp-shared.js';
 import { AcpAgentStore, AcpProbeCacheStore, AcpStoreError, computeAcpAgentFingerprint, computeAcpCliFingerprint, validateAcpConfigOptions, type AcpPersistedProbeEntry } from './acp-store.js';
@@ -84,48 +90,6 @@ import {
   type AcpWaitingKind,
 } from './acp-types.js';
 
-export interface AcpDurableRecordPayload {
-  readonly runId: string;
-  readonly acpSessionId: string | null;
-  readonly childSessionId: string | null;
-  readonly parentSessionId: string;
-  readonly agentId: string;
-  readonly agentName: string;
-  readonly emblem: string;
-  readonly title: string;
-  readonly cwd: string;
-  readonly status: AcpRunStatus;
-  readonly waitingKind?: AcpWaitingKind;
-  readonly activityPhase: AcpActivityPhase;
-  readonly summary: string;
-  readonly steps: AcpStepEntry[];
-  readonly outputTail: string;
-  readonly outputTruncated?: boolean;
-  readonly errorCode?: string;
-  readonly errorMessage?: string;
-  readonly startedAt: number;
-  readonly updatedAt: number;
-  readonly lastEventAt: number;
-  readonly lastEventKind?: string;
-  readonly eventCount: number;
-  readonly turnCount: number;
-  readonly stopReason?: string;
-  readonly usage?: AcpUsageInfo;
-}
-
-declare module '@deepseek-ai/dsh-session/types' {
-  interface PluginRecordMap {
-    'plugin:omnisurge-acp/task-start': AcpDurableRecordPayload;
-    'plugin:omnisurge-acp/task-update': AcpDurableRecordPayload;
-    'plugin:omnisurge-acp/task-end': AcpDurableRecordPayload;
-  }
-}
-
-export interface AcpCredentialProviderLike {
-  resolve?: (ref: string) => Promise<{ readonly value: string; readonly source?: string } | undefined>;
-  describe?: (ref: string) => Promise<{ readonly configured?: boolean; readonly writable?: boolean } | undefined>;
-}
-
 export interface AcpCliCommandResult {
   readonly code: number | null;
   readonly stdout: string;
@@ -164,11 +128,7 @@ export interface AcpServiceDeps {
   readonly profileDir: () => string | null;
   readonly credentials: () => AcpCredentialProviderLike | undefined;
   readonly knownMcpServers?: () => readonly string[];
-  readonly appendRecord?: (
-    session: unknown,
-    type: typeof ACP_PLUGIN_RECORD_START | typeof ACP_PLUGIN_RECORD_UPDATE | typeof ACP_PLUGIN_RECORD_END,
-    data: AcpDurableRecordPayload,
-  ) => number;
+  readonly appendRecord?: AppendPluginRecordFn;
   readonly maxConcurrent?: number;
   readonly warmPoolLimit?: number;
   readonly warmTtlMs?: number;
@@ -181,18 +141,9 @@ export interface AcpServiceDeps {
   readonly execVersion?: AcpCliCommandRunner;
   readonly runUpgradeCommand?: AcpCliCommandRunner;
   readonly onCliMutated?: (agentId: string) => Promise<void> | void;
+  readonly liveLead?: (agentId: string, fingerprint: string) => AcpClientConnection | undefined;
   readonly resolveBinary?: typeof resolveAcpBinary;
   readonly realpathImpl?: (filePath: string) => Promise<string>;
-}
-
-export class AcpServiceError extends Error {
-  readonly code: string;
-
-  constructor(code: string, message: string) {
-    super(message.startsWith(code) ? message : `${code}: ${message}`);
-    this.name = 'AcpServiceError';
-    this.code = code;
-  }
 }
 
 interface CredentialTicket {
@@ -230,17 +181,6 @@ function legacyProbeStatus(readiness: AcpReadiness): AcpProbeStatus {
     case 'unverified': return 'detected';
     default: return 'failed';
   }
-}
-
-export function apiKeyMethod(init: AcpInitializeResult, secrets: Readonly<Record<string, string>>): string | undefined {
-  const apiKeyPattern = /api[-_]?key/i;
-  const apiKeyBindings = Object.keys(secrets).filter(name => apiKeyPattern.test(name)).map(name => name.toUpperCase());
-  if (apiKeyBindings.length === 0) return undefined;
-  const exact = init.authMethods.find(method =>
-    apiKeyBindings.includes(method.id.replace(/[^A-Za-z0-9]+/g, '_').toUpperCase()));
-  if (exact) return exact.id;
-  const candidates = init.authMethods.filter(method => apiKeyPattern.test(method.id));
-  return candidates.length === 1 ? candidates[0].id : undefined;
 }
 
 function isAuthenticationFailure(code: string, message: string): boolean {
@@ -326,17 +266,6 @@ interface InternalRunState {
   readonly waiters: Set<(snapshot: AcpRunSnapshot) => void>;
 }
 
-export function extractSessionId(session: unknown): string {
-  const rec = asObject(session);
-  const header = asObject(rec?.header);
-  const raw = typeof header?.id === 'string'
-    ? header.id
-    : typeof rec?.id === 'string'
-      ? rec.id
-      : '';
-  return raw.trim();
-}
-
 function resolveAgentByIdOrAlias(agents: readonly AcpAgentConfig[], rawQuery: string): AcpAgentConfig {
   const query = typeof rawQuery === 'string' ? rawQuery.trim() : '';
   if (!query) {
@@ -419,133 +348,6 @@ async function settleSteerTurn(
   const settled = await Promise.race([turn.then(() => true, () => true), timedOut]);
   if (timer) clearTimeout(timer);
   return settled;
-}
-
-type AppendPluginRecordFn = NonNullable<AcpServiceDeps['appendRecord']>;
-
-function tryPackageDir(dir: unknown): string | null {
-  if (typeof dir !== 'string' || !isAbsolute(dir)) return null;
-  try {
-    return pathToFileURL(createRequire(join(dir, 'package.json')).resolve('.')).href;
-  } catch {
-    return null;
-  }
-}
-
-/** Use the installation's own Session implementation: appendPluginRecord uses a class-private method. */
-export function resolveHostSessionModuleUrl(ctx: Context): string | null {
-  const name = '@deepseek-ai/dsh-session-store';
-  const get = typeof ctx?.get === 'function' ? (key: string) => ctx.get(key as never) : undefined;
-  const profile = get?.('profileContext') as { installAnchor?: unknown } | undefined;
-  const installAnchor =
-    typeof profile?.installAnchor === 'string' && isAbsolute(profile.installAnchor)
-      ? profile.installAnchor
-      : null;
-
-  const pluginPackages = get?.('pluginPackages') as
-    | {
-        packageOf?: (specifier: string, parentURL: string) => { dir?: unknown } | undefined;
-        resolution?: { entries?: readonly { name?: unknown; packageDir?: unknown; scope?: unknown }[] };
-      }
-    | undefined;
-
-  if (pluginPackages) {
-    const entries = pluginPackages.resolution?.entries;
-    if (Array.isArray(entries)) {
-      const hit = entries.find(
-        (entry) => entry?.name === name && entry?.scope === 'installation',
-      );
-      const fromEntry = tryPackageDir(hit?.packageDir);
-      if (fromEntry) return fromEntry;
-    }
-    if (installAnchor && typeof pluginPackages.packageOf === 'function') {
-      try {
-        const record = pluginPackages.packageOf(
-          name,
-          pathToFileURL(installAnchor).href,
-        );
-        const fromPkg = tryPackageDir(record?.dir);
-        if (fromPkg) return fromPkg;
-      } catch {
-        // Fall through to installAnchor resolution.
-      }
-    }
-  }
-
-  if (installAnchor) {
-    try {
-      return pathToFileURL(createRequire(installAnchor).resolve(name)).href;
-    } catch {
-      return null;
-    }
-  }
-
-  return null;
-}
-
-export function createAppendPluginRecordLoader(
-  ctx: Context,
-  initial?: AppendPluginRecordFn,
-): () => Promise<AppendPluginRecordFn | null> {
-  let resolved: AppendPluginRecordFn | null = initial ?? null;
-  let loading: Promise<AppendPluginRecordFn | null> | null = null;
-  return async () => {
-    if (resolved) return resolved;
-    if (loading) return loading;
-    loading = (async () => {
-      try {
-        const storeUrl = resolveHostSessionModuleUrl(ctx);
-        const mod = storeUrl ? await import(storeUrl) : await import('@deepseek-ai/dsh-session-store');
-        const fn = (mod as { appendPluginRecord?: unknown })?.appendPluginRecord;
-        if (typeof fn === 'function') {
-          resolved = fn as AppendPluginRecordFn;
-          return resolved;
-        }
-        ctx.logger?.warn?.('acp: host session-store module does not export appendPluginRecord');
-        return null;
-      } catch (err) {
-        ctx.logger?.warn?.('acp: failed to load host @deepseek-ai/dsh-session-store', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-        return null;
-      } finally {
-        loading = null;
-      }
-    })();
-    return loading;
-  };
-}
-
-export async function resolveAcpAgentSecrets(
-  creds: AcpCredentialProviderLike | undefined,
-  agent: AcpAgentConfig,
-): Promise<Record<string, string>> {
-  if (agent.credentialBindings.length === 0) return {};
-  const resolved: Record<string, string> = {};
-  const missingRefs: string[] = [];
-  for (const binding of agent.credentialBindings) {
-    if (!creds || typeof creds.resolve !== 'function') {
-      missingRefs.push(binding.credentialRef);
-      continue;
-    }
-    try {
-      const entry = await creds.resolve(binding.credentialRef);
-      if (!entry || typeof entry.value !== 'string' || entry.value.length === 0) {
-        missingRefs.push(binding.credentialRef);
-      } else {
-        resolved[binding.envVar] = entry.value;
-      }
-    } catch {
-      missingRefs.push(binding.credentialRef);
-    }
-  }
-  if (missingRefs.length > 0) {
-    throw new AcpServiceError(
-      'ACP_CREDENTIAL_DANGLING',
-      `Referenced credential(s) are missing or unreadable (${missingRefs.join(', ')}). Re-select or reconfigure them in ACP settings.`,
-    );
-  }
-  return resolved;
 }
 
 function classifyOpencodeInstall(canonicalPath: string | null): 'npm' | 'homebrew' | 'manual' {
@@ -654,6 +456,9 @@ export function createAcpService(deps: AcpServiceDeps) {
   }
 
   const runs = new Map<string, InternalRunState>();
+  // A tool can still be resolving its workspace when the session closes. A restored
+  // session has a new identity even when it reuses the same persisted id.
+  const closedParents = new WeakSet<object>();
   const warmPool = new Map<string, WarmWorkerEntry>();
   const connBridges = new WeakMap<AcpClientConnection, AcpMcpBridgeHandle>();
   const activeBridges = new Set<AcpMcpBridgeHandle>();
@@ -687,6 +492,37 @@ export function createAcpService(deps: AcpServiceDeps) {
   let streamBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
   let reservedSlots = 0;
   let disposed = false;
+
+  const workerIdentities = new WeakMap<AcpClientConnection, string>();
+  const accounts = createAcpAccounts({
+    async loadAgent(id) {
+      const loaded = await store.load();
+      if (!loaded.ok) throw new AcpServiceError(loaded.code ?? 'ACP_STORE_CORRUPT', 'ACP store unavailable.');
+      return loaded.state.agents.find(agent => agent.id === id);
+    },
+    binary: async agent => (await resolveBinary(agent.command, {agentId:agent.id})).resolvedPath,
+    options: connectionOptions,
+    resolveBindings: resolveAgentSecretsOrThrow,
+    upgrading: id => upgradingAgents.has(id),
+    liveClaude(agent, command) {
+      const fingerprint = computeAcpAgentFingerprint(agent, command, []);
+      const lead = deps.liveLead?.(agent.id, fingerprint);
+      if (lead) return lead;
+      for (const run of runs.values()) {
+        if (run.agentId === agent.id && run.activeConn?.isUsable && workerIdentities.get(run.activeConn) === fingerprint) return run.activeConn;
+      }
+      for (const entry of warmPool.values()) {
+        if (entry.agentId === agent.id && entry.conn.isUsable && workerIdentities.get(entry.conn) === fingerprint) return entry.conn;
+      }
+      return undefined;
+    },
+    async changed(id) {
+      preLoadInvalidatedIds.add(id);
+      probeCache.delete(id);
+      persistedProbeCache.delete(id);
+      await Promise.all([invalidateWorkersForAgent(id), deps.onCliMutated?.(id), probeCacheStore.deleteEntry(id)]);
+    },
+  });
 
   async function closeBridgeForConn(conn: AcpClientConnection | null | undefined): Promise<void> {
     if (!conn) return;
@@ -1000,14 +836,14 @@ export function createAcpService(deps: AcpServiceDeps) {
     return resolveAcpAgentSecrets(deps.credentials(), agent);
   }
 
+  function connectionOptions(agent: AcpAgentConfig, command: string, cwd: string, secrets: Record<string, string>) {
+    const env = deps.ctx.get('launchEnvironment' as never) as AcpLaunchEnvironment | undefined;
+    return { ...acpConnectionOptions(agent, command, cwd, secrets, deps.profileDir(), env),
+      graceEofMs: deps.graceEofMs, graceTermMs: deps.graceTermMs };
+  }
+
   function connectAgent(agent: AcpAgentConfig, command: string, cwd: string, secrets: Record<string, string>) {
-    return new AcpClientConnection({
-      command, configuredCommand: agent.command, agentId: agent.id, profileDir: deps.profileDir(),
-      args: agent.args, cwd, env: agent.env, secrets,
-      // Cordis get() is the same optional lookup used by the launch-environment SDK, not a hard inject.
-      launchEnvironment: deps.ctx.get('launchEnvironment' as never) as AcpLaunchEnvironment | undefined,
-      graceEofMs: deps.graceEofMs, graceTermMs: deps.graceTermMs,
-    });
+    return new AcpClientConnection(connectionOptions(agent, command, cwd, secrets));
   }
 
   async function persistAgentObservation(
@@ -1197,6 +1033,7 @@ export function createAcpService(deps: AcpServiceDeps) {
   async function saveAgent(rawAgent: AcpAgentConfig): Promise<AcpAgentSaveResult> {
     try {
       const saved = await store.saveAgent(rawAgent);
+      accounts.cancel(saved.id);
       configGeneration += 1;
       preLoadInvalidatedIds.add(saved.id);
       probeCache.delete(saved.id);
@@ -1223,6 +1060,7 @@ export function createAcpService(deps: AcpServiceDeps) {
   async function deleteAgent(rawId: string): Promise<AcpAgentDeleteResult> {
     try {
       await store.deleteAgent(rawId);
+      accounts.cancel(rawId.trim());
       configGeneration += 1;
       const id = rawId.trim();
       preLoadInvalidatedIds.add(id);
@@ -1437,7 +1275,7 @@ export function createAcpService(deps: AcpServiceDeps) {
 
   async function upgradeAcpCli(request: AcpUpgradeCliRequest): Promise<AcpUpgradeCliResult> {
     const id = typeof request.id === 'string' ? request.id.trim() : '';
-    if (upgradingAgents.has(id)) {
+    if (upgradingAgents.has(id) || accounts.busy(id)) {
       return { ok: false, id, previousVersion: null, currentVersion: null, code: 'ACP_CLI_UPGRADE_IN_PROGRESS', message: 'This CLI upgrade is already running.' };
     }
     upgradingAgents.add(id);
@@ -2064,6 +1902,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       readonly model?: string;
       readonly configOptions?: AcpConfigOptions;
       readonly isResume: boolean;
+      readonly initialTitle?: string;
       readonly isSteer?: boolean;
     },
   ): Promise<AcpRunSnapshot> {
@@ -2119,6 +1958,9 @@ export function createAcpService(deps: AcpServiceDeps) {
       };
       const openConnection = async (warmEntry: ReturnType<typeof takeWarmWorker>): Promise<AcpClientConnection | null> => {
         const conn = warmEntry?.conn ?? connectAgent(agent, resolvedBinaryPath!, run.cwd, secrets);
+        if (!warmEntry && agent.id === 'claude-code') {
+          workerIdentities.set(conn, computeAcpAgentFingerprint(agent, resolvedBinaryPath!, []));
+        }
         const connRedact = (text: string) => conn.redact(text);
         redact = connRedact;
         conn.setHandlers({
@@ -2186,6 +2028,8 @@ export function createAcpService(deps: AcpServiceDeps) {
           } else {
             const created = await conn.newSession(run.cwd, undefined, mcpServers);
             run.acpSessionId = created.sessionId;
+            if (isRunStopped()) return null;
+            await conn.trySetInitialTitle(created.sessionId, options.initialTitle);
           }
           if (isRunStopped()) return null;
         } else {
@@ -2367,6 +2211,13 @@ export function createAcpService(deps: AcpServiceDeps) {
     if (!parentSessionId) {
       throw new AcpServiceError('ACP_SESSION_REQUIRED', 'Parent session identity is required.');
     }
+    const checkParent = () => {
+      if (disposed) throw new AcpServiceError('ACP_DISPOSED', 'ACP service has been disposed.');
+      if (closedParents.has(input.session as object)) {
+        throw new AcpServiceError('ACP_RUN_CANCELLED', 'The parent session closed before delegation started.');
+      }
+    };
+    checkParent();
     if (countActiveRuns() + reservedSlots >= maxConcurrent) {
       throw new AcpServiceError(
         'ACP_CONCURRENCY_LIMIT',
@@ -2381,9 +2232,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     let agent: AcpAgentConfig;
     try {
       const loaded = await store.load();
-      if (disposed) {
-        throw new AcpServiceError('ACP_DISPOSED', 'ACP service has been disposed.');
-      }
+      checkParent();
       if (!loaded.ok) {
         throw new AcpServiceError(loaded.code ?? 'ACP_STORE_CORRUPT', loaded.message ?? 'ACP store is unreadable.');
       }
@@ -2405,20 +2254,18 @@ export function createAcpService(deps: AcpServiceDeps) {
         );
       }
       await ensureDirectoryValid(realCwd);
+      checkParent();
       await resolveAgentSecretsOrThrow(agent);
-      if (disposed) {
-        throw new AcpServiceError('ACP_DISPOSED', 'ACP service has been disposed.');
-      }
+      checkParent();
 
       const detected = await resolveAcpBinary(agent.command, { agentId: agent.id });
+      checkParent();
       if (!detected.found || !detected.resolvedPath) {
         throw new AcpServiceError('ACP_BINARY_NOT_FOUND', `External ACP command "${agent.command}" was not found.`);
       }
 
       await ensureAppendRecord();
-      if (disposed) {
-        throw new AcpServiceError('ACP_DISPOSED', 'ACP service has been disposed.');
-      }
+      checkParent();
 
       const now = Date.now();
       const runId = `acp-${randomUUID().slice(0, 10)}`;
@@ -2483,6 +2330,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       mode: input.mode,
       model: input.model,
       configOptions,
+      initialTitle: input.title,
       isResume: false,
     }).catch((err) => {
       if (disposed || run.cancelling || run.status === 'stopped' || run.cancelEpoch !== startEpoch) {
@@ -3031,13 +2879,16 @@ export function createAcpService(deps: AcpServiceDeps) {
     return { ok: true };
   }
 
-  async function clearSession(sessionId: string): Promise<void> {
+  async function clearSession(sessionId: string, session?: unknown): Promise<void> {
+    if (session && typeof session === 'object') closedParents.add(session);
     const ops: Promise<unknown>[] = [];
     for (const run of runs.values()) {
       if (run.parentSessionId === sessionId) {
+        runs.delete(run.runId);
         ops.push(cancelRunInternal(run, '父会话已关闭'));
       }
     }
+    if (ops.length) scheduleStreamNotify(true);
     for (const [k, entry] of warmPool) {
       if (entry.parentSessionId === sessionId) {
         ops.push(evictWarmEntry(k));
@@ -3054,10 +2905,11 @@ export function createAcpService(deps: AcpServiceDeps) {
       clearTimeout(streamBroadcastTimer);
       streamBroadcastTimer = null;
     }
-    const ops: Promise<unknown>[] = [];
+    const ops: Promise<unknown>[] = [accounts.dispose()];
     for (const run of runs.values()) {
       ops.push(cancelRunInternal(run, '插件服务正在停止'));
     }
+    runs.clear();
     for (const { connection } of activeProbes) {
       if (connection) ops.push(connection.close().catch(() => undefined));
     }
@@ -3075,9 +2927,8 @@ export function createAcpService(deps: AcpServiceDeps) {
 
   async function* followRuns(signal?: AbortSignal): AsyncIterable<AcpRunsStreamFrame> {
     if (signal?.aborted || disposed) return;
-    yield buildFrame();
-
     let lastSentRev = globalRevision;
+    yield buildFrame();
     while (!signal?.aborted && !disposed) {
       if (globalRevision === lastSentRev) {
         await new Promise<void>((resolve) => {
@@ -3102,6 +2953,7 @@ export function createAcpService(deps: AcpServiceDeps) {
   return {
     store,
     catalog,
+    account: accounts.follow,
     saveAgent,
     deleteAgent,
     updateSettings,

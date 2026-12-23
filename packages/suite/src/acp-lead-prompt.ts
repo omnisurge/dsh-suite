@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
+import { additionBody, sdkSource } from './ptc-plus-sdk.js';
+import type { Context } from '@deepseek-ai/cordis';
 import { asObject } from './acp-shared.js';
 import type { AcpUsageInfo } from './acp-types.js';
 import {
+  DISCLOSURE_SECTION_NAME,
   MCP_DISCLOSURE_FOOTER_LINE,
   MCP_DISCLOSURE_HEADER_LINE,
   MCP_DISCLOSURE_INTRO_LINE,
@@ -42,6 +45,31 @@ export interface AcpBridgeCatalogSnapshot {
   readonly hostTools: readonly AcpBridgeToolDigestItem[];
   readonly downstreamServers: readonly AcpBridgeDownstreamDigestItem[];
   readonly activeNames: ReadonlySet<string>;
+}
+
+// Titles are external metadata. Never infer one from a prompt, inherited title, or cwd.
+export async function initialLeadTitle(ctx: Context, session: unknown, child: boolean): Promise<string | undefined> {
+  const own = asObject(session);
+  if (!own) return undefined;
+  if (child) {
+    // The establishing descriptor precedes the child's first turn. Read only the
+    // creation events after the seed, even for very large forks and reopened sessions.
+    const { inheritedEventCount: start, seq, readEvents } = own;
+    if (typeof start !== 'number' || typeof seq !== 'number' || typeof readEvents !== 'function') return undefined;
+    const events: readonly unknown[] = await readEvents.call(session, start, Math.min(seq, start + 16));
+    const descriptor = events.find(event => asObject(event)?.type === 'subagent/descriptor');
+    const label = asObject(asObject(descriptor)?.data)?.label;
+    return typeof label === 'string' ? label : undefined;
+  }
+
+  const titles = ctx.get('sessionTitle' as never) as { get(session: unknown): {
+    title: string; source: { kind: string }; eventSeq: number;
+  } | undefined } | undefined;
+  const snapshot = titles?.get(session);
+  // A fallback title is just the leading words of the human's first prompt.
+  if (!snapshot || !['user', 'provider'].includes(snapshot.source.kind)) return undefined;
+  if (typeof own.isOwnSeq === 'function' && !own.isOwnSeq.call(session, snapshot.eventSeq)) return undefined;
+  return snapshot.title;
 }
 
 /** The prompt assembler can supply an agent or its session as the scope. */
@@ -315,9 +343,72 @@ export function stripOfficialPtcAndDisclosureFromSystemPrompt(rawSystem: string,
   return text.replace(/\n{3,}/gu, '\n\n').trim();
 }
 
+// A PTC Plus addition has one content-addressed block. Never infer ownership from the
+// surrounding prose, a prefix alone, or a block also attributed to another contributor.
+function plusSdkBlocks(sections: readonly unknown[], content: readonly unknown[]): Set<number> {
+  const omit = new Set<number>();
+  const owners = new Map<number, number>();
+  const candidates: number[] = [];
+  for (const raw of sections) {
+    const section = asObject(raw);
+    if (!section) continue;
+    const {name, state, contentIndex, noticeIndex} = section;
+    const notices = Array.isArray(noticeIndex) ? noticeIndex : [];
+    for (const index of [contentIndex, ...notices]) {
+      if (typeof index === 'number') owners.set(index, (owners.get(index) ?? 0) + 1);
+    }
+    if (typeof name !== 'string' || !sdkSource(name)) continue;
+    const index = state === 'retired' ? notices[0] : contentIndex;
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) continue;
+    const block = asObject(content[index]);
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue;
+    if (state === 'retired' && notices.length === 1 && contentIndex === undefined &&
+        block.text === `The earlier instructions from ${name} no longer apply.`) candidates.push(index);
+    if (state !== 'active' || !additionBody(name,block.text)) continue;
+    if (noticeIndex === undefined) candidates.push(index);
+    else if (notices.length === 1 && notices[0] === index - 1 && index > 0) {
+      const notice = asObject(content[index-1]);
+      if (notice?.type === 'text' && notice.text === `The following replaces the earlier instructions from ${name}.` &&
+          !/^omnisurge:ptc-plus:sdk:[0-9a-f]{64}$/.test(name)) candidates.push(index-1,index);
+    }
+  }
+  for (const index of candidates) if (owners.get(index) === 1) omit.add(index);
+  return omit;
+}
+
+// A native section and its default replacement notice are one contribution. Leaving the
+// notice behind changes the ACP baseline even though the replacement itself was stripped.
+function systemMessageText(message: Record<string, unknown>): string {
+  const { content } = message;
+  if (typeof content === 'string') return content;
+  const source = asObject(message.source);
+  if (source?.kind !== 'system-prompt' || source.complete || !Array.isArray(source.sections) || !Array.isArray(content)) {
+    return extractTextFromParts(content);
+  }
+  const omit = plusSdkBlocks(source.sections, content);
+  for (const item of source.sections) {
+    if (source.reset) break;
+    const section = asObject(item);
+    if (section?.state !== 'active' || !Array.isArray(section.noticeIndex) || section.noticeIndex.length !== 1) continue;
+    const { name, contentIndex } = section;
+    if (name !== 'tools:sdk' && name !== DISCLOSURE_SECTION_NAME) continue;
+    const [index] = section.noticeIndex;
+    if (!Number.isInteger(index) || index < 0 || typeof contentIndex !== 'number' || contentIndex !== index + 1) continue;
+    const notice = asObject(content[index]);
+    const body = asObject(content[contentIndex]);
+    if (notice?.type !== 'text' || notice.text !== `The following replaces the earlier instructions from ${name}.`) continue;
+    const header = name === 'tools:sdk' ? PTC_SDK_SECTION_HEADER : MCP_DISCLOSURE_HEADER_LINE;
+    if (body?.type !== 'text' || typeof body.text !== 'string' || !body.text.startsWith(header + '\n')) continue;
+    if (stripOfficialPtcAndDisclosureFromSystemPrompt(body.text)) continue;
+    omit.add(index);
+    // Keep L0 in place for purpose extraction in message order.
+    if (name === 'tools:sdk') omit.add(contentIndex);
+  }
+  return extractTextFromParts(omit.size ? content.filter((_, i) => !omit.has(i)) : content);
+}
+
 export function collectCleanedSystemText(system: string | undefined, messages: readonly Record<string, unknown>[], purposes: Map<string, string>): string {
-  const texts = messages.filter((message) => message.role === 'system').map((message) =>
-    typeof message.content === 'string' ? message.content : extractTextFromParts(message.content));
+  const texts = messages.filter((message) => message.role === 'system').map(systemMessageText);
   if (system) texts.unshift(system);
   return texts.map((text) => stripOfficialPtcAndDisclosureFromSystemPrompt(text, purposes)).filter(Boolean).join('\n\n');
 }

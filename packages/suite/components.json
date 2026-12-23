@@ -100,31 +100,20 @@
     "export": "./effort-slider"
   },
   {
+    "id": "model-plus",
+    "source": "packages/suite/src/model-plus",
+    "rowId": "omnisurge-model-plus",
+    "display": {"en": "Model Plus", "zh": "模型 Plus"},
+    "runtime": {"service": "omnisurgeModelPlus", "versionField": "version", "dispatch": null},
+    "export": "./model-plus"
+  },
+  {
     "id": "appearance",
     "source": "packages/suite/src/appearance",
     "rowId": "omnisurge-appearance",
     "display": {"en": "Appearance & theme", "zh": "外观与主题"},
     "runtime": {"service": "omnisurgeAppearance", "versionField": "version", "dispatch": null},
     "export": "./appearance"
-  },
-  {
-    "id": "compaction-budget",
-    "source": "packages/suite/src",
-    "rowId": "omnisurge-compaction-budget",
-    "display": {
-      "en": "Compaction budget",
-      "zh": "压缩摘要预算"
-    },
-    "runtime": {
-      "service": "omnisurgeCompactionBudgetStatus",
-      "versionField": "version",
-      "dispatch": null
-    },
-    "export": "./compaction-budget",
-    "effect": {
-      "service": "omnisurgeCompactionBudgetStatus",
-      "method": "snapshot"
-    }
   },
   {
     "id": "omnidesign",
@@ -134,5 +123,13 @@
     "defaultEnabled": false,
     "runtime": {"service": "omnisurgeDesignOwner", "versionField": "version", "dispatch": null},
     "export": "./omnidesign"
+  },
+  {
+    "id": "ptc-plus",
+    "rowId": "preset-ptc-plus",
+    "source": "packages/suite/src",
+    "display": {"en": "PTC Plus", "zh": "PTC Plus"},
+    "runtime": {"service": "omnisurgePtcPlus", "versionField": "version", "dispatch": null},
+    "export": "./ptc-plus"
   }
 ]

@@ -24,6 +24,13 @@ export const GROUP={
   'connectors/locale.js':'client',
   'connectors/detail-view.js':'client',
   'connectors/client.js':'client',
+  'model-plus/client.js':'client',
+  'model-plus/classification.js':'client',
+  'model-plus/classification-wire.js':'client',
+  'model-plus/classification-locale.js':'client',
+  'model-plus/locale.js':'client',
+  'model-plus/reference.js':'client',
+  'model-plus/reference-locale.js':'client',
   'connectors/model.js':'shared',
   'connector-templates.ts':'shared',
   'connector-templates-store.ts':'host',
@@ -35,6 +42,7 @@ export const GROUP={
   'acp/locale.js':'client',
   'acp/task-card-node.js':'client',
   'acp/settings-card.js':'client',
+  'acp/account.js':'client',
   'acp/lead-ui.js':'client',
   'acp/client.js':'client',
   'appearance/locale.js':'client',
@@ -43,12 +51,10 @@ export const GROUP={
   'teams/notes-editor.js':'client',
   'teams/notes-approval.js':'client',
   'shared/approval-composer.js':'client',
-  'compaction-budget/client.js':'client',
   'development.ts':'host',
   'manager.ts':'host',
   'omnidesign.ts':'host',
   'omnidesign-host.d.ts':'host',
-  'compaction-budget-settings.ts':'host',
   // ADR-036：OCR 设置卡（配置面）。Client 侧只用官方 remote 与库组件，不碰 node:*。
   'ocr/client.js':'client',
   // ADR-086：文档解析设置卡。Client 只走官方 remote 与库组件，不碰 node:*。
@@ -61,6 +67,8 @@ export const GROUP={
   'effort-slider/client/slot-host.ts':'client',
   'effort-slider/client/styles.ts':'client',
   'effort-slider/client/assets.ts':'client',
+  // ADR-169：持续质量模式的 ∞ 入口（Client 面）。
+  'effort-slider/client/continuous-quality.tsx':'client',
 
   // ADR-047 D3 / ADR-079: a pure Client/Host shared decision helper. Kept as .mjs so the Node
   // regression test and the Client esbuild bundle execute the exact same bytes.
@@ -118,6 +126,16 @@ export const GROUP={
   'document-parse-presence.ts':'host',
   'multimodal.ts':'host',
   'effort-slider.ts':'host',
+  'model-plus.ts':'host',
+  'model-classification.ts':'host',
+  'model-classification-store.ts':'host',
+  'model-advice.ts':'host',
+  'model-discovery.ts':'host',
+  'model-quota.ts':'host',
+  'model-reference.ts':'host',
+  'model-upstream.ts':'host',
+  'model-public-catalog.ts':'host',
+  'model-fill.ts':'host',
   // 只有类型与联合，无副作用、无 node:*：Client 与 Host 共用。
   'document-parse-types.ts':'shared',
   'ocr-types.ts':'shared',
@@ -132,15 +150,17 @@ export const GROUP={
 
   'skills-mcp.ts':'host',
   'agent-teams.ts':'host',
+  'task-context.ts':'host',
+  // ADR-169：持续质量模式的纯规则（提示段文本 / 推理强度比较）。
+  'continuous-quality.ts':'host',
+  'continuous-quality-store.ts':'host',
+  'continuous-quality-gate.ts':'host',
   'components.ts':'host',
   'config.ts':'host',
-  // ADR-058 / ADR-054：极限模式的判定与团队诊断都是纯 Host 读逻辑（无 node:*、无 Client 依赖），
-  // 但它们的 Remote 边界类型在 types.ts 里，跨线缆时才类型化。
-  'limit-mode.ts':'host',
   // ADR-097：团队模式的行发现与提示词决定是 Host-only 纯规则；Client 只经由 Remote 读状态/保存。
   'team-mode.ts':'host',
   // profile patch 的读写是 Host-only（node:fs + yaml），与 MCP 行的 patch 写入器同一条纪律。
-  // ADR-093：团队成员卡退役后，这条自定义行的唯一 Host 读入口（极限模式配置）。
+  // ADR-093/169：团队成员卡与极限模式卡退役后，这条行的 Host 读入口只剩行生命周期。
   'agent-teams-row.ts':'shared',
   // ADR-094：官方 MCP manager 的 Host 适配层（Settings 修订栅栏 + 状态映射），只被 host 使用。
   'mcp-managed.ts':'host',
@@ -152,6 +172,10 @@ export const GROUP={
   'ssh-prompt.ts':'host',
   'ssh-store.ts':'host',
   // ADR-130: PTC tools:sdk lossless deduplication on Host system-prompt/assemble waterfall.
+  'ptc-plus.ts':'host',
+  'ptc-plus-budget.ts':'host',
+  'ptc-plus-guard.ts':'host',
+  'ptc-plus-sdk.ts':'host',
   'ptc-sdk-dedup.ts':'host',
   'ssh-transport.ts':'host',
   'ssh-service.ts':'host',
@@ -168,8 +192,13 @@ export const GROUP={
   'acp-mcp-bridge.ts':'host',
   'acp-permission.ts':'host',
   'acp-shared.ts':'host',
+  'acp-account.ts':'host',
+  'acp-account-wire.ts':'host',
+  'acp-account-cli.ts':'host',
+  'acp-runtime.ts':'host',
   'acp-service.ts':'host',
   'acp-lead-service.ts':'host',
+  'acp-context-pressure.ts':'host',
   'acp-lead-markdown.ts':'host',
   'acp-lead-prompt.ts':'host',
   'acp-lead-pool.ts':'host',
@@ -195,12 +224,7 @@ export const GROUP={
   'search/setup.ts':'host',
   'search/skill.ts':'host',
   'searxng.ts':'host',
-  // ADR-099/100/128: retired guard, optional single-owner summary delegation, and Basic small-window tuning are Host-only.
-  'compaction-basic-tuning.ts':'host',
-  'compaction-budget.ts':'host',
-  'compaction-budget-core.ts':'host',
-  'compaction-budget-provenance.ts':'host',
-  'compaction-budget-status.ts':'shared',
+  // ADR-113/170: inert compatibility export only.
   'compaction-guard.ts':'host',
   'tar.ts':'host',
   'tool-catalog.ts':'host',

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Badge, Button, ChatTaskCard } from '@omnisurge/dsh-ui';
-import { ACP_MAX_OUTPUT_CHARS } from '../acp-types.js';
+import { ACP_MAX_OUTPUT_CHARS, ACP_MAX_STEPS } from '../acp-types.js';
 import { DiagnosticDisclosure } from '../shared/DiagnosticDisclosure.js';
 import { fillTemplate } from '../shared/client-copy.js';
 import { unwrapRemoteResult } from '../shared/client-remote.js';
@@ -42,6 +42,10 @@ function formatDisplayOutputTail(raw, truncated) {
     return raw.slice(nl + 1);
   }
   return raw;
+}
+
+function normalizeStepCountValue(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 function statusLabelOf(t, status) {
@@ -126,6 +130,7 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
           : null,
         summary: leadView.summary || durable?.summary || '',
         steps: Array.isArray(leadView.steps) && leadView.steps.length > 0 ? leadView.steps : (durable?.steps ?? []),
+        stepCount: normalizeStepCountValue(leadView.stepCount) ?? durable?.stepCount,
         plan: Array.isArray(leadView.plan) && leadView.plan.length > 0 ? leadView.plan : durable?.plan,
         errorCode: leadView.errorCode ?? durable?.errorCode,
         errorMessage: leadView.errorMessage ?? durable?.errorMessage,
@@ -443,30 +448,56 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
       }
     : undefined;
 
+  const reportedStepCount = normalizeStepCountValue(merged.stepCount);
+  const stepTotal = reportedStepCount !== undefined
+    ? Math.max(reportedStepCount, steps.length)
+    : (steps.length < ACP_MAX_STEPS ? steps.length : undefined);
+  const stepCountTruncated = stepTotal !== undefined && stepTotal > steps.length;
+  const stepCountText = stepCountTruncated
+    ? fillTemplate(t('stepCountTruncated'), { total: String(stepTotal), shown: String(steps.length) })
+    : stepTotal !== undefined
+      ? fillTemplate(t('stepCount'), { count: String(stepTotal) })
+      : steps.length > 0
+        ? fillTemplate(t('stepCountRecent'), { count: String(steps.length) })
+        : undefined;
+  const hasDualDetailViews = !isLeadRun && steps.length > 0 && displayOutput !== '';
+  const compactTurnCount = String(merged.turnCount || 1);
+  const compactLeadMetaText = stepTotal === undefined
+    ? fillTemplate(t('leadCompactMetaRecent'), { count: compactTurnCount, steps: String(steps.length) })
+    : stepCountTruncated
+      ? fillTemplate(t('leadCompactMetaTruncated'), {
+          count: compactTurnCount,
+          total: String(stepTotal),
+          shown: String(steps.length),
+        })
+      : fillTemplate(t('leadCompactMeta'), { count: compactTurnCount, steps: String(stepTotal) });
+
+  const compactLead = isLeadRun && status === 'done';
   return h(ChatTaskCard, {
     appearance,
-    className: isLeadRun && status === 'done' ? 'omni-ui-chatTaskCard--leadCompact' : undefined,
+    className: compactLead ? 'omni-ui-chatTaskCard--leadCompact' : undefined,
     state: status,
     waitingKind: status === 'waiting' ? (merged.waitingKind ?? (pending?.hardguard ? 'hardguard' : 'manual')) : undefined,
     defaultExpanded: status === 'error',
     emblem: resolvedEmblem.content,
     emblemTone: resolvedEmblem.tone,
-    title: isLeadRun && status === 'done'
+    title: compactLead
       ? fillTemplate(t('leadProcessTitle'), { name: merged.agentName || 'ACP' })
       : (merged.agentName || 'ACP'),
     subtitle: isLeadRun ? '' : (merged.title || ''),
     statusLabel: statusLabelOf(t, status),
-    meta: isLeadRun && status === 'done'
-      ? fillTemplate(t('leadCompactMeta'), { count: String(merged.turnCount || 1), steps: String(steps.length) })
-      : fillTemplate(t('turnMeta'), { count: String(merged.turnCount || 1) }),
+    meta: compactLead
+      ? compactLeadMetaText
+      : fillTemplate(t('turnMeta'), { count: compactTurnCount }),
     expandLabel: t('expandDetails'),
     collapseLabel: t('collapseDetails'),
     stopControl,
     progressLabel: t('expandDetails'),
-    summary: isLeadRun && status === 'done' ? '' : displaySummary,
-    summaryMuted: isLeadRun && status === 'done' ? undefined : summaryMuted,
-    stepCount: fillTemplate(t('stepCount'), { count: String(steps.length) }),
+    summary: compactLead ? '' : displaySummary,
+    summaryMuted: compactLead ? undefined : summaryMuted,
+    stepCount: compactLead ? undefined : stepCountText,
     approval: approvalProp,
+    stepsMeta: !compactLead && !hasDualDetailViews && stepCountTruncated ? stepCountText : undefined,
     stepsTitle: t('stepsTitle'),
     steps: displaySteps,
     outputTitle: isLeadRun ? undefined : t('outputTitle'),

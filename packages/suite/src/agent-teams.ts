@@ -1,36 +1,28 @@
 import type {Context} from '@deepseek-ai/cordis';
-import {Remote,TypertRemoteService} from '@deepseek-ai/dsh-typert-protocol';
 import z from '@deepseek-ai/schemastery';
-// 同一份 JSON 声明（与 limit-mode.ts 共用），不再有两处常量。
-import limits from './limits.json' with {type:'json'};
-import {agentTeamsRowOf} from './agent-teams-row.js';
+import {Remote,TypertRemoteService} from '@deepseek-ai/dsh-typert-protocol';
 import {ENVIRONMENT_NOTES_ORDER,ENVIRONMENT_NOTES_SECTION,attachEnvironmentNoteSshLinks,deleteEnvironmentNote,notesPathOf,notesSectionTextSync,parseEnvironmentNotes,previewEnvironmentNoteDelete,previewEnvironmentNoteWrite,readEnvironmentNotesEntries,readNotes,upsertEnvironmentNote,writeNotes} from './environment-notes.js';
-import {LIMIT_MODE_ORDER,LIMIT_MODE_SECTION,firstReadableSelection,limitModeSectionText,matchesLimitModels,normalizeLimitMode,selectionOf} from './limit-mode.js';
-import type {LimitModeConfig} from './limit-mode.js';
+import {CONTINUOUS_QUALITY_ORDER,CONTINUOUS_QUALITY_SECTION,continuousQualitySectionText,effortRankOf,highestEffortId} from './continuous-quality.js';
+import {ContinuousQualityGate} from './continuous-quality-gate.js';
+import {qualityKey,readQuality,writeQuality} from './continuous-quality-store.js';
+import type {ContinuousQualityRecord} from './continuous-quality.js';
 import type {SshService} from './ssh-service.js';
 import {TEAM_MODE_ORDER,TEAM_MODE_SECTION,officialAgentTeamEntryOf,teamModeSectionText} from './team-mode.js';
 import type {AgentTeamEntryLike} from './team-mode.js';
 import {registerEnvironmentTool} from './tool.js';
-import type {EnvironmentNoteDraft,EnvironmentNoteReadEntry,EnvironmentNoteReadFilter,EnvironmentNoteReadResult,EnvironmentNoteRememberResult,EnvironmentNoteSshOption,EnvironmentNotesStatePayload,LimitModeStatus,TeamModeStatus} from './types.js';
+import type {ContinuousQualityStatus,EnvironmentNoteDraft,EnvironmentNoteReadEntry,EnvironmentNoteReadFilter,EnvironmentNoteReadResult,EnvironmentNoteRememberResult,EnvironmentNoteSshOption,EnvironmentNotesStatePayload,TeamModeStatus} from './types.js';
 
-/** 卡片自己的行（ADR-060 D1 / ADR-062 / ADR-151）：这张设置卡编辑的事实（极限模式）就住在这行的配置里，
- * 并且极限模式、团队模式与环境笔记的运行时业务也归属这一个独立 Host 插件。 */
+/** 卡片自己的行（ADR-060 D1 / ADR-062 / ADR-151）：团队模式与环境笔记的运行时业务归属这一个独立 Host 插件。
+ * ADR-169：极限模式已退役，本行不再带 limitMode 配置字段。 */
 export const name='omnisurge-agent-teams';
 export const inject=['tools'];
-/** 默认值与运行期权威（limit-mode.ts 的 normalizeLimitMode）必须一致；两侧一致性由 test/agent-teams-row.test.mjs 断言，不靠注释。 */
-export const LimitMode=z.object({
- enabled:z.boolean().default(false).description('Inject the user-authored prompt section when the current model matches.'),
- models:z.array(z.string()).default([...limits.defaultModels]).max(limits.maxModels).description('Model id patterns (case-insensitive substring); an empty list never matches.'),
- text:z.string().default(limits.extremePromptText).max(limits.maxText).description('Built-in prompt text for extreme mode (not user-editable in the card; shipped constant).'),
-});
+
+/** ADR-169：极限模式退役后本行没有用户可见配置，但两张设置卡的生命周期必须跟随 Host 行。
+ * 官方的 SettingsService 只服务带 schema 的命名空间；这个 volatile 标记只负责把命名空间留在
+ * describe 里，从不读取/写入用户配置，也不作为产品状态。 */
 export const Config=z.object({
- // volatile() 不是装饰：官方 settings.describe() 对每个 entry 调 volatileForm(schema)，返回 undefined 的命名空间
- // 整条不进 describe 镜像——不标 volatile，这张卡的命名空间永远不会被服务，configForms.mutate 也会抛
- // "has no volatile fields"，卡在真机上根本不存在。它同时是「改完不用重启」的机制：loader 的 _commitVolatile
- // 只在 volatile 字段变化时把新值提交进运行中的引用（cordis-plugin-loader），普通字段变化才重启 fiber。
- limitMode:LimitMode.description('Extreme mode: one user-authored system-prompt section, only for matching models (off by default).').volatile(),
+ rowLifecycle:z.boolean().default(false).description('Internal row lifecycle marker; never a user preference (ADR-169).').volatile(),
 });
-export type AgentTeamsConfig={limitMode?:unknown};
 
 interface ConfigEditorEntryLike{options?:{id?:unknown;name?:unknown;config?:unknown;};}
 interface ConfigEditorConfigurationLike{entry?:ConfigEditorEntryLike;inherited?:Record<string,unknown>;override?:Record<string,unknown>;}
@@ -41,27 +33,53 @@ interface ConfigEditorLike{
 }
 
 declare module '@deepseek-ai/cordis' {interface Context {omnisurgeAgentTeams:AgentTeamsHost;}}
-export function apply(ctx:Context,config?:AgentTeamsConfig){new AgentTeamsHost(ctx,config);}
+export function apply(ctx:Context){new AgentTeamsHost(ctx);}
 
 export class AgentTeamsHost extends TypertRemoteService {
  readonly version:string='__OMNISURGE_PACKAGE_VERSION__';
- /** ADR-058：极限模式的配置快照读取器。volatile 配置每一步重读，不在构造时冻结。 */
- private readonly limitModeConfig:()=>LimitModeConfig;
+ /** ADR-169：持续质量模式的 per-session 记录（sessionId → record）。 */
+ private readonly continuousQuality=new Map<string,ContinuousQualityRecord>();
+  /** 同一会话的开关串行执行：两次点击不会交错写 effort/team，也不会用旧快照覆盖新选择。 */
+  private readonly continuousQualityQueue=new Map<string,Promise<unknown>>();
+  /** ADR-169 第二批：Goal 完成后的独立只读盲审门。 */
+  private readonly continuousQualityGate:ContinuousQualityGate;
+  private readonly qualityListeners=new Set<(id:string)=>void>();
+  private readonly qualityLifetime=new AbortController();
  /** ADR-151: optional SSH service provided by `@omnisurge/dsh-suite/ssh` for environment note links. */
  private sshServiceRef:SshService|null=null;
 
- constructor(ctx:Context,config?:AgentTeamsConfig){
+ constructor(ctx:Context){
   super(ctx,'omnisurgeAgentTeams');
+  ctx.effect(()=>()=>{
+   this.qualityLifetime.abort();
+   for(const id of this.continuousQuality.keys())this.releaseQuality(id);
+  },'omnisurge: close continuous quality streams');
+  ctx.on('session/disposed' as never,(session:unknown)=>{
+   const id=(session as {id?:unknown})?.id;
+   if(typeof id==='string')this.releaseQuality(id);
+  });
+  this.continuousQualityGate=new ContinuousQualityGate({
+   lookup:name=>this.lookup(name),
+   continuousQuality:this.continuousQuality,
+   setContinuousQuality:(sessionId,enabled)=>this.setContinuousQuality(sessionId,enabled),
+   persist:(id:string)=>this.saveQuality(id),
+  });
+  ctx.effect(()=>{
+   const on=(ctx as unknown as {on:(event:string,handler:(payload:unknown)=>void)=>() => void}).on;
+   const off=on.call(ctx,'goal/changed',payload=>{
+    const agent=(payload as {agent?:{id?:string}})?.agent;
+    if(typeof agent?.id==='string')this.loadQuality(agent.id,agent);
+    void this.continuousQualityGate.goalChanged(payload);
+   });
+   return ()=>{if(typeof off==='function')off();else if(off&&typeof (off as {dispose?:()=>void}).dispose==='function')(off as {dispose:()=>void}).dispose();};
+  },'omnisurge:continuous-quality-gate');
   ctx.inject(['omnisurgeSsh' as never],scope=>{
    const host=scope.get('omnisurgeSsh' as never) as {sshService?:SshService}|undefined;
    const svc=host?.sshService??null;
    this.sshServiceRef=svc;
    return ()=>{if(this.sshServiceRef===svc)this.sshServiceRef=null;};
   });
-  // ADR-062 / ADR-151：优先读本行接收到的 volatile config（_commitVolatile 原地更新无需重启），
-  // 若测试直接 new AgentTeamsHost(ctx) 未传 config，则回退读取 loader 中的 agent-teams 行配置。
-  this.limitModeConfig=()=>normalizeLimitMode(config?.limitMode!==undefined?config.limitMode:this.agentTeamsRow()?.config.limitMode);
-  this.registerLimitModeSection(ctx);
+  this.registerContinuousQualitySection(ctx);
   this.registerEnvironmentNotesSection(ctx);
   this.registerTeamModeSection(ctx);
   // ADR-065 / ADR-119 / ADR-129：让 lead 把任务中学到的环境/基础设施事实记进环境笔记（结构化、非秘；秘值只写引用），并支持按需读取与写前预检。
@@ -190,37 +208,257 @@ export class AgentTeamsHost extends TypertRemoteService {
   return next;
  }
 
- @Remote
- async limitModeStatus():Promise<LimitModeStatus>{
-  const config=this.limitModeConfig();
-  const prompt=this.lookup('systemPrompt');
-  const available=prompt!==undefined&&prompt!==null;
-  const agents=this.lookup('agents') as {list?:()=>unknown[]}|undefined;
-  // ADR-069 D2 (0.2.2-3): reading only list[0] printed "model unknown" on a real profile whose first
-  // agent had no selection yet, and the page turned that into a false "current model does not match".
-  // The traversal lives in limit-mode.ts so the rule is unit-tested, not restated here.
-  const selection=firstReadableSelection({get:(name:string)=>this.lookup(name)},agents);
-  return {available,code:available?null:'LIMIT_MODE_UNAVAILABLE',enabled:config.enabled,models:config.models,textLength:config.text.trim().length,text:config.text,selection,matched:matchesLimitModels(config.models,selection)};
+ private readonly qualityLoaded=new Map<string,{dir:string;key:string}>();
+ private readonly qualityStorageErrors=new Set<string>();
+
+ private releaseQuality(id:string):void{
+  const record=this.continuousQuality.get(id);
+  this.continuousQuality.delete(id);
+  this.qualityLoaded.delete(id);
+  this.qualityStorageErrors.delete(id);
+  this.continuousQualityGate?.release(id);
+  record?.reviewAbort?.();
  }
 
- private registerLimitModeSection(ctx:Context):void{
+ private loadQuality(id:string,agent:unknown):void{
+  if(!this.qualityLoaded||this.qualityLifetime.signal.aborted)return;
+  const dir=this.profileDir();
+  const key=qualityKey(id,agent);
+  const previous=this.qualityLoaded.get(id);
+  if(previous && previous.dir===dir && previous.key===key)return;
+  if(previous)this.releaseQuality(id);
+  if(!dir||!key)return;
+  this.qualityLoaded.set(id,{dir,key});
+  try{
+   const saved=readQuality(dir,key);
+   if(saved){
+    this.continuousQuality.set(id,saved);
+    if(saved.enabled)this.continuousQualityGate.prepare(agent,saved);
+   }
+  }catch{
+   this.qualityStorageErrors.add(id);
+   this.ctx.logger?.warn?.('SUITE_CONTINUOUS_QUALITY_READ_FAILED');
+  }
+ }
+
+ private saveQuality(id:string):void{
+  const target=this.qualityLoaded?.get(id);
+  if(this.qualityLifetime.signal.aborted)return;
+  if(!target){if(this.continuousQuality.has(id))this.qualityStorageErrors?.add(id);return;}
+  try{
+   writeQuality(target.dir,target.key,this.continuousQuality.get(id));
+   this.qualityStorageErrors.delete(id);
+  }catch{
+   this.qualityStorageErrors.add(id);
+   this.ctx.logger?.warn?.('SUITE_CONTINUOUS_QUALITY_WRITE_FAILED');
+  }
+ }
+
+ /** ADR-169：持续质量模式（替代极限模式）的 Remote 状态与开关。 */
+ @Remote
+ async continuousQualityStatus(sessionId:string):Promise<ContinuousQualityStatus>{
+  const agent=this.continuousQualityAgent(sessionId);
+  if(agent===undefined)return {available:false,code:'CONTINUOUS_QUALITY_NO_SESSION',enabled:false};
+  this.loadQuality(sessionId,agent);
+  const record=this.continuousQuality.get(sessionId);
+  const enabled=record?.enabled===true;
+  if(this.qualityStorageErrors?.has(sessionId))return {available:true,enabled,code:'CONTINUOUS_QUALITY_STORAGE_FAILED'};
+  // 关闭时 Team flush 未确认的 record 要一直带着提示码，菜单重读不能丢。
+  const code=!enabled&&record?.teamOwned===true?'CONTINUOUS_QUALITY_TEAM_RESTORE_UNCONFIRMED':null;
+  return {available:true,code,enabled};
+ }
+
+ @Remote({mode:'stream'})
+ async *followContinuousQuality(sessionId:string,signal?:AbortSignal):AsyncIterable<ContinuousQualityStatus>{
+  const lifetime=this.qualityLifetime.signal;
+  const stop=signal?AbortSignal.any([signal,lifetime]):lifetime;
+  if(stop.aborted)return;
+  let dirty=true;
+  let wake:(()=>void)|undefined;
+  const changed=(id:string)=>{if(id===sessionId){dirty=true;wake?.();}};
+  const release=()=>{this.qualityListeners.delete(changed);wake?.();};
+  this.qualityListeners.add(changed);
+  stop.addEventListener('abort',release,{once:true});
+  try{
+   while(!stop.aborted){
+    if(!dirty)await new Promise<void>(resolve=>{wake=resolve;});
+    if(stop.aborted)return;
+    wake=undefined;
+    dirty=false;
+    const status=await this.continuousQualityStatus(sessionId);
+    if(!stop.aborted)yield status;
+   }
+  }finally{release();stop.removeEventListener('abort',release);}
+ }
+
+ @Remote
+ async setContinuousQuality(sessionId:string,enabled:boolean):Promise<ContinuousQualityStatus>{
+  const previous=this.continuousQualityQueue.get(sessionId)??Promise.resolve();
+  const run=previous.then(()=>this.applyContinuousQuality(sessionId,enabled),()=>this.applyContinuousQuality(sessionId,enabled)).then(status=>{
+   if(status.available){
+    this.saveQuality(sessionId);
+    if(this.qualityStorageErrors?.has(sessionId))status={...status,code:'CONTINUOUS_QUALITY_STORAGE_FAILED'};
+   }
+   for(const notify of this.qualityListeners)notify(sessionId);
+   return status;
+  });
+  const tracked:Promise<unknown>=run.finally(()=>{if(this.continuousQualityQueue.get(sessionId)===tracked)this.continuousQualityQueue.delete(sessionId);});
+  this.continuousQualityQueue.set(sessionId,tracked);
+  return tracked as Promise<ContinuousQualityStatus>;
+ }
+
+ private async applyContinuousQuality(sessionId:string,enabled:boolean):Promise<ContinuousQualityStatus>{
+  const agent=this.continuousQualityAgent(sessionId);
+  if(agent===undefined)return {available:false,code:'CONTINUOUS_QUALITY_NO_SESSION',enabled:false};
+  this.loadQuality(sessionId,agent);
+  if(enabled===true){
+    const previous=this.continuousQuality.get(sessionId);
+    // 上一次关闭若 Team flush 未确认，旧 record 只是待恢复标记；重开必须换新 record，
+    // 否则旧 reviewer 回包仍能通过 record 身份校验。
+    const record:ContinuousQualityRecord=previous?.enabled===true?previous:{enabled:true,...(previous?.teamOwned===true?{teamOwned:true}:{})};
+    record.enabled=true;
+    this.continuousQuality.set(sessionId,record);
+    this.continuousQualityGate?.prepare(agent,record);
+    await this.raiseContinuousQualityEffort(agent,record);
+    if(this.continuousQuality.get(sessionId)!==record||this.qualityLifetime.signal.aborted)return {available:false,enabled:false,code:'CONTINUOUS_QUALITY_NO_SESSION'};
+    await this.enableContinuousQualityTeam(agent,record);
+   return {available:true,code:null,enabled:true};
+  }
+  const record=this.continuousQuality.get(sessionId);
+  if(record===undefined)return {available:true,code:null,enabled:false};
+  record.enabled=false;
+  this.continuousQualityGate?.release(sessionId);
+  record.reviewing=false;
+  try{record.reviewAbort?.();}catch{}
+  delete record.reviewAbort;
+  this.saveQuality(sessionId);
+  await this.restoreContinuousQualityEffort(agent,record);
+  if(this.continuousQuality.get(sessionId)!==record)return {available:false,code:'CONTINUOUS_QUALITY_NO_SESSION',enabled:false};
+  if(!await this.restoreContinuousQualityTeam(agent,record)){
+   return {available:true,code:'CONTINUOUS_QUALITY_TEAM_RESTORE_UNCONFIRMED',enabled:false};
+  }
+  if(this.continuousQuality.get(sessionId)===record)this.continuousQuality.delete(sessionId);
+  return {available:true,code:null,enabled:false};
+ }
+
+ private continuousQualityAgent(sessionId:string):unknown{
+  const agents=this.lookup('agents') as {get?:(id:string)=>unknown}|undefined;
+  if(typeof agents?.get!=='function')return undefined;
+  try{return agents.get(sessionId);}catch{return undefined;}
+ }
+
+ /** ADR-169 D4.2：把本会话的 reasoning effort 抬到该模型支持的最高档，原档位记在 record 里以便关闭还原。 */
+ private async raiseContinuousQualityEffort(agent:unknown,record:ContinuousQualityRecord):Promise<void>{
+  if(record.effortRestore!==undefined)return;
+  try{
+    const model=(agent as {model?:{current?:()=>unknown;select?:(selection:unknown)=>void}}).model;
+   if(typeof model?.current!=='function'||typeof model?.select!=='function'){
+    this.ctx.logger?.warn?.('SUITE_CONTINUOUS_QUALITY_EFFORT_UNAVAILABLE',{message:'agent.model.current/select is not available'});
+    return;
+   }
+   const current=model.current() as {provider?:unknown;model?:unknown;reasoningEffort?:unknown}|undefined;
+   if(current===undefined||typeof current.provider!=='string'||typeof current.model!=='string')return;
+    const llm=this.lookup('llm') as {resolveModelInfo?:(provider:string,model:string)=>Promise<unknown>}|undefined;
+   if(typeof llm?.resolveModelInfo!=='function'){
+    this.ctx.logger?.warn?.('SUITE_CONTINUOUS_QUALITY_EFFORT_UNAVAILABLE',{message:'llm.resolveModelInfo is not available'});
+    return;
+   }
+   const info=await llm.resolveModelInfo(current.provider,current.model) as {reasoning?:{efforts?:unknown}}|undefined;
+   // await 期间用户可能换了模型或档位：只有仍是发起时那一次选择才写回，否则闭嘴让位。
+   const after=model.current() as {provider?:unknown;model?:unknown;reasoningEffort?:unknown}|undefined;
+   if(after===undefined||after.provider!==current.provider||after.model!==current.model)return;
+   if((typeof after.reasoningEffort==='string'?after.reasoningEffort:null)!==(typeof current.reasoningEffort==='string'?current.reasoningEffort:null))return;
+   const target=highestEffortId(info?.reasoning?.efforts);
+   if(target===null)return;
+   const currentEffort=typeof current.reasoningEffort==='string'?current.reasoningEffort:null;
+   if(effortRankOf(target)<=effortRankOf(currentEffort))return;
+   await model.select({provider:current.provider,model:current.model,reasoningEffort:target});
+   record.effortRestore={provider:current.provider,model:current.model,previousEffort:currentEffort,target};
+  }catch(error){
+   this.ctx.logger?.warn?.('SUITE_CONTINUOUS_QUALITY_EFFORT_SKIPPED',{message:String((error as Error)?.message??error)});
+  }
+ }
+
+ private async restoreContinuousQualityEffort(agent:unknown,record:ContinuousQualityRecord):Promise<void>{
+   const saved=record.effortRestore;
+   if(saved===undefined)return;
+   record.effortRestore=undefined;
+  try{
+    const model=(agent as {model?:{current?:()=>unknown;select?:(selection:unknown)=>void}}).model;
+   if(typeof model?.current!=='function'||typeof model?.select!=='function'){
+    this.ctx.logger?.warn?.('SUITE_CONTINUOUS_QUALITY_EFFORT_RESTORE_UNAVAILABLE',{message:'agent.model.current/select is not available'});
+    return;
+   }
+   const current=model.current() as {provider?:unknown;model?:unknown;reasoningEffort?:unknown}|undefined;
+   // 用户期间动过模型或档位：不覆盖用户的新选择。
+   if(current===undefined||current.provider!==saved.provider||current.model!==saved.model||current.reasoningEffort!==saved.target)return;
+    const next:Record<string,unknown>={provider:saved.provider,model:saved.model};
+    if(saved.previousEffort!==null)next.reasoningEffort=saved.previousEffort;
+    await model.select(next);
+  }catch(error){
+   this.ctx.logger?.warn?.('SUITE_CONTINUOUS_QUALITY_EFFORT_RESTORE_SKIPPED',{message:String((error as Error)?.message??error)});
+  }
+ }
+
+ /** ADR-169 D4.3：本会话开 Agent Teams；只在原先是关的时候记 teamOwned，关闭时只关自己开的。 */
+ private async enableContinuousQualityTeam(agent:unknown,record:ContinuousQualityRecord):Promise<void>{
+  const service=this.lookup('agentTeams') as {isEnabled?:(caller:unknown)=>boolean;setEnabled?:(agent:unknown,enabled:boolean,signal?:unknown)=>Promise<void>}|undefined;
+  if(typeof service?.isEnabled!=='function'||typeof service?.setEnabled!=='function'){
+    this.ctx.logger?.warn?.('SUITE_CONTINUOUS_QUALITY_TEAM_UNAVAILABLE',{message:'agentTeams service is not available'});
+    return;
+  }
+  try{
+    if(service.isEnabled(agent)===true)return;
+    // 官方 setEnabled 先变更运行态再 flush：flush 失败时运行态可能已经是开，
+    // 所以 ownership 必须在 await 之前记下，否则关闭时会漏关。
+    record.teamOwned=true;
+    await service.setEnabled(agent,true);
+  }catch(error){
+   this.ctx.logger?.warn?.('SUITE_CONTINUOUS_QUALITY_TEAM_SKIPPED',{message:String((error as Error)?.message??error)});
+  }
+ }
+
+ private async restoreContinuousQualityTeam(agent:unknown,record:ContinuousQualityRecord):Promise<boolean>{
+  if(record.teamOwned!==true)return true;
+  const service=this.lookup('agentTeams') as {isEnabled?:(caller:unknown)=>boolean;setEnabled?:(agent:unknown,enabled:boolean,signal?:unknown)=>Promise<void>}|undefined;
+  if(typeof service?.isEnabled!=='function'||typeof service?.setEnabled!=='function'){
+    this.ctx.logger?.warn?.('SUITE_CONTINUOUS_QUALITY_TEAM_RESTORE_UNAVAILABLE',{message:'agentTeams service is not available'});
+    return false;
+  }
+  try{
+    // 官方 setEnabled 幂等：只有再次调用才会重试上一次失败的 flush。不能因为 isEnabled=false 就跳过。
+    await service.setEnabled(agent,false);
+    record.teamOwned=false;
+    return true;
+  }catch(error){
+    this.ctx.logger?.warn?.('SUITE_CONTINUOUS_QUALITY_TEAM_RESTORE_SKIPPED',{message:String((error as Error)?.message??error)});
+    return false;
+  }
+ }
+
+ /** ADR-169：持续质量模式的系统提示段。只在 record.enabled 的会话里给出文本；其余为空串。 */
+ private registerContinuousQualitySection(ctx:Context):void{
   type PromptSectionHost={section(input:{name:string;order:number;text:(context?:unknown)=>string;interpolate:boolean}):()=>void;};
   const injectable=ctx as unknown as {inject(keys:string[],callback:(promptCtx:{effect:(fn:()=>unknown,name?:string)=>unknown;systemPrompt:PromptSectionHost})=>void):void;};
   injectable.inject(['systemPrompt'],promptCtx=>{
    promptCtx.effect(()=>{
     try{
      return promptCtx.systemPrompt.section({
-      name:LIMIT_MODE_SECTION,
-      order:LIMIT_MODE_ORDER,
+      name:CONTINUOUS_QUALITY_SECTION,
+      order:CONTINUOUS_QUALITY_ORDER,
       interpolate:false,
-      // ADR-058 D2：按 agent 判定，每次组装重算；不命中返回空串，等价于没有这一段。
-      text:(context?:unknown)=>limitModeSectionText(this.limitModeConfig(),selectionOf({get:name=>this.lookup(name)},(context as {agent?:unknown}|undefined)?.agent)).text,
+      text:(context?:unknown)=>{
+       const agent=(context as {agent?:unknown}|undefined)?.agent;
+       const id=(agent as {id?:unknown}|undefined)?.id;
+       if(typeof id==='string')this.loadQuality(id,agent);
+       return continuousQualitySectionText(typeof id==='string'&&this.continuousQuality.get(id)?.enabled===true);
+      },
      });
     }catch(error){
-     ctx.logger?.warn?.('SUITE_LIMIT_MODE_UNAVAILABLE',{message:String((error as Error)?.message??error)});
+     ctx.logger?.warn?.('SUITE_CONTINUOUS_QUALITY_UNAVAILABLE',{message:String((error as Error)?.message??error)});
      return ()=>{};
     }
-   },'omnisurge:limit-mode');
+   },'omnisurge:continuous-quality');
   });
  }
 
@@ -348,13 +586,6 @@ export class AgentTeamsHost extends TypertRemoteService {
   return typeof profile?.dir==='string'&&profile.dir.length>0?profile.dir:null;
  }
 
- /** 极限模式配置的宿主行（ADR-062）：按模块名发现，找不到就是找不到。 */
- private agentTeamsRow(){
-  const loader=this.lookup('loader') as {entries?:()=>Iterable<{options?:{id?:unknown;name?:unknown;config?:unknown}}>}|undefined;
-  if(typeof loader?.entries!=='function')return null;
-  const entries=[...loader.entries()].map(entry=>{const options=entry?.options??{};return {id:options.id,name:options.name,config:options.config};});
-  return agentTeamsRowOf(entries as unknown as {id?:unknown;name?:unknown;config?:unknown}[]);
- }
 
  /** ADR-097：官方团队服务是唯一状态源；读不到就返回 false（不注入提示），不猜。 */
  private agentTeamsEnabled(agent:unknown):boolean{

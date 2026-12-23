@@ -127,7 +127,7 @@ export function registerMcpDisclosureTools(ctx: Context, owner: McpDisclosureToo
     defineTool({
       name: 'mcp_load_tools',
       description:
-        'Monotonically load hidden MCP servers ("servers") and/or public tool names ("mcp__<server>__<tool>" in "tools") into this session.',
+        'Load hidden MCP tools for this session. Batch only known, needed names in "tools" for the next step; use "servers" only for whole servers.',
       parameters: {
         servers: {
           type: 'array',

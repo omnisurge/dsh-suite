@@ -1,5 +1,5 @@
 import { AcpClientConnection, type AcpLaunchEnvironment } from './acp-protocol.js';
-import { apiKeyMethod } from './acp-service.js';
+import { acpConnectionOptions, apiKeyMethod } from './acp-runtime.js';
 import {
   ACP_LEAD_CHILD_IDLE_TTL_MS,
   ACP_LEAD_IDLE_TTL_MS,
@@ -223,18 +223,9 @@ export function createAcpLeadProcessPool<Session extends PoolSession>(options: P
       if (disposed || startController.signal.aborted) {
         throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
       }
-      const launchEnv = options.getLaunchEnvironment();
-      const conn = new AcpClientConnection({
-        command: resolvedPath,
-        configuredCommand: agentConfig.command,
-        agentId: agentConfig.id,
-        profileDir: options.getProfileDir(),
-        args: agentConfig.args,
-        cwd,
-        env: agentConfig.env,
-        secrets,
-        ...(launchEnv ? { launchEnvironment: launchEnv } : {}),
-      });
+      const conn = new AcpClientConnection(acpConnectionOptions(
+        agentConfig, resolvedPath, cwd, secrets, options.getProfileDir(), options.getLaunchEnvironment(),
+      ));
       try {
         await conn.start();
         if (disposed || startController.signal.aborted) {

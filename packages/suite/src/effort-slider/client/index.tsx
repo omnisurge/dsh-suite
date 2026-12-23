@@ -40,10 +40,11 @@ import {
   type EffortThumbSkin,
 } from '../shared.js'
 import { remoteSelectAccepted, tryDirectoryFor, unwrapCatalog, type CatalogGroup } from '../directory-bind.js'
-import { injectStyles, showConfirm, showToast, Switch, type ConfirmHandle } from '@omnisurge/dsh-ui'
+import { injectStyles, showConfirm, showToast, Switch, Dialog, type ConfirmHandle } from '@omnisurge/dsh-ui'
 import { resolveEffectiveEffortTrack, type AppearanceThemeConfig, type AppearanceThemePatch, type AppearanceThemeUpdateResult } from '../../appearance-types.js'
 import { fillTemplate } from '../../shared/client-copy.js'
 import { CSS } from './styles.js'
+import { ContinuousQualityButton, createContinuousQualityFace, type ContinuousQualityFace } from './continuous-quality.js'
 import type { SlotEntry, SlotHost } from './slot-host.js'
 import {
   isOfficialModelEntry,
@@ -97,6 +98,17 @@ export const en = {
   'chat.ariaLabel': 'Current chat model {title}',
   'chat.unavailable': 'The conversation surface is not ready yet',
   'model.placeholder': 'Select a model',
+  'cq.label': 'Continuous quality mode',
+  'model.stale': 'Model unavailable',
+  'model.replace': 'Choose another',
+  'model.warning': 'Current model unavailable. Choose another.',
+  'model.none': 'No models available',
+  'model.settings': 'Model settings',
+  'model.openSettings': 'Open settings',
+  'model.reload': 'Reload',
+  'model.failed': 'Could not load models',
+  'model.search': 'Search models…',
+  'model.noResults': 'No matching models',
   'model.loadFailed': 'Could not load the model list. Try again later: {error}',
   'model.loadErrorBanner': 'Could not load the model list. Please retry.',
   'model.retry': 'Retry',
@@ -122,6 +134,19 @@ export const en = {
   'skin.classic': 'Classic',
   'skin.switchAriaLabel': 'Switch slider character, current: {name}',
   'skin.saveFailed': 'Could not save the slider character. Try again.',
+  'cq.ariaOn': 'Continuous quality mode: on. Click to turn off',
+  'cq.ariaOff': 'Continuous quality mode: off. Click to turn on',
+  'cq.unavailable': 'Continuous quality mode is unavailable',
+  'cq.reading': 'Reading continuous quality mode…',
+  'cq.noSession': 'This session cannot use continuous quality mode',
+  'cq.readFailed': 'Could not read continuous quality mode; please retry',
+  'cq.readInvalid': 'The continuous quality status reply was invalid; please retry',
+  'cq.remoteUnavailable': 'The continuous quality plugin is not enabled or is reloading; enable it and retry',
+  'cq.carrierFailed': 'The connection to continuous quality mode was interrupted; please retry',
+  'cq.timeout': 'Continuous quality mode timed out; please retry',
+  'cq.hostRefused': 'The continuous quality status request was refused; please retry',
+  'cq.teamUnconfirmed': 'Continuous quality mode is off, but Agent Teams could not be turned back off',
+  'cq.storageFailed': 'Could not confirm the saved setting. Check this session after restart',
 } as const
 
 export const zh = {
@@ -161,6 +186,17 @@ export const zh = {
   'chat.ariaLabel': '当前对话模型 {title}',
   'chat.unavailable': '会话界面尚未就绪',
   'model.placeholder': '选择模型',
+  'cq.label': '持续质量模式',
+  'model.stale': '模型已失效',
+  'model.replace': '重新选择',
+  'model.warning': '当前模型已失效，请重新选择',
+  'model.none': '暂无可用模型',
+  'model.settings': '模型设置',
+  'model.openSettings': '前往设置',
+  'model.reload': '重新加载',
+  'model.failed': '模型列表加载失败',
+  'model.search': '搜索模型…',
+  'model.noResults': '没有匹配的模型',
   'model.loadFailed': '模型清单读取失败，请稍后重试：{error}',
   'model.loadErrorBanner': '模型清单读取失败，请重试。',
   'model.retry': '重试',
@@ -186,6 +222,19 @@ export const zh = {
   'skin.classic': '经典光点',
   'skin.switchAriaLabel': '切换滑块形象，当前：{name}',
   'skin.saveFailed': '无法保存滑块形象，请重试。',
+  'cq.ariaOn': '持续质量模式：已开启，点击关闭',
+  'cq.ariaOff': '持续质量模式：已关闭，点击开启',
+  'cq.unavailable': '持续质量模式暂不可用',
+  'cq.reading': '正在读取持续质量模式…',
+  'cq.noSession': '当前会话不可用持续质量模式',
+  'cq.readFailed': '持续质量模式读取失败，请重试',
+  'cq.readInvalid': '持续质量模式状态返回无效，请重试',
+  'cq.remoteUnavailable': '持续质量模式插件未启用或正在重载；启用后重试',
+  'cq.carrierFailed': '与持续质量模式的连接中断，请重试',
+  'cq.timeout': '持续质量模式读取超时，请重试',
+  'cq.hostRefused': '持续质量模式状态查询被拒绝，请重试',
+  'cq.teamUnconfirmed': '已关闭持续质量模式，但 Agent Teams 未能恢复关闭',
+  'cq.storageFailed': '无法确认持续质量模式的保存状态，重启后请检查此会话的开关',
 } as const
 
 export type EffortSliderCopyKey = keyof typeof zh
@@ -238,6 +287,70 @@ function resolveEffortDisplayName(
 const NOOP_SEAT_SUBSCRIBE = () => () => undefined
 const ZERO_SEAT_REVISION = () => 0
 const NO_THEME = () => null
+
+/** Hidden-model predicate published by the optional omnisurgeModelFilter client service. */
+export type ModelFilterPredicate = (provider: string, id: string) => boolean
+
+/** Narrow read face of the optional omnisurgeModelFilter client service. */
+export interface ModelFilterFace {
+  readonly getSnapshot: () => ModelFilterPredicate
+  readonly subscribe: (listener: () => void) => () => void
+  /** Report the unfiltered catalog snapshot so classification can cover models without explicit config. */
+  readonly observe?: (groups: readonly CatalogGroup[]) => void
+}
+
+const SHOW_ALL_MODEL_FILTER: ModelFilterPredicate = () => false
+const NO_MODEL_FILTER_SUBSCRIBE = () => () => undefined
+const readShowAllModelFilter = (): ModelFilterPredicate => SHOW_ALL_MODEL_FILTER
+
+function useModelFilterPredicate(modelFilter: ModelFilterFace | undefined): ModelFilterPredicate {
+  const subscribe = useCallback(
+    (listener: () => void) => modelFilter?.subscribe(listener) ?? NO_MODEL_FILTER_SUBSCRIBE(),
+    [modelFilter],
+  )
+  const getSnapshot = useCallback(
+    () => modelFilter?.getSnapshot() ?? readShowAllModelFilter(),
+    [modelFilter],
+  )
+  return useSyncExternalStore(subscribe, getSnapshot)
+}
+
+type FilterableModel = { readonly id: string }
+type FilterableGroup = { readonly id: string; readonly models: readonly FilterableModel[] }
+type ModelFilterSelection = { readonly provider: string; readonly model: string }
+
+/**
+ * Project directory groups through the hidden-model predicate. The current and pending selections
+ * stay listed even when classified hidden: removing them would orphan the saved selection and make
+ * the official menu treat it as missing. Groups with no remaining model are dropped.
+ */
+export function filterModelGroups<G extends FilterableGroup>(
+  groups: readonly G[],
+  hidden: ModelFilterPredicate,
+  keep: readonly (ModelFilterSelection | null | undefined)[] = [],
+): readonly G[] {
+  const kept = new Set<string>()
+  for (const selection of keep) {
+    if (selection !== null && selection !== undefined) kept.add(selection.provider + '\u0000' + selection.model)
+  }
+  let changed = false
+  const next: G[] = []
+  for (const group of groups) {
+    const models = group.models.filter((model) => !hidden(group.id, model.id) || kept.has(group.id + '\u0000' + model.id))
+    if (models.length === group.models.length) {
+      next.push(group)
+      continue
+    }
+    changed = true
+    if (models.length > 0) next.push({ ...group, models })
+  }
+  return changed ? next : groups
+}
+
+function filterModelDirectoryState(state: ModelDirectoryState, hidden: ModelFilterPredicate): ModelDirectoryState {
+  const groups = filterModelGroups(state.groups, hidden, [state.current, state.pending])
+  return groups === state.groups ? state : { ...state, groups }
+}
 
 type SliderAppearanceService = {
   readonly getSnapshot: () => { loaded: boolean; available: boolean; remoteReady: boolean; config: AppearanceThemeConfig }
@@ -562,13 +675,21 @@ function drawRadiation(
   }
 }
 
-function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }: { directory: ModelDirectory; readonly sessionId?: SessionId; readonly seatRegistry?: SliderSeatRegistry; readonly locked?: boolean; readonly t?: EffortSliderTranslate }) {
+function EffortSlider({ directory, sessionId, seatRegistry, locked: externallyLocked = false, t, continuousQuality }: { directory: ModelDirectory; readonly sessionId?: SessionId; readonly seatRegistry?: SliderSeatRegistry; readonly locked?: boolean; readonly t?: EffortSliderTranslate; readonly continuousQuality?: ContinuousQualityFace }) {
   const tr = t ?? defaultEffortSliderTranslate
   const directoryState = useSyncExternalStore(
     (notify) => directory.store.subscribe(notify),
     () => directory.store.getSnapshot(),
   )
   const seatEffort = useSeatEffortControl(seatRegistry, sessionId, directoryState.current)
+  const continuousQualitySnapshot = useSyncExternalStore(
+    useCallback(
+      (notify: () => void) => (continuousQuality === undefined || sessionId === undefined ? () => undefined : continuousQuality.subscribe(notify)),
+      [continuousQuality, sessionId],
+    ),
+    () => (continuousQuality === undefined || sessionId === undefined ? null : continuousQuality.snapshot(sessionId)),
+  )
+  const locked = externallyLocked || continuousQualitySnapshot?.busy === true
   const usingProviderSnapshot = seatEffort.provider !== null && seatEffort.control !== null && seatEffort.control !== undefined && seatEffort.control.efforts.length >= 2
   const levels = seatEffort.provider !== null && seatEffort.control !== undefined
     ? (seatEffort.control !== null && seatEffort.control.efforts.length >= 2 ? seatEffort.control.efforts : [])
@@ -652,12 +773,16 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
   const preview = useOverride ? override.preview : storeIndex
   const busy = locked || committing || directoryState.status === 'selecting'
   const error = localError ?? directoryState.error
+  const continuousQualityActive = continuousQualitySnapshot !== null && continuousQualitySnapshot.phase === 'ready' && continuousQualitySnapshot.available === true && continuousQualitySnapshot.enabled === true && continuousQualitySnapshot.busy !== true
+  const continuousQualityForcesMax = continuousQualityActive && !dragging && !committing
+  const shownEffort = continuousQualityForcesMax ? (levels[levels.length - 1]?.id ?? effort) : effort
+  const shownPreview = continuousQualityForcesMax ? levels.length - 1 : preview
 
   if (!committingRef.current && !draggingRef.current && !useOverride) {
     committedRef.current = storeEffort
     previewRef.current = storeIndex
   }
-  radiationRef.current.progress = levels.length >= 2 ? preview / (levels.length - 1) : 0.5
+  radiationRef.current.progress = levels.length >= 2 ? shownPreview / (levels.length - 1) : 0.5
 
   useEffect(() => {
     if (committingRef.current || draggingRef.current) return
@@ -672,9 +797,9 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
   }, [directory])
 
   useEffect(() => {
-    radiationRef.current.progress = levels.length >= 2 ? preview / (levels.length - 1) : 0.5
+    radiationRef.current.progress = levels.length >= 2 ? shownPreview / (levels.length - 1) : 0.5
     redrawRef.current?.()
-  }, [preview, levels.length])
+  }, [shownPreview, levels.length])
 
   useEffect(() => {
     radiationRef.current.dragging = dragging
@@ -912,6 +1037,11 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
         // 换档成功脉冲（能量波扩散）。
         radiationRef.current.pulseAt = performance.now()
         redrawRef.current?.()
+        // 持续质量模式下拖到最高档以下 = 退出持续质量（用户改的档位生效，不再被抬回最高）。
+        if (continuousQuality !== undefined && sessionId !== undefined && settled < settledLevels.length - 1) {
+          const cqNow = continuousQuality.snapshot(sessionId)
+          if (cqNow.available === true && cqNow.enabled === true) continuousQuality.toggle(sessionId)
+        }
       } catch (cause) {
         const catchSnap = directory.store.getSnapshot()
         const catchSeat = readSeatEffort(seatRegistry, sessionId, catchSnap.current)
@@ -926,7 +1056,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
         setCommitting(false)
       }
     },
-    [directory, levels, locked, sessionId, seatRegistry, tr, rollback, controlKey],
+    [directory, levels, locked, sessionId, seatRegistry, tr, rollback, controlKey, continuousQuality],
   )
 
   const showPointerPreview = (raw: number) => {
@@ -1015,7 +1145,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (locked || committingRef.current) return
-    const current = clampIndex(previewRef.current, levels.length)
+    const current = continuousQualityForcesMax ? levels.length - 1 : clampIndex(previewRef.current, levels.length)
     let target: number | undefined
     if (event.key === 'ArrowLeft' || event.key === 'ArrowDown' || event.key === 'PageDown') {
       target = Math.max(0, current - 1)
@@ -1034,14 +1164,23 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
     void commit(target)
   }
 
-  if (!available) return null
+  if (!available) {
+    // ADR-169：只保留 ∞ 入口，不因为模型只有一档/没有推理档就把入口一起藏掉。
+    if (continuousQuality === undefined || sessionId === undefined || currentModel(directoryState) === undefined) return null
+    return (
+      <div className="omnieff-compact">
+        <span>{tr('cq.label')}</span>
+        <ContinuousQualityButton sessionId={sessionId} face={continuousQuality} t={tr} sliderBusy={externallyLocked} />
+      </div>
+    )
+  }
 
   const count = levels.length
-  const currentIndex = effortIndex(levels, effort)
-  const effortName = resolveEffortDisplayName(levels[currentIndex], effort, tr, preferLocalizedLabels)
+  const currentIndex = effortIndex(levels, shownEffort)
+  const effortName = resolveEffortDisplayName(levels[currentIndex], shownEffort, tr, preferLocalizedLabels)
   const isTop = currentIndex === count - 1
-  const chibiPace = chibiPaceForEffort(levels, clampIndex(preview, count))
-  const progress = preview / (count - 1) * 100
+  const chibiPace = chibiPaceForEffort(levels, clampIndex(shownPreview, count))
+  const progress = shownPreview / (count - 1) * 100
   const style = { '--omnieff-progress': progress + '%' } as CSSProperties
   const title = error === null ? tr('effort.title', { name: effortName }) : tr('effort.titleError', { error })
 
@@ -1055,7 +1194,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
         dragging,
         isTop,
         progress,
-        effortId: effort,
+        effortId: shownEffort,
       }) as ReactNode
     } catch {
       customThumbNode = null
@@ -1071,7 +1210,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
 
   return (
     <div
-      className={'omni-ui-tokens omnieff-effort' + skinClass + (hasCustomThumb ? ' is-custom-skin' : '') + (dragging ? ' is-dragging' : '') + (busy ? ' is-busy' : '') + (error === null ? '' : ' is-error')}
+      className={'omni-ui-tokens omnieff-effort' + skinClass + (hasCustomThumb ? ' is-custom-skin' : '') + (dragging ? ' is-dragging' : '') + (busy ? ' is-busy' : '') + (error === null ? '' : ' is-error') + (continuousQuality !== undefined && sessionId !== undefined ? ' has-cq' : '')}
       title={title}
       data-track={effectiveTrack}
       data-motion={motionMode}
@@ -1097,6 +1236,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
           ) : null}
         </span>
       </div>
+      <div className="omnieff-effort-row">
       <div
         className="omnieff-effort-slider"
         data-top={isTop ? 'true' : undefined}
@@ -1127,7 +1267,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
           min="0"
           max={count - 1}
           step="0.01"
-          value={preview}
+          value={shownPreview}
           // Keep the range focusable while our own commit is in flight: disabling it
           // blurs the official menu root, whose onBlur closes the whole menu.
           aria-disabled={busy ? 'true' : undefined}
@@ -1160,6 +1300,8 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked = false, t }:
           onKeyDown={onKeyDown}
         />
         <span className="omnieff-effort-knob" aria-hidden="true">{customThumbNode}</span>
+      </div>
+      {continuousQuality !== undefined && sessionId !== undefined ? <ContinuousQualityButton sessionId={sessionId} face={continuousQuality} t={tr} sliderBusy={dragging || committing} /> : null}
       </div>
       <div className="omnieff-effort-endpoints" aria-hidden="true">
         <span>{tr('effort.rangeLow')}</span>
@@ -1411,6 +1553,7 @@ export class TeamModeBindingCache {
 }
 
 interface ModelSeatProps {
+  readonly renderFactorySlot?: (key: 'settings.section.view', props: { id: string; close: () => void }, options: { fallback: ReactNode }) => ReactNode
   readonly locked: boolean
   readonly sessionId: SessionId
   /** Effort slider copy seat; absent only in standalone renders without a locale service. */
@@ -1433,6 +1576,10 @@ interface ModelSeatProps {
   readonly slotHost?: SlotHost
   /** Context-scoped extension registry exposed via Cordis `omnisurgeEffortSeat`. */
   readonly seatRegistry?: SliderSeatRegistry
+  /** ADR-169：持续质量模式的 per-session 开关面（∞ 按钮）。 */
+  readonly continuousQuality?: ContinuousQualityFace
+  /** Optional model classification filter; absent means every catalog model stays visible. */
+  readonly modelFilter?: ModelFilterFace
 }
 
 function ModelSeat(props: ModelSeatProps) {
@@ -1520,7 +1667,7 @@ function useFallbackMenuStyle(open: boolean, triggerRef: RefObject<HTMLButtonEle
 
 function getMenuFocusables(menu: HTMLElement | null): HTMLElement[] {
   if (menu === null) return []
-  return Array.from(menu.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])'))
+  return Array.from(menu.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]):not([type="search"])'))
 }
 
 function getPrimaryMenuFocusTarget(menu: HTMLElement | null): HTMLElement | undefined {
@@ -1591,7 +1738,7 @@ function handleMenuKeyDown(
   focusables[nextIndex]?.focus({ preventScroll: true })
 }
 
-function WorkModelSeat({ sessionId, locked, bind, loadCatalog, selectRemote, ...rest }: ModelSeatProps) {
+function WorkModelSeat({ sessionId, locked, bind, renderFactorySlot, loadCatalog, selectRemote, ...rest }: ModelSeatProps) {
   const [controller, setController] = useState<ModelDirectory | undefined>(() => bind())
 
   useEffect(() => {
@@ -1605,8 +1752,25 @@ function WorkModelSeat({ sessionId, locked, bind, loadCatalog, selectRemote, ...
     return () => window.clearInterval(timer)
   }, [bind, controller])
 
-  if (controller !== undefined) return <WorkModelReady controller={controller} sessionId={sessionId} locked={locked} {...rest} />
-  return <WorkModelRemoteSeat sessionId={sessionId} locked={locked} loadCatalog={loadCatalog} selectRemote={selectRemote} {...rest} />
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const sections = useSlotEntries(renderFactorySlot ? rest.slotHost : undefined, 'settings.section', true)
+  const hasModels = sections.some(section => section.options.id === 'models')
+  const closeSettings = () => setSettingsOpen(false)
+  const tr = rest.t ?? defaultEffortSliderTranslate
+  const openModelSettings = renderFactorySlot && hasModels ? () => setSettingsOpen(true) : undefined
+  return (
+    <>
+      {controller !== undefined
+        ? <WorkModelReady controller={controller} sessionId={sessionId} locked={locked} {...rest} openModelSettings={openModelSettings} />
+        : <WorkModelRemoteSeat sessionId={sessionId} locked={locked} loadCatalog={loadCatalog} selectRemote={selectRemote} {...rest} openModelSettings={openModelSettings} />}
+      {settingsOpen && renderFactorySlot && (
+        <Dialog open size="lg" title={tr('model.settings')} closeLabel={tr('toast.dismiss')} onClose={closeSettings}>
+          {hasModels ? renderFactorySlot('settings.section.view', { id: 'models', close: closeSettings }, { fallback: tr('catalog.unavailable') })
+            : tr('catalog.unavailable')}
+        </Dialog>
+      )}
+    </>
+  )
 }
 
 function useMenuDismiss(open: boolean, rootRef: RefObject<HTMLDivElement | null>, close: () => void) {
@@ -1625,15 +1789,18 @@ function useMenuDismiss(open: boolean, rootRef: RefObject<HTMLDivElement | null>
 }
 
 type WorkModelRemoteSeatProps = {
+  readonly openModelSettings?: () => void
   readonly locked: boolean
   readonly sessionId?: SessionId
   readonly loadCatalog: () => Promise<{ groups: readonly CatalogGroup[]; error?: string }>
   readonly selectRemote: (selection: ModelSelection) => Promise<{ ok: boolean; error?: string }>
   readonly t?: EffortSliderTranslate
-} & Partial<Pick<ModelSeatProps, 'useProjection' | 'useSession' | 'useSessions' | 'teamMode' | 'selectTeamMode' | 'seatRegistry'>>
+} & Partial<Pick<ModelSeatProps, 'useProjection' | 'useSession' | 'useSessions' | 'teamMode' | 'selectTeamMode' | 'seatRegistry' | 'continuousQuality' | 'modelFilter' | 'slotHost'>>
 
 function WorkModelRemoteSeat({
+  openModelSettings,
   locked,
+  slotHost,
   sessionId,
   loadCatalog,
   selectRemote,
@@ -1643,6 +1810,8 @@ function WorkModelRemoteSeat({
   teamMode,
   selectTeamMode,
   seatRegistry,
+  continuousQuality,
+  modelFilter,
   t,
 }: WorkModelRemoteSeatProps) {
   const tr = t ?? defaultEffortSliderTranslate
@@ -1652,6 +1821,7 @@ function WorkModelRemoteSeat({
   const [selecting, setSelecting] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [groups, setGroups] = useState<readonly CatalogGroup[]>([])
+  const [loadedOnce, setLoadedOnce] = useState(false)
   const [current, setCurrent] = useState<ModelSelection | undefined>(undefined)
   const interceptLockRef = useRef(false)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -1676,6 +1846,14 @@ function WorkModelRemoteSeat({
   useRestoreMenuFocusAfterLoadError(open, modelsOpen, loadError, menuRef)
   const menuStyle = useFallbackMenuStyle(open, triggerRef)
   const busy = loading || selecting
+  const hiddenModels = useModelFilterPredicate(modelFilter)
+  const visibleGroups = React.useMemo(
+    () => filterModelGroups(groups, hiddenModels, current === undefined ? [] : [current]),
+    [groups, hiddenModels, current],
+  )
+  useEffect(() => {
+    modelFilter?.observe?.(groups)
+  }, [modelFilter, groups])
   const selectedGroup = current === undefined ? undefined : groups.find((group) => group.id === current.provider)
   const selectedModel = selectedGroup?.models.find((model) => model.id === current?.model)
   const modelLabel = selectedModel?.name ?? current?.model ?? tr('model.placeholder')
@@ -1687,6 +1865,9 @@ function WorkModelRemoteSeat({
     return selectedModel === undefined ? null : tr('effort.default')
   })()
   const hasTeamBinding = teamMode !== undefined || selectTeamMode !== undefined
+  const empty = !loading && loadedOnce && loadError === null && visibleGroups.every(group => !group.models.length)
+  const extensions = useMenuExtensions(slotHost, { sessionId: sessionId ?? '', useProjection: useProjection ?? fallbackProjection,
+    useSession: useSession ?? fallbackSession, useSessions: useSessions ?? fallbackSessions }, open, locked || selecting, dismiss, menuRef, tr)
   const sessionRunning = (useSession ?? fallbackSession)(
     (snapshot) => Boolean(snapshot && snapshot.running === true),
   ) === true
@@ -1707,6 +1888,7 @@ function WorkModelRemoteSeat({
       // Opening, closing and opening again can leave two requests in flight. Only the newest answer may
       // update the menu; an older failure must not overwrite a newer success.
       if (seq !== loadSeq.current) return
+      setLoadedOnce(true)
       if (loaded.groups.length > 0 || loaded.error === undefined) {
         setGroups(loaded.groups)
       }
@@ -1813,9 +1995,12 @@ function WorkModelRemoteSeat({
           aria-label={tr('model.menuAriaLabel')}
           aria-busy={busy}
           style={menuStyle}
-          onKeyDown={(event) => handleMenuKeyDown(event, menuRef, close)}
+          onKeyDown={(event) => {
+            if (event.target instanceof HTMLElement && event.target.matches('input[type=search]') && (event.key === 'Home' || event.key === 'End')) return
+            handleMenuKeyDown(event, menuRef, extensions.content ? extensions.back : close)
+          }}
         >
-          {modelsOpen ? (
+          {extensions.content ?? (modelsOpen ? (
             <div className="omnieff-model-pane">
               <button type="button" className="omnieff-model-back" onClick={() => setModelsOpen(false)}>
                 <span aria-hidden="true">‹</span>
@@ -1829,8 +2014,8 @@ function WorkModelRemoteSeat({
                   </button>
                 </div>
               )}
-              {loading && groups.every((group) => group.models.length === 0) ? <div className="omnieff-model-status">{tr('model.loading')}</div> : null}
-              {groups.map((group) => (
+              {loading && visibleGroups.every((group) => group.models.length === 0) ? <div className="omnieff-model-status">{tr('model.loading')}</div> : null}
+              {visibleGroups.map((group) => (
                 <section key={group.id}>
                   <div className="omnieff-model-group-title">{group.name}</div>
                   {group.models.map((model) => {
@@ -1846,7 +2031,7 @@ function WorkModelRemoteSeat({
                         onClick={() => void choose(group.id, model.id, model.reasoning?.defaultEffort)}
                       >
                         <span className="omnieff-model-option-copy">
-                          <span className="omnieff-model-option-name">{model.name}</span>
+                          <span className="omnieff-model-option-name">{extensions.label(group, model, selected)}</span>
                           {model.description === undefined ? null : (
                             <span className="omnieff-model-option-desc">{model.description}</span>
                           )}
@@ -1857,24 +2042,29 @@ function WorkModelRemoteSeat({
                   })}
                 </section>
               ))}
-              {!loading && loadError === null && groups.every((group) => group.models.length === 0) ? (
+              {!loading && loadError === null && visibleGroups.every((group) => group.models.length === 0) ? (
                 <div className="omnieff-model-status">{tr('model.empty')}</div>
               ) : null}
             </div>
           ) : (
             <>
+              {empty && openModelSettings && <div role="status" className="omnieff-recovery">{tr('model.none')}</div>}
               <button
                 type="button"
                 role="menuitem"
                 className="omnieff-model-row"
                 disabled={locked || selecting}
-                onClick={() => setModelsOpen(true)}
+                onClick={() => {
+                  if (empty && openModelSettings) { dismiss(); openModelSettings() }
+                  else setModelsOpen(true)
+                }}
               >
-                <span className="omnieff-model-row-name">{modelLabel}</span>
-                {effortLabel === null ? null : <span className="omnieff-model-row-effort">{effortLabel}</span>}
+                <span className="omnieff-model-row-name">{empty && openModelSettings ? tr('model.settings') : modelLabel}</span>
+                {empty && openModelSettings ? <span className="omnieff-model-row-effort">{tr('model.openSettings')}</span>
+                  : effortLabel === null ? null : <span className="omnieff-model-row-effort">{effortLabel}</span>}
                 <span className="omnieff-row-chevron" aria-hidden="true">›</span>
               </button>
-              {hasTeamBinding ? (
+              {hasTeamBinding && !extensions.ownsTeam ? (
                 <TeamModeRow
                   sessionId={sessionId ?? ''}
                   locked={locked || selecting}
@@ -1888,8 +2078,9 @@ function WorkModelRemoteSeat({
                   t={tr}
                 />
               ) : null}
+              {extensions.items}
             </>
-          )}
+          ))}
         </div>
       ) : null}
     </div>
@@ -1961,13 +2152,14 @@ function TeamModeRow({ sessionId, locked, onDismiss, returnFocusTo, useProjectio
 }
 
 type WorkModelReadyProps = {
+  readonly openModelSettings?: () => void
   readonly controller: ModelDirectory
   readonly sessionId: SessionId
   readonly locked: boolean
   readonly slotHost?: SlotHost
   /** Effort slider copy seat; the official slot runtime supplies it from the locale namespace. */
   readonly t?: EffortSliderTranslate
-} & Pick<ModelSeatProps, 'useMobile' | 'useDocumentPortal' | 'useProjection' | 'useSession' | 'useSessions' | 'teamMode' | 'selectTeamMode' | 'seatRegistry'>
+} & Pick<ModelSeatProps, 'useMobile' | 'useDocumentPortal' | 'useProjection' | 'useSession' | 'useSessions' | 'teamMode' | 'selectTeamMode' | 'seatRegistry' | 'continuousQuality' | 'modelFilter'>
 
 type RenderSlotOptions = { readonly entryKey?: string; readonly fallback?: ReactNode }
 
@@ -2042,11 +2234,11 @@ function renderSlotEntries(
   ))
 }
 
-function EffortSliderOption({ controller, sessionId, seatRegistry, locked, t }: { readonly controller?: ModelDirectory; readonly sessionId?: SessionId; readonly seatRegistry?: SliderSeatRegistry; readonly locked: boolean; readonly t?: EffortSliderTranslate }) {
+function EffortSliderOption({ controller, sessionId, seatRegistry, locked, t, continuousQuality }: { readonly controller?: ModelDirectory; readonly sessionId?: SessionId; readonly seatRegistry?: SliderSeatRegistry; readonly locked: boolean; readonly t?: EffortSliderTranslate; readonly continuousQuality?: ContinuousQualityFace }) {
   if (controller === undefined) return null
   return (
     <div className="omnieff-advanced">
-      <EffortSlider directory={controller} sessionId={sessionId} seatRegistry={seatRegistry} locked={locked} t={t} />
+      <EffortSlider directory={controller} sessionId={sessionId} seatRegistry={seatRegistry} locked={locked} t={t} continuousQuality={continuousQuality} />
     </div>
   )
 }
@@ -2118,13 +2310,18 @@ function OfficialModelSeat(props: WorkModelReadyProps & { readonly slotHost: Slo
   )
 }
 
-function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost, useMobile, useDocumentPortal, useProjection, useSession, useSessions, seatRegistry, t: seatT }: WorkModelReadyProps & { readonly entry: SlotEntry; readonly slotHost: SlotHost }) {
+function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost, useMobile, useDocumentPortal, useProjection, useSession, useSessions, seatRegistry, modelFilter, t: seatT }: WorkModelReadyProps & { readonly entry: SlotEntry; readonly slotHost: SlotHost }) {
   const original = controller.store
   const originalState = useSyncExternalStore(
     (notify) => original.subscribe(notify),
     () => original.getSnapshot(),
   )
+  const hiddenModels = useModelFilterPredicate(modelFilter)
   const strippedState = React.useMemo(() => stripReasoning(originalState), [originalState])
+  const filteredState = React.useMemo(() => filterModelDirectoryState(strippedState, hiddenModels), [strippedState, hiddenModels])
+  useEffect(() => {
+    modelFilter?.observe?.(originalState.groups)
+  }, [modelFilter, originalState.groups])
   const interceptLockRef = useRef(false)
   const interceptPendingRef = useRef<ModelSelection | null>(null)
   const pendingListenersRef = useRef<Set<() => void>>(new Set())
@@ -2149,16 +2346,16 @@ function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost,
     },
     getSnapshot: () => {
       const pending = interceptPendingRef.current
-      if (pending === null) return strippedState
+      if (pending === null) return filteredState
       const cached = pendingSnapshotCacheRef.current
-      if (cached !== null && cached.base === strippedState && cached.pending === pending) {
+      if (cached !== null && cached.base === filteredState && cached.pending === pending) {
         return cached.snapshot
       }
-      const snapshot = { ...strippedState, pending, status: 'selecting' as const }
-      pendingSnapshotCacheRef.current = { base: strippedState, pending, snapshot }
+      const snapshot = { ...filteredState, pending, status: 'selecting' as const }
+      pendingSnapshotCacheRef.current = { base: filteredState, pending, snapshot }
       return snapshot
     },
-  }), [original, strippedState])
+  }), [original, filteredState])
   const injected = React.useMemo<Record<string, unknown>>(() => {
     if (entry.inject === undefined) return {}
     try {
@@ -2298,20 +2495,80 @@ function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost,
   })
 }
 
+type MenuPane = { key: string; title: string }
+
+// Both temporary menus consume the official parent's live child entries. Never register a competing child namespace.
+function useMenuExtensions(host: SlotHost | undefined, standard: SlotStandardProps, open: boolean, locked: boolean,
+  dismiss: () => void, menu: RefObject<HTMLDivElement | null>, tr: EffortSliderTranslate) {
+  const entries = useSlotEntries(host, MODEL_SLOT, false)
+  const parent = entries.find(isOfficialModelEntry)
+  const labels = useSlotEntries(parent?.children?.[MODEL_LABEL_SLOT] ? host : undefined, MODEL_LABEL_SLOT, true)
+  const options = useSlotEntries(host, MODEL_OPTIONS_SLOT, true)
+  const panes = useSlotEntries(parent?.children?.[MODEL_PANE_SLOT] ? host : undefined, MODEL_PANE_SLOT, true)
+  const [pane, setPane] = useState<MenuPane | null>(null)
+  const detail = pane ? panes.find(item => item.options.key === pane.key) : undefined
+  const hasPane = (key: string) => panes.some(item => item.options.key === key)
+  const ownsTeam = Boolean(parent?.children?.[MODEL_PANE_SLOT])
+  const extras = options.filter(item => item.options.id !== 'omnisurge-effort-slider' && (item.options.id !== 'agent-team' || hasPane('agent-team')))
+  const active = pane && detail && open ? pane : null
+  const returnKey = useRef<string | null>(null)
+  useEffect(() => {
+    if (active) {
+      returnKey.current = active.key
+      menu.current?.querySelector('button')?.focus({ preventScroll: true })
+    } else {
+      if (pane) setPane(null)
+      if (open && returnKey.current) {
+        const buttons = getMenuFocusables(menu.current)
+        const previous = buttons.find(el => el.dataset.modelMenuPane === returnKey.current)
+        const target = previous ?? buttons[0]
+        target?.focus({ preventScroll: true })
+      }
+      returnKey.current = null
+    }
+  }, [active, pane, open, menu])
+  const controls = { locked, dismiss, reportFailure: (message: string) => toastPluginError(tr, message) }
+  const openPane = (next: MenuPane) => {
+    if (hasPane(next.key)) setPane(next)
+    else controls.reportFailure(tr('catalog.unavailable'))
+  }
+  const back = () => setPane(null)
+  const { sessionId } = standard
+  const content = active && detail && host ? (
+    <div className="omnieff-model-pane" role="group" aria-label={active.title}>
+      <button type="button" className="omnieff-model-back" onClick={back}>‹ {active.title}</button>
+      {renderSlotEntries([detail], sessionId, controls, host, standard)}
+    </div>
+  ) : null
+  const items = open && !active && host && extras.length ? (
+    <div className="omnieff-extra-options">
+      {renderSlotEntries(extras, sessionId, { ...controls, openPane }, host, standard)}
+    </div>
+  ) : null
+  function label(group: CatalogGroup, model: CatalogGroup['models'][number], selected: boolean) {
+    const entry = labels[0]
+    if (!entry || !host) return model.name
+    const owner = { provider: { id: group.id, name: group.name }, model, selected, placement: 'option' }
+    return <OfficialSeatBoundary fallback={model.name} resetKey={entry}>
+      {renderSlotEntry(entry, sessionId, owner, host, standard) ?? model.name}
+    </OfficialSeatBoundary>
+  }
+  return { ownsTeam, content, items, label, back }
+}
+
 export function WorkModelReady(props: WorkModelReadyProps) {
   return props.slotHost === undefined
     ? <FallbackWorkModelReady {...props} />
     : <OfficialModelSeat {...props} slotHost={props.slotHost} />
 }
 
-function FallbackWorkModelReady({ controller, sessionId, locked, slotHost, useProjection, useSession, useSessions, teamMode, selectTeamMode, seatRegistry, t }: WorkModelReadyProps) {
+function FallbackWorkModelReady({ controller, openModelSettings, sessionId, locked, slotHost, useProjection, useSession, useSessions, teamMode, selectTeamMode, seatRegistry, continuousQuality, modelFilter, t }: WorkModelReadyProps) {
   const tr = t ?? defaultEffortSliderTranslate
   const directory = controller.store
   const state = useSyncExternalStore(
     (notify) => directory.subscribe(notify),
     () => directory.getSnapshot(),
   )
-  const fallbackOptionEntries = useSlotEntries(slotHost, MODEL_OPTIONS_SLOT, true)
   const fallbackStandard = React.useMemo<SlotStandardProps>(() => ({
     sessionId,
     useProjection: useProjection ?? fallbackProjection,
@@ -2397,6 +2654,15 @@ function FallbackWorkModelReady({ controller, sessionId, locked, slotHost, usePr
   // of resurrecting that cache. `state.error` is also set by a failed model *selection*, so it must never
   // be treated as a catalog-load failure here.
   const displayGroups = loadError === null ? state.groups : state.groups.length > 0 ? state.groups : cachedGroups
+  const hiddenModels = useModelFilterPredicate(modelFilter)
+  const visibleDisplayGroups = React.useMemo(
+    () => filterModelGroups(displayGroups, hiddenModels, [state.current, state.pending]),
+    [displayGroups, hiddenModels, state.current, state.pending],
+  )
+
+  useEffect(() => {
+    modelFilter?.observe?.(state.groups)
+  }, [modelFilter, state.groups])
 
   useEffect(() => {
     void load()
@@ -2479,16 +2745,41 @@ function FallbackWorkModelReady({ controller, sessionId, locked, slotHost, usePr
     toastPluginError(tr, accepted.error === undefined ? tr('model.selectFailed') : tr('model.selectFailedWithError', { error: accepted.error }))
   }
 
+  const extensions = useMenuExtensions(slotHost, fallbackStandard, open, locked || selecting, dismiss, menuRef, tr)
+  const [query, setQuery] = useState('')
+  const loading = loadBusy || state.status === 'loading' || state.status === 'idle'
+  const noChoices = visibleDisplayGroups.every(group => group.models.length === 0)
+  const partialFailure = !choice && state.failures.some(item => item.id === state.current?.provider || noChoices)
+  const failed = !loading && (loadError !== null || partialFailure || (state.status === 'error' && state.routable === null))
+  const retryOnly = failed && noChoices && state.current !== null
+  const settled = !failed && !loading && !selecting && !state.pending && state.routable !== null
+  const empty = settled && noChoices
+  const missing = settled && !empty && state.current !== null && !usingProviderSnapshot && !choice
+  const notice = failed ? tr('model.failed') : empty ? tr('model.none') : missing ? tr('model.warning') : null
+  const trigger = missing ? tr('model.stale') : empty ? tr('model.placeholder') : modelLabel
+  const action = missing ? tr('model.replace') : empty && openModelSettings ? tr('model.openSettings')
+    : retryOnly ? tr('model.reload') : choice && levels.length < 2 ? effortName : null
+  const needle = query.trim().toLowerCase()
+  const results = !modelsOpen || !needle ? visibleDisplayGroups : visibleDisplayGroups.map(group => ({ ...group,
+    models: group.models.filter(model => [model.id, model.name, group.id, group.name].some(text => text.toLowerCase().includes(needle))),
+  })).filter(group => group.models.length > 0)
+  const openModels = () => {
+    if (empty && openModelSettings) { dismiss(); openModelSettings(); return }
+    if (retryOnly) { void load(); return }
+    setQuery('')
+    setModelsOpen(true)
+  }
+
   return (
     <div ref={rootRef} className="omni-ui-tokens omnieff-model-root">
       <button
         ref={triggerRef}
         type="button"
-        className="omnieff-model-trigger"
-        aria-label={tr('model.triggerAriaLabel', { model: modelLabel, effort: effortName })}
+        className={'omnieff-model-trigger' + (missing ? ' is-missing' : '')}
+        aria-label={choice ? tr('model.triggerAriaLabel', { model: trigger, effort: effortName }) : notice ?? trigger}
         aria-haspopup="menu"
         aria-expanded={open}
-        title={modelLabel + ' · ' + effortName}
+        title={notice ?? (choice ? modelLabel + ' · ' + effortName : trigger)}
         disabled={locked}
         onClick={() => {
           if (open) close(false)
@@ -2499,8 +2790,8 @@ function FallbackWorkModelReady({ controller, sessionId, locked, slotHost, usePr
           }
         }}
       >
-        <span className="omnieff-model-name">{modelLabel}</span>
-        <span className="omnieff-model-effort">{effortName}</span>
+        <span className="omnieff-model-name">{trigger}</span>
+        {choice || missing ? <span className="omnieff-model-effort">{missing ? tr('model.replace') : effortName}</span> : null}
         <span className="omnieff-model-chevron" aria-hidden="true" />
       </button>
 
@@ -2512,9 +2803,12 @@ function FallbackWorkModelReady({ controller, sessionId, locked, slotHost, usePr
           aria-label={tr('model.menuAriaLabel')}
           aria-busy={busy}
           style={menuStyle}
-          onKeyDown={(event) => handleMenuKeyDown(event, menuRef, close)}
+          onKeyDown={(event) => {
+            if (event.target instanceof HTMLElement && event.target.matches('input[type=search]') && (event.key === 'Home' || event.key === 'End')) return
+            handleMenuKeyDown(event, menuRef, extensions.content ? extensions.back : close)
+          }}
         >
-          {modelsOpen ? (
+          {extensions.content ?? (modelsOpen ? (
             <div className="omnieff-model-pane">
               <button type="button" className="omnieff-model-back" onClick={() => setModelsOpen(false)}>
                 <span aria-hidden="true">‹</span>
@@ -2528,10 +2822,15 @@ function FallbackWorkModelReady({ controller, sessionId, locked, slotHost, usePr
                   </button>
                 </div>
               )}
-              {(loadBusy || state.status === 'loading') && displayGroups.every((group) => group.models.length === 0) ? (
+              {(loadBusy || state.status === 'loading') && visibleDisplayGroups.every((group) => group.models.length === 0) ? (
                 <div className="omnieff-model-status">{tr('model.loading')}</div>
               ) : null}
-              {displayGroups.map((group) => (
+              {visibleDisplayGroups.some(group => group.models.length > 0) && (
+                <input type="search" className="omnieff-model-search" placeholder={tr('model.search')} aria-label={tr('model.search')}
+                  value={query} onChange={event => setQuery(event.currentTarget.value)} />
+              )}
+              {needle && results.length === 0 ? <div className="omnieff-model-status">{tr('model.noResults')}</div> : null}
+              {results.map((group) => (
                 <section key={group.id}>
                   <div className="omnieff-model-group-title">{group.name}</div>
                   {group.models.map((model) => {
@@ -2547,7 +2846,7 @@ function FallbackWorkModelReady({ controller, sessionId, locked, slotHost, usePr
                         onClick={() => void chooseModel(group.id, model.id, model.reasoning?.defaultEffort)}
                       >
                         <span className="omnieff-model-option-copy">
-                          <span className="omnieff-model-option-name">{model.name}</span>
+                          <span className="omnieff-model-option-name">{extensions.label(group, model, selected)}</span>
                           {model.description === undefined ? null : (
                             <span className="omnieff-model-option-desc">{model.description}</span>
                           )}
@@ -2558,50 +2857,46 @@ function FallbackWorkModelReady({ controller, sessionId, locked, slotHost, usePr
                   })}
                 </section>
               ))}
-              {!loadBusy && state.status !== 'loading' && loadError === null && displayGroups.every((group) => group.models.length === 0) ? (
+              {!loading && !failed && noChoices ? (
                 <div className="omnieff-model-status">{tr('model.empty')}</div>
               ) : null}
             </div>
           ) : (
             <>
-              {levels.length >= 2 ? (
-                <>
+              {notice ? (
+                <div className="omnieff-recovery" role="status">
+                  <svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" fill="none" strokeWidth="1.7" aria-hidden="true">
+                    <path d="M9 3Q10 1 11 3L18 16Q19 18 17 18H3Q1 18 2 16Z"/><path d="M10 7v5m0 1.7v1.7"/>
+                  </svg>
+                  {notice}
+                  {failed && !retryOnly && (
+                    <button type="button" className="omnieff-model-retry" disabled={busy || locked} onClick={() => void load()}>{tr('model.reload')}</button>
+                  )}
+                </div>
+              ) : loading && !choice ? <div className="omnieff-model-status">{tr('model.loading')}</div>
+                : choice || usingProviderSnapshot ? (
                   <div className="omnieff-advanced">
-                    <EffortSlider directory={controller} sessionId={sessionId} seatRegistry={seatRegistry} locked={locked || busy} t={tr} />
+                    <EffortSlider directory={controller} sessionId={sessionId} seatRegistry={seatRegistry} locked={locked || busy} t={tr} continuousQuality={continuousQuality} />
                   </div>
-                  <div className="omnieff-menu-separator" />
-                </>
-              ) : null}
+                ) : null}
+              {notice || levels.length >= 2 || (choice && continuousQuality) ? <div className="omnieff-menu-separator" /> : null}
               <button
                 type="button"
                 role="menuitem"
-                className={'omnieff-model-row' + (levels.length >= 2 ? ' has-slider' : '')}
+                className={'omnieff-model-row' + (action === null ? ' has-slider' : '')}
                 disabled={locked || selecting}
-                onClick={() => setModelsOpen(true)}
+                onClick={openModels}
               >
-                <span className="omnieff-model-row-name">{modelLabel}</span>
-                {levels.length >= 2 ? null : <span className="omnieff-model-row-effort">{effortName}</span>}
+                <span className="omnieff-model-row-name" title={modelLabel}>{empty && openModelSettings ? tr('model.settings') : modelLabel}</span>
+                {action === null ? null : <span className="omnieff-model-row-effort">{action}</span>}
                 <span className="omnieff-row-chevron" aria-hidden="true">›</span>
               </button>
-              <TeamModeRow sessionId={sessionId} locked={locked || selecting} onDismiss={dismiss} returnFocusTo={triggerRef} useProjection={useProjection} useSession={useSession} useSessions={useSessions} teamMode={teamMode} selectTeamMode={selectTeamMode} t={tr} />
-              {slotHost !== undefined ? (() => {
-                const extraOptions = fallbackOptionEntries.filter(
-                  (entry) => entry.options.id !== 'omnisurge-effort-slider' && entry.options.id !== 'agent-team',
-                )
-                if (extraOptions.length === 0) return null
-                const owner = {
-                  locked: locked || selecting,
-                  dismiss,
-                  reportFailure: (message: string) => toastPluginError(tr, message),
-                }
-                return (
-                  <div className="omnieff-extra-options">
-                    {renderSlotEntries(extraOptions, sessionId, owner, slotHost, fallbackStandard)}
-                  </div>
-                )
-              })() : null}
+              {!extensions.ownsTeam && (
+                <TeamModeRow sessionId={sessionId} locked={locked || selecting} onDismiss={dismiss} returnFocusTo={triggerRef} useProjection={useProjection} useSession={useSession} useSessions={useSessions} teamMode={teamMode} selectTeamMode={selectTeamMode} t={tr} />
+              )}
+              {extensions.items}
             </>
-          )}
+          ))}
         </div>
       ) : null}
     </div>
@@ -2627,9 +2922,10 @@ interface LocaleFace {
   readonly bind: (namespace: string) => (key: string, vars?: Record<string, unknown>) => string
 }
 
-function createSlotHost(scope: unknown, root: unknown): SlotHost {
+function createSlotHost(scope: unknown, root: unknown): SlotHost | undefined {
   const local = scope as { readonly slots: SlotRegistryFace; readonly locale?: LocaleFace }
   const top = root as { readonly locale?: LocaleFace }
+  if (typeof local.slots.entries !== 'function' || typeof local.slots.entriesOfSlot !== 'function' || typeof local.slots.subscribe !== 'function') return undefined
   const locale = local.locale ?? top.locale
   return {
     entries: (key) => local.slots.entries(key) as readonly SlotEntry[],
@@ -2644,6 +2940,64 @@ function createSlotHost(scope: unknown, root: unknown): SlotHost {
 export function apply(ctx: ClientContext) {
   ctx.effect(() => ctx.locale.register(EFFORT_SLIDER_LOCALE_NS, { en, zh }), 'effort-slider: locale dictionaries')
   const t = ctx.locale.bind(EFFORT_SLIDER_LOCALE_NS)
+  // Optional model-classification filter (a sibling client service). The face is always handed to
+  // the seats; while no service is attached it reads a stable show-all predicate. The service can
+  // mount late or withdraw, and withdrawal restores the unfiltered directory in the same turn.
+  const modelFilterListeners = new Set<() => void>()
+  let modelFilterService: ModelFilterFace | undefined
+  let modelFilterHidden: ModelFilterPredicate = SHOW_ALL_MODEL_FILTER
+  const announceModelFilter = () => { for (const listener of modelFilterListeners) listener() }
+  const modelFilter: ModelFilterFace = {
+    getSnapshot: () => modelFilterHidden,
+    subscribe: (listener) => {
+      modelFilterListeners.add(listener)
+      return () => { modelFilterListeners.delete(listener) }
+    },
+    observe: (groups) => { modelFilterService?.observe?.(groups) },
+  }
+  if (typeof ctx.inject === 'function' && typeof ctx.get === 'function') {
+    ctx.inject(['omnisurgeModelFilter'], (scope) => {
+      const service = scope.get('omnisurgeModelFilter') as ModelFilterFace | undefined
+      if (service === undefined) return
+      modelFilterService = service
+      modelFilterHidden = service.getSnapshot()
+      const sync = () => {
+        const next = service.getSnapshot()
+        if (next === modelFilterHidden) return
+        modelFilterHidden = next
+        announceModelFilter()
+      }
+      const unsubscribe = service.subscribe(sync)
+      announceModelFilter()
+      return () => {
+        unsubscribe()
+        if (modelFilterService === service) {
+          modelFilterService = undefined
+          modelFilterHidden = SHOW_ALL_MODEL_FILTER
+          announceModelFilter()
+        }
+      }
+    })
+  }
+  ctx.effect(() => () => {
+    modelFilterListeners.clear()
+    modelFilterService = undefined
+    modelFilterHidden = SHOW_ALL_MODEL_FILTER
+  }, 'effort-slider: model filter listeners')
+  // ADR-169：持续质量模式（omnisurgeAgentTeams 命名空间，晚到也可见）。
+  const continuousQualityWire = { namespace: null as unknown }
+  const continuousQuality = createContinuousQualityFace(continuousQualityWire)
+  ctx.inject(['remote', 'remote.omnisurgeAgentTeams'], (scope) => {
+    const namespace = scope.get('remote.omnisurgeAgentTeams') as unknown
+    continuousQualityWire.namespace = namespace
+    if (namespace !== null && namespace !== undefined) continuousQuality.refreshAll()
+    return () => {
+      if (continuousQualityWire.namespace === namespace) {
+        continuousQualityWire.namespace = null
+        continuousQuality.detach()
+      }
+    }
+  })
   // The official agent-team Client plugin owns this Remote face. Read it through a declared inject
   // scope; the seat only presents the same projection and writes through the same endpoint. The
   // service can arrive after modelDirectories, so the binding reads the live variable at call time
@@ -2777,7 +3131,7 @@ export function apply(ctx: ClientContext) {
           order: -10,
           registrant: '@omnisurge/dsh-effort-slider',
           locale: EFFORT_SLIDER_LOCALE_NS,
-          inject: (sessionId: SessionId) => ({ controller: bindDirectory(sessionId), sessionId, seatRegistry, t }),
+          inject: (sessionId: SessionId) => ({ controller: bindDirectory(sessionId), sessionId, seatRegistry, t, continuousQuality, modelFilter }),
         },
         EffortSliderOption,
       ),
@@ -2835,6 +3189,8 @@ export function apply(ctx: ClientContext) {
             // late-mounted remote visible without re-registering the seat.
             teamMode: teamModeFor(sessionId),
             seatRegistry,
+            continuousQuality,
+            modelFilter,
           }),
         },
         ModelSeat,

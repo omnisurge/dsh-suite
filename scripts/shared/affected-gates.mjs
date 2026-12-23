@@ -19,7 +19,6 @@ export const AFFECTED_CHECKS = {
   'test:package': { label: 'test:package', command: ['pnpm', 'run', 'test:package'] },
   'test:package:temp': { label: 'test:package:temp', command: ['pnpm', 'run', 'test:package'] },
   'test:ui': { label: 'test:ui', command: ['pnpm', '--filter', '@omnisurge/dsh-ui', 'test'] },
-  'test:compaction-budget': { label: 'test:compaction-budget', command: ['node', '--test', 'test/compaction-budget.test.mjs', 'test/compaction-budget-hook.test.mjs'] },
   'test:compaction-guard': { label: 'test:compaction-guard', command: ['node', '--test', 'test/compaction-guard.test.mjs', 'test/compaction-guard-fixture.test.mjs'] },
   'test:team-mode': { label: 'test:team-mode', command: ['node', '--test', 'test/team-mode.test.mjs', 'test-development/manager-lifecycle.test.mjs'] },
   'test:effort-slider': { label: 'test:effort-slider', command: ['node', '--test', 'test-development/effort-slider.test.mjs'] },
@@ -34,7 +33,6 @@ export const AFFECTED_CHECKS = {
  * packages/suite/lib/client.js. The returned plan always moves build to the front. */
 const BUILD_DEPENDENT_CHECKS = new Set([
   'check:ocr-card',
-  'test:compaction-budget',
   'test:compaction-guard',
   'test:team-mode',
   'test:effort-slider',
@@ -52,7 +50,6 @@ const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 const CLIENT_FILE_PATTERN = new RegExp(`^packages/suite/src/(?:${CLIENT_FILES.map(escapeRegExp).join('|')})$`, 'u');
 
 const rules = [
-  { pattern: /^packages\/suite\/src\/compaction-budget(?:-core|-provenance)?\.ts$/, checks: ['test:compaction-budget', 'check:layering'] },
   { pattern: /^(?:AGENTS|README)\.md$/, checks: ['check:docs', 'check:target'] },
   { pattern: /^docs\//, checks: ['check:docs', 'check:target'] },
   { pattern: /^packages\/suite\/src\/compaction-guard\.ts$/, checks: ['test:compaction-guard', 'check:layering'] },
@@ -61,8 +58,7 @@ const rules = [
   { pattern: /^packages\/suite\/src\/ocr\/client\.js$/, checks: ['build', 'check:ocr-card', 'check:copy', 'check:client-ui', 'test:unit', 'check:layering'] },
   // The effort slider is an explicit Client product skin: its own focused suite plus the shared gates.
   { pattern: /^packages\/suite\/src\/effort-slider\/client\//, checks: ['check:client-ui', 'check:copy', 'test:effort-slider'] },
-  // All remaining Client-group files (main Client, search, tools, teams, document-parse,
-  // compaction-budget, failure/readiness helpers) get the vocabulary and copy gates.
+  // All remaining Client-group files get the vocabulary and copy gates.
   { pattern: CLIENT_FILE_PATTERN, checks: ['check:client-ui', 'check:copy', 'test:unit', 'check:layering'] },
   { pattern: /^packages\/suite\/src\/team-mode\.ts$|^packages\/suite\/src\/teams\//, checks: ['test:team-mode'] },
   { pattern: /^packages\/suite\/src\//, checks: ['test:unit', 'check:layering'] },

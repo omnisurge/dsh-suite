@@ -1003,7 +1003,7 @@ export function registerEnvironmentTool(ctx:Context,owner:EnvironmentToolOwner):
 export function registerComponentTool(ctx:Context,owner:ComponentToolOwner):void{
  ctx.tools.register(defineTool({
   name:'suite_component',
-  description:'Read-only Suite module inventory: module ids, names, carried Suite version, running module version, row state, remaining user action, and boot-recovery receipt. Modules cannot be installed/upgraded separately; changes apply after app restart.',
+  description:'Read-only Suite module inventory, versions, status, next steps and boot recovery. Modules install and upgrade together; restart to apply changes.',
   parameters:{
    action:{type:'string',enum:['status'],required:true,description:'Read-only inventory and module statuses.'},
   },
@@ -1021,7 +1021,7 @@ export function registerComponentTool(ctx:Context,owner:ComponentToolOwner):void
 export function registerUpgradeTool(ctx:Context,owner:UpgradeToolOwner):void{
  ctx.tools.register(defineTool({
   name:'suite_upgrade',
-  description:'Suite self-upgrade. status (offline): lists staged or metadata-only candidates and refusals; no download or install. upgrade: downloads an unstaged candidate only after exact expectedVersion consent, verifies its SHA256SUMS, manifest and peer pins, then replaces Suite (rejects downgrades, foreign/mismatched archives); reports SUITE_UPGRADE_RESTART_REQUIRED (loads on restart).',
+  description:'Offline status lists candidates and refusals. Upgrade only with explicit user consent to the exact expectedVersion before download or install. Verifies checksums, manifest and peer pins; rejects downgrades and mismatches. Restart required.',
   parameters:{
    action:{type:'string',enum:['status','upgrade'],required:true,description:'status inspects safely; upgrade installs the reported candidate.'},
    expectedVersion:{type:'string',description:'Required for upgrade: exact target version from status; mismatches refuse.'},

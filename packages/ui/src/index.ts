@@ -26,7 +26,7 @@ export { latestRefresh, watchCatalog, type CatalogEvents } from "./catalog-refre
 export { ActionGroup, FormGrid, ListRow, Disclosure, ListGroup, resolveListGroupCollapsed, useListGroupCollapse, type ActionGroupAlign, type ActionGroupProps, type FormGridProps, type ListRowProps, type DisclosureProps, type ListGroupProps, type ListGroupCollapseOptions, type ListGroupCollapseState } from "./Layout.js";
 export { KeyValueList, shortenIdentity, type KeyValueItem, type KeyValueListProps } from "./KeyValue.js";
 export { Checkbox, Switch, RadioGroup, NumberInput, SearchInput, Slider, type CheckControlProps, type CheckboxProps, type SwitchAlign, type SwitchProps, type RadioGroupProps, type NumberInputProps, type SearchInputProps, type SliderProps } from "./FormControls.js";
-export { Progress, Skeleton, type ProgressProps, type SkeletonProps } from "./Progress.js";
+export { Progress, QuotaDisplay, Skeleton, type ProgressProps, type QuotaDisplayItem, type QuotaDisplayProps, type SkeletonProps } from "./Progress.js";
 export {
   CapsuleSwitch,
   type CapsuleOption,

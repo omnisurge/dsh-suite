@@ -129,6 +129,8 @@ export class ComponentInventory {
   // Enabling and disabling a row is the official switch's fact, never this page's: the card only says
   // what the single remaining user action is.
   if(!owner.enabled)return {...base,state:'disabled',nextAction:'enable-row',diagnostic:'COMPONENT_ROW_DISABLED'};
+  // A customized or unavailable upstream PTC can leave the plugin active without a preset.
+  if(definition.id==='ptc-plus'&&loadedVersion===null)return {...base,state:'unconfirmed',nextAction:'check-runtime',diagnostic:'COMPONENT_RUNTIME_UNCONFIRMED'};
   if(owner.fiberPhase!=='active'||!await this.probe.dispatchConfirmed(definition))return {...base,state:'unconfirmed',...(definition.effect?{effect:unconfirmedEffect('row-not-active')}:{}),nextAction:'check-runtime',diagnostic:'COMPONENT_RUNTIME_UNCONFIRMED'};
   // A module that declares no runtime probe has no running-version fact to prove. It is a config-only
   // contribution, never a ready runtime; readiness would overclaim what this inventory can observe.

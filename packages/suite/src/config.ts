@@ -6,7 +6,6 @@ import {join} from 'node:path';
  * directory remains available to developers, and discovery never installs anything without an explicit
  * version-bound consent. */
 export const DEFAULT_RELEASE_DIRECTORY=join(homedir(),'Omnisurge','releases');
-export interface LimitModeConfig{enabled:boolean;models:string[];text:string;}
 /** ADR-068/ADR-080: where new Suite releases come from. `github` is the factory default and names the
  * public release repository (`omnisurge/dsh-suite`, channel `stable`); `local` is the historical
  * release directory a developer can still select. The kind is a closed set: an unreadable value keeps the
@@ -152,8 +151,7 @@ export function normalizeUpdateSource(value:unknown):UpdateSource{
  };
 }
 
-/** 极限模式（ADR-058）：默认关闭；文本默认空，所以即使被打开也不会注入空段之外的东西。
- * 这里不做"命中校验"——运行期判定在 limit-mode.ts 里，页面只显示事实。 */
+/** ADR-169：原先伴生的极限模式字段已退役；套件根配置只保留自升级、多模态与工具等行。 */
 export const Config=z.object({
  releaseDirectory:z.string().default(DEFAULT_RELEASE_DIRECTORY).description('Absolute directory holding one subdirectory per release (manifest.json plus SHA256SUMS). Blank disables local upgrades.').volatile(),
  updateSource:UpdateSourceSchema.description('Where new Suite releases are discovered: the public GitHub Release repository (default, ADR-080) or a local release directory; a verified download lands in the separate fetched root (ADR-068).').volatile(),

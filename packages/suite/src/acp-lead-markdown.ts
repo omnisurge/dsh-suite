@@ -56,8 +56,8 @@ export function normalizeMarkdownFileUrlTarget(rawTarget: string): string | null
 }
 
 export interface MarkdownFileLinkNormalizer {
-  push(chunk: string): string;
-  flush(): string;
+  push(chunk: string, startsParagraph?: boolean): string;
+  flush(endOfText?: boolean): string;
 }
 
 /**
@@ -79,6 +79,9 @@ export function createMarkdownFileLinkNormalizer(): MarkdownFileLinkNormalizer {
   let lineFenceHasBacktickInInfo = false;
   let lineFenceClosingValid = true;
   let inlineCodeTicksAtLineStart = 0;
+  let trailingBreaks = 2;
+  let pendingIndent: string | undefined;
+  const closesFence = () => lineFenceChar === fenceChar && lineFenceLen >= fenceLen && lineFenceClosingValid;
 
   let inlineCodeTicks = 0;
   let tickRun = 0;
@@ -109,6 +112,7 @@ export function createMarkdownFileLinkNormalizer(): MarkdownFileLinkNormalizer {
   const advanceLineState = (ch: string) => {
     if (ch === '\r') return;
     if (ch === '\n') {
+      trailingBreaks = Math.min(2, trailingBreaks + 1);
       if (!inFence) {
         if (
           inlineCodeTicksAtLineStart === 0 &&
@@ -124,11 +128,7 @@ export function createMarkdownFileLinkNormalizer(): MarkdownFileLinkNormalizer {
           inlineCodeTicks = 0;
           tickRun = 0;
         }
-      } else if (
-        lineFenceChar === fenceChar &&
-        lineFenceLen >= fenceLen &&
-        lineFenceClosingValid
-      ) {
+      } else if (closesFence()) {
         inFence = false;
         fenceChar = '';
         fenceLen = 0;
@@ -146,6 +146,7 @@ export function createMarkdownFileLinkNormalizer(): MarkdownFileLinkNormalizer {
     }
 
     if (ch !== ' ' && ch !== '\t') {
+      trailingBreaks = 0;
       lineHasNonWs = true;
     }
 
@@ -403,14 +404,41 @@ export function createMarkdownFileLinkNormalizer(): MarkdownFileLinkNormalizer {
   };
 
   return {
-    push(chunk: string): string {
+    push(chunk: string, startsParagraph = false): string {
       if (typeof chunk !== 'string' || !chunk) return '';
       const out: string[] = [];
+      // A new message may start with several deltas of indentation or blank lines.
+      // Delay just the indentation until it is clear how many line breaks are missing.
+      if (startsParagraph && trailingBreaks < 2 && (linkState === 'none' || linkBuf === ']')
+        && (inFence ? closesFence() : inlineCodeTicks === tickRun)) {
+        pendingIndent ??= '';
+      }
+      if (pendingIndent !== undefined) {
+        const first = chunk.search(/\S/u);
+        const afterBreak = chunk.lastIndexOf('\n', first < 0 ? chunk.length : first) + 1;
+        if (afterBreak > 0) {
+          runChunk(pendingIndent + chunk.slice(0, afterBreak), out);
+          pendingIndent = '';
+          chunk = chunk.slice(afterBreak);
+        }
+        if (first < 0 && trailingBreaks < 2) {
+          pendingIndent += chunk;
+          return out.join('');
+        }
+        runChunk('\n'.repeat(2 - trailingBreaks), out);
+        chunk = pendingIndent + chunk;
+        pendingIndent = undefined;
+      }
       runChunk(chunk, out);
       return out.join('');
     },
-    flush(): string {
+    flush(endOfText = true): string {
       const out: string[] = [];
+      // Reasoning can interrupt a message after indentation but before its first word.
+      if (endOfText) {
+        if (pendingIndent) runChunk(pendingIndent, out);
+        pendingIndent = undefined;
+      }
       while (linkState !== 'none' && linkBuf) {
         out.push(linkBuf[0]);
         const replay = linkBuf.slice(1);

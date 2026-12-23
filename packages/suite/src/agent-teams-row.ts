@@ -1,7 +1,6 @@
 /** 自有 agent-teams 行（模块名 → 行 id 由用户 profile 决定，不写死）。
  *
- * 极限模式的状态与配置都住在这条自定义行里（ADR-062）：行 schema 声明 `limitMode`（volatile），
- * Host 只在运行期读它，不复制默认值。团队成员卡退役后（ADR-093），本模块是这条行唯一的 Host 读入口。
+ * 团队成员卡退役后（ADR-093），本模块是这条行唯一的 Host 读入口。ADR-169 已退役极限模式，行 schema 不再有 limitMode。
  */
 export const AGENT_TEAMS_ROW_NAME='@omnisurge/dsh-suite/agent-teams';
 

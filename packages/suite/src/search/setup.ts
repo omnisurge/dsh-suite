@@ -26,7 +26,7 @@ export class SearxngSetup extends TypertRemoteService {
     ctx.effect(()=>async()=>{this.lifetime.abort();await this.core.settled();},'searxng setup: abort owned checks and await settlement');
     ctx.tools.register(defineTool({
       name:'searxng_setup',
-      description:'Read-only SearXNG diagnostics. inspect: schema, defaults, redacted config and credential state. check: bounded provider probe (en/zh matching lang; default/auto/custom both), reporting HTTP/JSON/errors/latency/domain matches. Does not edit config, expose secrets, deploy or prove global web_search routing.',
+      description:'Read-only SearXNG: inspect redacted config and credential health offline; check runs a bounded network probe. No writes, secret exposure or deployment. Does not verify web_search routing.',
       parameters:{action:{type:'string',enum:['inspect','check'],required:true,description:'inspect skips network; check probes provider (explicit engines require configured service catalogue).'}},
       output:{schema:{type:'object',additionalProperties:false,properties:{action:{type:'string',enum:['inspect','check'],required:true},report:{type:'json',required:true}}},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
       timeoutMs:20000,isConcurrencySafe:args=>args.action==='inspect',

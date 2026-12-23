@@ -117,6 +117,12 @@ export interface ApplyAcpToolCallUpdateOptions {
 
 export interface ApplyAcpToolCallUpdateResult {
   readonly applied: boolean;
+  readonly newStep?: boolean;
+  /** True when projecting this frame changed the visible step content (ignores repeat snapshots). */
+  readonly changed?: boolean;
+  readonly status?: AcpStepEntry['status'];
+  /** The step id this frame resolved to; used to count distinct steps per turn. */
+  readonly stepId?: string;
   readonly summary?: string;
 }
 
@@ -170,19 +176,21 @@ export function applyAcpToolCallUpdate(
       ? existing.elapsedMs
       : Math.max(0, now - startedAt));
 
-  pushBoundedStep(
-    options.steps,
-    {
-      id: callId,
-      status,
-      kind: stepKind,
-      detail,
-      startedAt,
-      ...(elapsedMs !== undefined ? { elapsedMs } : {}),
-    },
-    maxSteps,
-    options.seenStepIds,
-  );
+  const nextStep: AcpStepEntry = {
+    id: callId,
+    status,
+    kind: stepKind,
+    detail,
+    startedAt,
+    ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+  };
+  const changed = !existing
+    || existing.status !== nextStep.status
+    || existing.kind !== nextStep.kind
+    || existing.detail !== nextStep.detail
+    || existing.startedAt !== nextStep.startedAt
+    || existing.elapsedMs !== nextStep.elapsedMs;
+  pushBoundedStep(options.steps, nextStep, maxSteps, options.seenStepIds);
 
   let latestRunning: AcpStepEntry | undefined;
   for (let i = options.steps.length - 1; i >= 0; i -= 1) {
@@ -197,6 +205,10 @@ export function applyAcpToolCallUpdate(
 
   return {
     applied: true,
+    newStep: !existing,
+    changed,
+    status,
+    stepId: callId,
     ...(summary !== undefined ? { summary } : {}),
   };
 }

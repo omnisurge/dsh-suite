@@ -27,12 +27,11 @@ import {registerComponentTool,registerUpgradeTool} from './tool.js';
 import {BootGuard} from './recovery.js';
 import {StartupHealer} from './heal.js';
 import {SuiteUpgrade} from './upgrade.js';
-import {applyCompactionSmallWindowPreset,readCompactionBasicStatus,readCompactionModelCatalog,type CompactionBasicTuningDeps} from './compaction-basic-tuning.js';
 import {attachPtcSdkDedup} from './ptc-sdk-dedup.js';
 import type {PtcSdkDedupStats} from './ptc-sdk-dedup.js';
 import {attachSkillCacheBridge,type SkillCacheBridgeHandle} from './skills-cache-bridge.js';
 import {attachAttachmentMimeNormalizer} from './mime-sniff.js';
-import type {CompactionBasicApplyResult,CompactionBasicStatus,CompactionModelCatalog,ComponentDefinition,ComponentSetStatus,DevelopmentOperation,DevelopmentStatus,HealRecord,HostRuntimeBuild,PtcSdkDedupStatus,SkillCacheRefreshBridgeStatus,UpgradeResult,UpgradeStatus} from './types.js';
+import type {ComponentDefinition,ComponentSetStatus,DevelopmentOperation,DevelopmentStatus,HealRecord,HostRuntimeBuild,PtcSdkDedupStatus,SkillCacheRefreshBridgeStatus,UpgradeResult,UpgradeStatus} from './types.js';
 export type {ComponentDefinition,ComponentStatus,ComponentSetStatus,RecoveryReceipt,UpgradeStatus,UpgradeResult,BuildCapabilities,BuildResult,ClientRuntimeBuild,DevelopmentOperation,DevelopmentStatus,HostRuntimeBuild} from './types.js';
 /**
  * Everything that touches the plugin API lives here on purpose: this module is imported dynamically by the
@@ -225,11 +224,17 @@ export class SuiteDevelopment extends TypertRemoteService {
    this.heal=this.healer.begin().catch((error:unknown)=>{ctx.logger?.warn?.('SUITE_HEAL_FAILED',{message:String((error as Error)?.message??error)});});
    return ()=>this.healer.dispose();
   },'suite start-up healer: contain the entries the official inventory reports as failed');
-  ctx.effect(()=>attachPtcSdkDedup(ctx,{
-   isEnabled:()=>this.ptcSdkDedupConfig(),
-   onObserved:(stats)=>{this.ptcSdkDedupLastRun=stats;},
-   warn:(message,detail)=>{ctx.logger?.warn?.(message,detail);},
-  }),'omnisurge:ptc-sdk-dedup: lossless tools:sdk declaration deduplication');
+  ctx.inject(['systemPrompt'],prompt=>{
+   prompt.effect(()=>attachPtcSdkDedup(prompt,{
+    isEnabled:()=>this.ptcSdkDedupConfig(),
+    incremental:agent=>{
+     const plus=ctx.get('omnisurgePtcPlus');
+     return Boolean(plus?.incrementalSdk && plus.appliesTo(agent.ctx));
+    },
+    onObserved:(stats)=>{this.ptcSdkDedupLastRun=stats;},
+    warn:(message,detail)=>{ctx.logger?.warn?.(message,detail);},
+   }),'omnisurge:ptc-sdk-dedup: lossless tools:sdk declaration deduplication');
+  });
   ctx.effect(()=>{
    const handle=attachSkillCacheBridge(ctx,{
     isEnabled:()=>this.skillCacheBridgeConfig(),
@@ -449,31 +454,6 @@ export class SuiteDevelopment extends TypertRemoteService {
    ()=>{if(!want)this.skillCacheBridge?.cancelPending();},
   );
   return this.skillCacheBridgeSnapshot(res);
- }
- private compactionBasicTuningDeps():CompactionBasicTuningDeps{
-  return {
-   configEditor:this.configEditorService() as unknown as CompactionBasicTuningDeps['configEditor'],
-   agents:this.lookup('agents') as CompactionBasicTuningDeps['agents'],
-   agentPresets:this.lookup('agentPresets') as CompactionBasicTuningDeps['agentPresets'],
-   agentDefaultModel:this.lookup('agentDefaultModel') as CompactionBasicTuningDeps['agentDefaultModel'],
-   sessionProjections:this.lookup('sessionProjections') as CompactionBasicTuningDeps['sessionProjections'],
-   llm:this.lookup('llm') as CompactionBasicTuningDeps['llm'],
-  };
- }
- /** ADR-128: read active context window & @deepseek-ai/dsh-compaction-basic preset status. */
- @Remote
- async readCompactionBasicStatus():Promise<CompactionBasicStatus>{
-  return readCompactionBasicStatus(this.compactionBasicTuningDeps());
- }
- /** ADR-134 D3: read registered LLM providers, models & context windows for fallback selection. */
- @Remote
- async readCompactionModelCatalog():Promise<CompactionModelCatalog>{
-  return readCompactionModelCatalog(this.compactionBasicTuningDeps());
- }
- /** ADR-128: apply minimal small-window override preset to nested @deepseek-ai/dsh-compaction-basic. */
- @Remote
- async applyCompactionSmallWindowPreset():Promise<CompactionBasicApplyResult>{
-  return applyCompactionSmallWindowPreset(this.compactionBasicTuningDeps());
  }
  /** ADR-079: where the durable install record lives. The reply of a self-replacing install can be lost with
   * the plugin tree, so the attempt itself is recorded in profile state before the official transaction runs

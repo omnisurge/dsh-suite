@@ -195,7 +195,7 @@ export function registerAcpTools(ctx: Context, service: AcpService): () => void 
     defineTool({
       name: 'acp_agents',
       description:
-        'List available external ACP coding assistants (built-in presets such as Antigravity（反重力 / agy）, Claude Code（claude / cc）, Codex, OpenCode, Cursor Agent, Devin, plus custom agents), their aliases, binary detection, persisted probe readiness/lastError, credential health (never secret values), installHints, capability boundaries (external independent sandbox, optional controlled read-only MCP bridge status, plain text output, no parent context inheritance), and current session permission mode.',
+        'List built-in/custom ACP assistants, aliases, readiness/errors, install hints, credential health (never secrets) and session permissions. Independent sandbox, no parent context, plain text output; optional controlled read-only MCP bridge.',
       parameters: {},
       output: {
         schema: {
@@ -436,7 +436,7 @@ export function registerAcpTools(ctx: Context, service: AcpService): () => void 
     defineTool({
       name: 'acp_steer',
       description:
-        'Soft-interrupt the in-flight turn of an active ACP task without killing the external process: sends session/cancel, waits for the current turn to settle, then starts exactly one new turn on the same external session (turnCount + 1). The next turn reuses the warm connection when the cancelled turn settles cleanly; when the CLI exited on cancel, that same turn path reconnects and calls session/resume on the original session id. No automatic retry. acp_cancel remains the hard stop that terminates the process.',
+        'Soft-cancel the active ACP turn, wait for it to settle, then start exactly one new turn in the same session (resume if needed). No automatic retry. Use acp_cancel for a hard stop.',
       parameters: {
         runId: { type: 'string', required: true, description: 'Run ID returned by acp_delegate.' },
         prompt: { type: 'string', required: true, description: 'Corrective instruction for the next turn.' },

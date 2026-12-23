@@ -14,7 +14,6 @@ import { NotesEntryDrawer, NotesStructuredView } from './notes-editor.js';
 /**
  * Agent Teams 设置：三张独立设置卡（ADR-093 退役成员上限卡后；ADR-097 增加团队模式卡；ADR-121 Batch B1 UI 2.0）。
  * - TeamModeCard 团队模式：新会话默认开启的官方 defaultEnabled 开关，走官方 configEditor。
- * - ExtremeCard  极限模式：只一个开关（规则 deepseek+flash 与提示词内置），configForms 即时生效。
  * - NotesCard    环境笔记：profile 级、所有会话添加的一段系统提示。
  *
  * 纪律（ADR-054/058/060/061/062/065/121 + AGENTS §5/§11）：
@@ -31,8 +30,6 @@ const REASON = (issue) => (issue && issue.message ? issue.message : String(issue
 const ROOT = 'omni-ui-tokens omni-ui-stack';
 const READ_TIMEOUT_MS = 15000;
 
-const EXTREME_MODELS = [...limits.defaultModels];
-const EXTREME_TEXT = limits.extremePromptText;
 const NOTES_MAX_BYTES = limits.maxNotesBytes;
 
 const utf8Bytes = (text) => {
@@ -95,12 +92,6 @@ const en = {
   unchanged: 'No change.',
   unsavedChanges: 'Unsaved changes',
   refused: 'Could not save changes. Please try again, or reopen plugin settings if it keeps failing.',
-  extremeTitle: 'Extreme mode',
-  extremeSummary: 'Extreme mode for DeepSeek Flash',
-  extremeSummaryOn: 'Extreme mode for DeepSeek Flash (currently: on)',
-  extremeSummaryOff: 'Extreme mode for DeepSeek Flash (currently: off)',
-  extremeDesc: 'Applies only to models matching the built-in rule. When on, the model expands thinking and responses fully; takes effect from the next step after saving without restarting.',
-  enableLabel: 'Enable extreme mode',
   teamTitle: 'Team mode',
   teamSummary: 'New sessions start with team mode',
   teamSummaryOn: 'New sessions start with team mode (currently: on)',
@@ -112,24 +103,7 @@ const en = {
   teamUnavailable: 'The official Agent Teams setting is unavailable; defaults cannot be changed.',
   teamSaveFailed: 'The default was not saved. Please try again.',
   teamSavedToast: 'Team mode default saved.',
-  modelUnreadable: 'cannot read the current session',
-  limitRuleLabel: 'Match rule',
-  limitRuleBuiltin: 'Built-in rule (model name must contain {patterns})',
-  limitRuleNone: 'none',
-  sampleLabel: 'Current sample model',
-  sampleModelHint: 'Sampled from the most recent active session; other sessions may use a different model.',
-  matched: 'Current sample model matched; prompt is active.',
-  notMatched: 'Current sample model does not match; prompt not added.',
-  notDeterminable: 'Cannot tell yet; adding the prompt depends on each session’s model.',
-  matchedButOff: 'Model matched, but the switch is off (or the prompt is empty); prompt not added.',
-  limitUnavailable: 'System prompts are unavailable in this app; extreme mode cannot be used.',
   stale: 'These settings were updated elsewhere while you were editing. Nothing was saved to avoid overwriting; reload before saving again.',
-  limitStaleFooter: 'Unsaved changes; reload before saving',
-  limitCleanFooter: 'No unsaved changes',
-  limitRefusedFooter: 'Changes were not saved',
-  limitSavedToast: 'Extreme mode settings saved.',
-  limitReloadedToast: 'Latest settings reloaded.',
-  reloadLatest: 'Reload',
   notesTitle: 'Environment notes',
   notesSummary: 'Structured environment notes & project conventions',
   notesSummaryUsed: 'Environment notes ({bytes} / {max} bytes used)',
@@ -252,12 +226,6 @@ const zh = {
   unchanged: '没有变化。',
   unsavedChanges: '有未保存的更改',
   refused: '这次保存没有成功，请重试；如果仍然失败，请重新打开插件设置。',
-  extremeTitle: '极限模式',
-  extremeSummary: 'DeepSeek Flash 极限模式',
-  extremeSummaryOn: 'DeepSeek Flash 极限模式（当前：开启）',
-  extremeSummaryOff: 'DeepSeek Flash 极限模式（当前：关闭）',
-  extremeDesc: '仅适用于匹配内置条件的模型。开启后允许模型充分展开思考与输出，保存后从下一步生效，无需重启。',
-  enableLabel: '启用极限模式',
   teamTitle: '团队模式',
   teamSummary: '新会话默认开启团队模式',
   teamSummaryOn: '新会话默认开启团队模式（当前：开启）',
@@ -269,24 +237,7 @@ const zh = {
   teamUnavailable: '官方团队功能暂不可用，当前无法修改默认值。',
   teamSaveFailed: '默认值未保存成功，请重试。',
   teamSavedToast: '团队模式默认设置已保存',
-  modelUnreadable: '读不到当前会话',
-  limitRuleLabel: '匹配条件',
-  limitRuleBuiltin: '内置规则（模型名需含 {patterns}）',
-  limitRuleNone: '无',
-  sampleLabel: '当前取样模型',
-  sampleModelHint: '取样来自最近活跃会话，不代表所有会话均使用同一模型。',
-  matched: '当前取样模型已匹配，提示词生效中',
-  notMatched: '当前取样模型不匹配，未添加提示',
-  notDeterminable: '暂时无法判断；是否生效取决于各会话实际模型',
-  matchedButOff: '模型已匹配，但开关已关闭（或提示为空），未添加提示',
-  limitUnavailable: '当前应用不支持系统提示，极限模式暂不可用。',
   stale: '编辑期间该设置已在别处更新，本次未保存以避免覆盖；请先重新载入后再试。',
-  limitStaleFooter: '有未保存的更改，请先重新载入',
-  limitCleanFooter: '无未保存更改',
-  limitRefusedFooter: '保存未生效',
-  limitSavedToast: '极限模式设置已保存',
-  limitReloadedToast: '已重新载入最新配置',
-  reloadLatest: '重新载入',
   notesTitle: '环境笔记',
   notesSummary: '结构化环境笔记与项目约定',
   notesSummaryUsed: '环境笔记（已用 {bytes} / {max} 字节）',
@@ -428,232 +379,6 @@ function LoadFailed({ t, issue, onRetry }) {
 
 function Loading({ t }) {
   return h('p', { className: 'omni-ui-hint', 'data-testid': 'teams-loading' }, t('loading'));
-}
-
-function ExtremeCard({ t, wire, limitForm, view }) {
-  const call = React.useMemo(() => makeCall(wire), [wire]);
-  const st = loadState();
-  const [status, setStatus] = React.useState(null);
-  const [persistedEnabled, setPersistedEnabled] = React.useState(false);
-  const [enabled, setEnabled] = React.useState(false);
-  const [baseRev, setBaseRev] = React.useState(null);
-  const [save, setSave] = React.useState(null);
-  const [reloading, setReloading] = React.useState(false);
-  const snapshot = React.useCallback(() => (limitForm && typeof limitForm.getSnapshot === 'function' ? limitForm.getSnapshot() : null), [limitForm]);
-
-  const applyLoaded = React.useCallback((value, s) => {
-    setStatus(value);
-    setBaseRev(s && typeof s.revision === 'number' ? s.revision : null);
-    const stored = s && s.value && s.value.limitMode ? s.value.limitMode : null;
-    const persisted = stored ? stored.enabled === true : !!(value && value.enabled === true);
-    setPersistedEnabled(persisted);
-    setEnabled(persisted);
-    setSave(null);
-  }, []);
-
-  const load = React.useCallback(async () => {
-    st.setPhase('loading');
-    st.setIssue(null);
-    try {
-      const value = await call('limitModeStatus');
-      if (!st.alive.current) return;
-      applyLoaded(value, snapshot());
-      st.setPhase('ready');
-    } catch (failure) {
-      if (!st.alive.current) return;
-      st.setIssue(REASON(failure));
-      st.setPhase('failed');
-    }
-  }, [applyLoaded, call, snapshot]);
-
-  React.useEffect(() => { void load(); }, [load]);
-
-  const reloadLatest = async () => {
-    if (reloading) return;
-    setReloading(true);
-    try {
-      const value = await call('limitModeStatus');
-      if (!st.alive.current) return;
-      applyLoaded(value, snapshot());
-      showToast({ kind: NS + '-limit', text: t('limitReloadedToast'), tone: 'ok', closeLabel: t('closeToast') });
-    } catch (failure) {
-      if (st.alive.current) setSave({ state: 'refused', code: REASON(failure) });
-    } finally {
-      if (st.alive.current) setReloading(false);
-    }
-  };
-
-  const saveToggle = async () => {
-    if (!limitForm || typeof limitForm.getSnapshot !== 'function') {
-      setSave({ state: 'refused', code: 'LIMIT_MODE_CONFIG_UNAVAILABLE' });
-      return;
-    }
-    const s = limitForm.getSnapshot();
-    if (!s || s.status !== 'ready' || s.writable !== true) {
-      setSave({ state: 'refused', code: 'LIMIT_MODE_CONFIG_UNAVAILABLE' });
-      return;
-    }
-    if (typeof baseRev !== 'number' || baseRev !== s.revision) {
-      setSave({
-        state: 'stale',
-        code: 'LIMIT_MODE_REVISION_CONFLICT',
-        detail: `expectedRevision=${String(baseRev)}, currentRevision=${String(s.revision)}`,
-      });
-      return;
-    }
-    const stored = s.value && s.value.limitMode ? s.value.limitMode : {};
-    const next = { enabled, models: [...EXTREME_MODELS], text: EXTREME_TEXT };
-    const unchanged = (stored.enabled === true) === next.enabled
-      && JSON.stringify(Array.isArray(stored.models) ? stored.models : []) === JSON.stringify(next.models)
-      && (typeof stored.text === 'string' ? stored.text : '') === next.text;
-    if (unchanged) {
-      setSave({ state: 'unchanged' });
-      return;
-    }
-    setSave({ state: 'saving' });
-    try {
-      const accepted = await limitForm.mutate([{ op: 'set', path: ['limitMode'], value: next }], baseRev);
-      if (!st.alive.current) return;
-      const s2 = snapshot();
-      if (!accepted) {
-        if (s2 !== null && s2 !== undefined && s2.revision !== undefined && s2.revision !== baseRev) {
-          setSave({
-            state: 'stale',
-            code: 'LIMIT_MODE_REVISION_CONFLICT',
-            detail: `expectedRevision=${String(baseRev)}, currentRevision=${String(s2.revision)}`,
-          });
-        } else {
-          setSave({ state: 'refused', code: 'SETTINGS_NOT_CONFIRMED' });
-        }
-        return;
-      }
-      setBaseRev(s2 && typeof s2.revision === 'number' ? s2.revision : baseRev);
-      setPersistedEnabled(next.enabled);
-      setStatus((current) => (current ? { ...current, enabled: next.enabled, models: next.models, textLength: next.text.trim().length } : current));
-      setSave({ state: 'saved' });
-      showToast({ kind: NS + '-limit', text: t('limitSavedToast'), tone: 'ok', closeLabel: t('closeToast') });
-    } catch (failure) {
-      if (st.alive.current) setSave({ state: 'refused', code: REASON(failure) });
-    }
-  };
-
-  const available = st.phase === 'ready' && status && status.available === true;
-  const summaryText = available
-    ? (persistedEnabled ? t('extremeSummaryOn') : t('extremeSummaryOff'))
-    : t('extremeSummary');
-
-  if (st.phase === 'loading') return h(Shell, { view, summary: summaryText }, h(Loading, { t }));
-  if (st.phase === 'failed') return h(Shell, { view, summary: summaryText }, h(LoadFailed, { t, issue: st.issue, onRetry: () => void load() }));
-
-  const sel = status && status.selection;
-  // "unreadable" is not "does not match": when no agent can answer, the page says it cannot tell.
-  const modelText = sel ? sel.provider + '/' + sel.model : t('modelUnreadable');
-  const rulePatterns = status && Array.isArray(status.models) ? status.models : [];
-  const ruleText = rulePatterns.length > 0 ? fill(t('limitRuleBuiltin'), { patterns: rulePatterns.join(' + ') }) : t('limitRuleNone');
-  const hasPromptText = typeof status?.textLength === 'number'
-    ? status.textLength > 0
-    : (typeof status?.text === 'string' ? status.text.trim().length > 0 : EXTREME_TEXT.trim().length > 0);
-  const injectActive = persistedEnabled && !!(status && status.matched) && hasPromptText;
-  const statusTone = injectActive ? 'ok' : (!sel ? 'warn' : 'neutral');
-  const statusText = injectActive
-    ? t('matched')
-    : (!sel ? t('notDeterminable') : (status && status.matched ? t('matchedButOff') : t('notMatched')));
-
-  const saving = save !== null && save.state === 'saving';
-  const isStale = save !== null && save.state === 'stale';
-  const dirty = enabled !== persistedEnabled;
-
-  const conflictOrErrorBanner = isStale
-    ? h(Banner, { tone: 'warn', role: 'alert', 'data-testid': 'limit-mode-stale' },
-        h('p', null, t('stale')),
-        h(ActionGroup, { align: 'start' },
-          h(Button, {
-            variant: 'default',
-            size: 'sm',
-            busy: reloading,
-            'data-testid': 'limit-mode-reload',
-            onClick: () => void reloadLatest(),
-          }, t('reloadLatest'))),
-        h(DiagnosticDisclosure, {
-          testId: 'limit-mode-stale-raw',
-          title: t('rawDetails'),
-          text: save.detail || save.code || 'LIMIT_MODE_REVISION_CONFLICT',
-        }))
-    : save !== null && save.state === 'refused'
-      ? h(Banner, { tone: 'err', role: 'alert', 'data-testid': 'limit-mode-save-failed' },
-          h('p', null, t('refused')),
-          save.code ? h(DiagnosticDisclosure, {
-            testId: 'limit-mode-save-raw',
-            title: t('rawDetails'),
-            text: String(save.code),
-          }) : null)
-      : null;
-
-  const footerStatusNode = h('div', { className: 'omni-ui-hint', 'data-testid': 'limit-mode-footer-status' },
-    isStale
-      ? t('limitStaleFooter')
-      : save !== null && save.state === 'saved'
-        ? h(StatusLine, { tone: 'ok', 'data-testid': 'limit-mode-receipt' }, t('saved'))
-        : save !== null && save.state === 'unchanged'
-          ? t('unchanged')
-          : saving
-            ? t('saving')
-            : save !== null && save.state === 'refused'
-              ? t('limitRefusedFooter')
-              : dirty
-                ? t('unsavedChanges')
-                : t('limitCleanFooter'));
-
-  return h(Shell, { view, summary: summaryText },
-    available
-      ? h(React.Fragment, null,
-          h(Switch, {
-            align: 'between',
-            label: t('enableLabel'),
-            description: t('extremeDesc'),
-            'data-testid': 'limit-mode-switch',
-            checked: enabled,
-            disabled: saving || reloading,
-            onChange: (event) => {
-              setEnabled(event.target.checked);
-              setSave((current) => (current && current.state === 'stale' ? current : null));
-            },
-          }),
-          h(StatusLine, { tone: statusTone, 'data-testid': 'limit-mode-status' }, statusText),
-          h(KeyValueList, {
-            'data-testid': 'limit-mode-kv',
-            items: [
-              { label: t('limitRuleLabel'), value: ruleText, 'data-value-testid': 'limit-mode-rule-value' },
-              {
-                label: t('sampleLabel'),
-                value: modelText,
-                mono: Boolean(sel),
-                hint: t('sampleModelHint'),
-                'data-value-testid': 'limit-mode-sample-value',
-              },
-            ],
-          }),
-          conflictOrErrorBanner,
-          h('div', { className: 'omni-ui-actionGroup omni-ui-actionGroup--align-between' },
-            footerStatusNode,
-            h(ActionGroup, { align: 'end' },
-              h(Button, {
-                variant: 'ghost',
-                'data-testid': 'limit-mode-cancel',
-                disabled: !dirty || saving || reloading,
-                onClick: () => {
-                  setEnabled(persistedEnabled);
-                  setSave((current) => (current && current.state === 'stale' ? current : null));
-                },
-              }, t('cancel')),
-              h(Button, {
-                variant: 'primary',
-                'data-testid': 'limit-mode-save',
-                busy: saving,
-                disabled: !dirty || isStale || reloading,
-                onClick: () => void saveToggle(),
-              }, t('save')))))
-      : h(StatusLine, { tone: 'warn', 'data-testid': 'limit-mode-unavailable' }, t('limitUnavailable')));
 }
 
 function TeamModeCard({ t, wire, view }) {
@@ -1048,14 +773,14 @@ export function apply(ctx) {
     });
     return () => { wire.namespace = null; void scoped.dispose(); };
   }, 'omnisurge: hold the teams Remote namespace while the Host serves it');
+  // ADR-169：卡片跟随 Host 行的设置命名空间（行禁用即撤卡），但不以 Remote 命名空间可达为前置；
+  // Config 里有一个不可见的 volatile 行标记，保证命名空间始终被官方 Settings 服务（AGENTS.md）。
   ctx.effect(() => ctx.inject(['configForms'], (inner) => {
     const t = inner.locale.bind(NS);
-    const limitForm = inner.configForms.get(NS);
     return inner.configForms.whileServed([NS], () => {
       const a = registerSettingsPluginCard(inner, { id: NS + '-team', order: 30, label: () => t('teamTitle'), locale: NS, inject: () => ({ t, wire }) }, TeamModeCard);
-      const b = registerSettingsPluginCard(inner, { id: NS + '-limit', order: 31, label: () => t('extremeTitle'), locale: NS, inject: () => ({ t, wire, limitForm }) }, ExtremeCard);
       const c = registerSettingsPluginCard(inner, { id: NS + '-notes', order: 32, label: () => t('notesTitle'), locale: NS, inject: () => ({ t, wire }) }, NotesCard);
-      return () => { a(); b(); c(); };
+      return () => { a(); c(); };
     });
-  }), 'omnisurge: three settings cards for team mode / extreme mode / notes (ADR-097, ADR-093 retired the members card)');
+  }), 'omnisurge: two settings cards for team mode / notes (ADR-097, ADR-169)');
 }

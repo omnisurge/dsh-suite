@@ -29,41 +29,8 @@ export interface HostLivenessFrame {
 /** ADR-151: liveness stream frame emitted by `@omnisurge/dsh-suite/effort-slider` to gate the composer seat. */
 export type EffortSliderStateFrame = HostLivenessFrame;
 
-/** ADR-128: small-window detection and minimal override tuning types for @deepseek-ai/dsh-compaction-basic. */
-export interface CompactionBasicEffectiveConfig {
- readonly thresholdRatio:number;
- readonly maxTokens:number;
- readonly headroomTokens:number;
-}
- export interface CompactionBasicStatus {
-  readonly available:boolean;
-  readonly reason?:string;
-  readonly contextWindow:number|null;
-  readonly isSmallWindow:boolean;
-  readonly needsSmallWindowTuning:boolean;
-  readonly isLegacyPreset?:boolean;
-  readonly current:CompactionBasicEffectiveConfig|null;
-  readonly recommendedPreset:CompactionBasicEffectiveConfig;
-  readonly presetId?:string;
-  readonly model?:{readonly provider:string;readonly model:string};
- }
-export interface CompactionBasicApplyResult {
- readonly ok:true;
- readonly presetId:string;
- readonly entryId?:string;
- readonly applied:CompactionBasicEffectiveConfig;
- readonly current:CompactionBasicEffectiveConfig;
-}
-
-/** ADR-058：极限模式的状态。Remote 边界类型必须住在公开的非 root 类型子路径（typert 生成器的要求），
- * 所以判定逻辑在 limit-mode.ts，跨线缆的形状在这里。 */
-export interface LimitModeSelection {provider:string;model:string;}
-export interface LimitModeStatus {
- available:boolean;code:string|null;enabled:boolean;models:string[];textLength:number;
- selection:LimitModeSelection|null;matched:boolean;
- /** 用户自己的这段提示文本：页内编辑要回填现值，读与写用同一份事实（ADR-060 D4）。 */
- text:string;
-}
+/** ADR-169：持续质量模式（替代极限模式）的 per-session 状态。 */
+export interface ContinuousQualityStatus {available:boolean;code:string|null;enabled:boolean;}
 
 /** ADR-097：团队模式“新会话默认开启”的 Host 事实。`defaultEnabled` 的唯一权威是官方
  * `@deepseek-ai/dsh-agent-team` 行；这个类型只是跨 Remote 的只读快照与保存回执。 */
@@ -73,8 +40,7 @@ export interface TeamModeStatus {
  defaultEnabled:boolean;
 }
 
-/** ADR-093: the Agent Teams member-cap card is retired (the official Subagent page owns depth, capacity and model selection); no member diagnostics or team-config types live here. Limit mode and environment notes keep their own types. */
-/** 极限模式的写入补丁（本插件自己那一行的 `config.limitMode`）；三个键都可选。 */
+/** ADR-093: the Agent Teams member-cap card is retired (the official Subagent page owns depth, capacity and model selection); no member diagnostics or team-config types live here. Environment notes keep their own types. */
 /** ADR-061 / ADR-119：环境笔记（本插件自己的笔记文件 + 结构化条目与系统提示）。 */
 export interface EnvironmentNotesState {
  available:boolean;
@@ -491,25 +457,6 @@ export interface SkillCacheRefreshBridgeStatus {
  forwardedCount:number;
  lastForwardedAt:string|null;
 }
-/** ADR-134 D3: Selectable model entry returned inside a provider group for compaction fallback selection. */
-export interface CompactionModelOption {
- readonly id:string;
- readonly name:string;
- readonly contextWindow:number|null;
-}
-/** ADR-134 D3: Registered LLM provider group and its available models for compaction fallback selection. */
-export interface CompactionModelProviderGroup {
- readonly id:string;
- readonly name:string;
- readonly models:readonly CompactionModelOption[];
-}
-/** ADR-134 D3: Live LLM provider and model catalog snapshot for compaction fallback UI controls. */
-export interface CompactionModelCatalog {
- readonly available:boolean;
- readonly code:string|null;
- readonly providers:readonly CompactionModelProviderGroup[];
- readonly failedProviders?:readonly string[];
-}
 export type {
  AcpAgentCapabilitiesView,
  AcpAgentConfig,
@@ -612,4 +559,3 @@ export interface ConnectorTemplatesWriteFailureDetail {
  readonly code:string;
  readonly message:string;
 }
-

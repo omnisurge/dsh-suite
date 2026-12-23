@@ -117,6 +117,8 @@ export interface AcpDiscoveredOption {
 export interface AcpAuthMethod {
   readonly id: string;
   readonly name?: string;
+  /** How the client signs in. An omitted type is an agent-handled method, the protocol default. */
+  readonly type?: 'agent' | 'terminal';
 }
 
 export interface AcpLastError {
@@ -263,6 +265,7 @@ export interface AcpAgentCapabilitiesView {
   readonly loadSession: boolean;
   readonly resumeSession: boolean;
   readonly closeSession?: boolean;
+  readonly setTitle?: boolean;
   readonly mcpHttp?: boolean;
   readonly mcpSse?: boolean;
   readonly promptImage?: boolean;
@@ -496,6 +499,25 @@ export interface AcpAgentsCatalog {
   readonly availableBridgeMcpServers?: readonly AcpBridgeMcpServerInfo[];
 }
 
+export type AccountAction = 'read' | 'browser' | 'device' | 'logout';
+export interface AccountRequest { id: string; action: AccountAction; revision?: string }
+export interface AccountMeter { label: string; remaining?: number; resetsAt?: number; balance?: string }
+export interface AccountView {
+  revision?: string;
+  state: 'authenticated' | 'unauthenticated' | 'unknown' | 'not_required' | 'configured';
+  label?: string;
+  providerCount?: number;
+  actions: AccountAction[];
+  meters: AccountMeter[];
+  quota: 'ready' | 'unavailable' | 'session' | 'failed' | 'unsupported';
+  checkedAt: number;
+  guide?: 'claude' | 'opencode' | 'cursor' | 'devin' | 'antigravity' | 'key' | 'generic';
+}
+export type AccountFrame =
+  | {kind:'result'; view:AccountView}
+  | {kind:'device'; url:string; code:string}
+  | {kind:'error'; code:'unavailable'|'unsupported'|'failed'|'busy'|'timeout'|'credentials'|'cancelled'|'stale'};
+
 export interface AcpAgentSaveRequest {
   readonly agent: AcpAgentConfig;
 }
@@ -671,6 +693,8 @@ export interface AcpLeadSessionView {
   readonly pendingPermission?: AcpLeadPendingPermission | null;
   readonly summary: string;
   readonly steps: AcpStepEntry[];
+  /** Total distinct steps in the current Lead turn (includes steps evicted from the recent-30 `steps` window). */
+  readonly stepCount?: number;
   readonly plan: AcpPlanEntry[];
   readonly configOptions: AcpConfigOptions;
   readonly discoveredOptions?: readonly AcpDiscoveredOption[];
