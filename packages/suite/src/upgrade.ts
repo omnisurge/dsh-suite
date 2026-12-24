@@ -3,7 +3,7 @@ import {mkdir,readFile,readdir,realpath,rm,stat} from 'node:fs/promises';
 import {basename,isAbsolute,join} from 'node:path';
 import {readTarGz} from './tar.js';
 import {validateReleaseComponentManifest} from './components.js';
-import type {ComponentDefinition,UpgradeCandidate,UpgradeInstallRecord,UpgradeResult,UpgradeStatus} from './types.js';
+import type {BlockedRelease,ComponentDefinition,UpgradeCandidate,UpgradeInstallRecord,UpgradeResult,UpgradeStatus} from './types.js';
 // ADR-068: the fetcher's outcome and the facts the canonical candidate check returns to it. Type-only: the
 // fetcher imports this module's value exports (the version comparison and the checksum parser), so the two
 // modules stay one dependency direction at runtime.
@@ -81,11 +81,20 @@ export function verifiedRuntimes(field:unknown,targetDsh?:unknown):string[]{
  const entries=field===undefined&&typeof targetDsh==='string'?[targetDsh]:Array.isArray(field)?field:[];
  return entries.map(entry=>typeof entry==='string'?entry:entry?.version).filter((value):value is string=>typeof value==='string').map(value=>value.trim()).filter(Boolean);
 }
-export function assertVerifiedRuntime(versions:string[],runtime:string):void{
+export class UnverifiedRuntimeError extends Error {
+ readonly blockedRelease?:BlockedRelease;
+ constructor(versions:string[],running:string,version?:string){
+  super('UPGRADE_RUNTIME_UNVERIFIED: '+running+' is not one of '+versions.join(', '));
+  if(version&&VERSION.test(version)&&versions.every(item=>VERSION.test(item))){
+   this.blockedRelease={version,runtimeVersion:running,verifiedRuntimes:[...new Set(versions)]};
+  }
+ }
+}
+export function assertVerifiedRuntime(versions:string[],runtime:string,version?:string):void{
  if(versions.length===0)throw Error('UPGRADE_RUNTIME_UNDECLARED');
  const running=runtime.trim();
  if(!VERSION.test(running))throw Error('UPGRADE_RUNTIME_UNKNOWN');
- if(!versions.includes(running))throw Error('UPGRADE_RUNTIME_UNVERIFIED: '+running+' is not one of '+versions.join(', '));
+ if(!versions.includes(running))throw new UnverifiedRuntimeError(versions,running,version);
 }
 const VERSION=/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 
@@ -304,7 +313,12 @@ export class SuiteUpgrade {
   if(!isAbsolute(directory))return {...base,latest:null,refusals:[{directory,code:'UPGRADE_DIRECTORY_INVALID',diagnostic:'the release directory must be an absolute path'}],canUpgrade:false};
   const context={sourceKey:key,runtime:this.deps.runtimeVersion?.()??''};
   const {candidates,refusals}=await this.discover(directory,effectiveVersion,github,source,context);
-  if(probe?.state==='refused')refusals.push({directory,code:probe.code,diagnostic:probe.diagnostic});
+  if(probe?.state==='refused'){
+   const {code,diagnostic,blockedRelease}=probe;
+   if(!blockedRelease||(blockedRelease.runtimeVersion===context.runtime&&compareVersions(blockedRelease.version,effectiveVersion)>0)){
+    refusals.unshift({directory,code,diagnostic,...(blockedRelease&&{blockedRelease})});
+   }
+  }
   if(fetchRefusal!==null)refusals.push(fetchRefusal);
   const disk=candidates[0];
   const remote=this.unstaged(probe,disk,effectiveVersion);
@@ -357,10 +371,16 @@ export class SuiteUpgrade {
     // for the technical view, never the reason a user is shown: `ENOENT` says nothing about their Suite.
     const declaredCode=/^UPGRADE_[A-Z0-9_]+$/.test(String(failure.code??''))?String(failure.code):undefined;
     const code=declaredCode??/^UPGRADE_[A-Z0-9_]+/.exec(String(failure.message??''))?.[0]??'UPGRADE_CANDIDATE_INVALID';
-    refusals.push({directory:path,code,diagnostic:String(failure.message??error)});
+    const blockedRelease=error instanceof UnverifiedRuntimeError?error.blockedRelease:undefined;
+    refusals.push({directory:path,code,diagnostic:String(failure.message??error),...(blockedRelease&&{blockedRelease})});
    }
   }
   candidates.sort((left,right)=>compareVersions(right.version,left.version));
+  // The first runtime refusal drives the summary. Directory order is not version order.
+  refusals.sort((left,right)=>{
+   const a=left.blockedRelease,b=right.blockedRelease;
+   return a&&b?compareVersions(b.version,a.version):a?-1:b?1:0;
+  });
   return {candidates,refusals};
  }
  /** Verify one candidate directory against its own records and the fixed manifest it carries. */
@@ -423,7 +443,7 @@ export class SuiteUpgrade {
   // `targetDsh`: "the format is not understood" must never read as "there is a declaration" (ADR-040 D3).
   const runtime=(cache?.runtime??this.deps.runtimeVersion?.()??'').trim();
   const acceptedRuntimes=verifiedRuntimes(manifest.omnisurge?.verifiedRuntimes,record?.targetDsh);
-  assertVerifiedRuntime(acceptedRuntimes,runtime);
+  assertVerifiedRuntime(acceptedRuntimes,runtime,manifest.version);
   for(const [name,pin] of Object.entries(manifest.peerDependencies??{})){
    if(!name.startsWith('@deepseek-ai/dsh'))continue;
    if(!satisfiesPeerRange(runtime,pin))throw Error('UPGRADE_RUNTIME_MISMATCH: '+name+' '+String(pin)+' does not admit '+runtime);

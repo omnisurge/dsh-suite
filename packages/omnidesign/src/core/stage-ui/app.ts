@@ -1,3 +1,4 @@
+import { MAX_FRAME_HEIGHT } from '../schema.js';
 import type {
   DesignComment,
   DesignContextSnapshot,
@@ -25,10 +26,10 @@ const STAGE_VERSION =
 interface FrameHeightState {
   lastWidthPx: number;
   lastAppliedPx: number;
-  lastGrowAt: number;
-  burstStartAt: number;
-  consecutiveGrows: number;
-  clamped: boolean;
+  clamped: 'limit' | 'feedback' | null;
+  blockedHeight: number;
+  grows: number;
+  probeOverflow: number;
 }
 
 interface VariantAlert {
@@ -300,6 +301,7 @@ export function mountOmniDesignApp(rootEl: HTMLElement): void {
     const card = rootEl.querySelector<HTMLElement>(`[data-od-variant-card="${cssEscape(variantId)}"]`);
     if (!card) return;
     const heightState = frameHeightStates.get(variantId);
+    card.toggleAttribute('data-od-height-feedback', heightState?.clamped === 'feedback');
     if (heightState?.clamped) {
       card.setAttribute('data-od-height-clamped', '1');
     } else {
@@ -1930,16 +1932,15 @@ export function mountOmniDesignApp(rootEl: HTMLElement): void {
           ? msg.contentHeight
           : 120;
       const targetPx = Math.max(80, Math.ceil(rawHeight));
-      const now = performance.now();
       let st = frameHeightStates.get(vid);
       if (!st || Math.abs(st.lastWidthPx - m.widthPx) > 1) {
         st = {
           lastWidthPx: m.widthPx,
           lastAppliedPx: 0,
-          lastGrowAt: 0,
-          burstStartAt: 0,
-          consecutiveGrows: 0,
-          clamped: false,
+          clamped: null,
+          blockedHeight: 0,
+          grows: 0,
+          probeOverflow: 0,
         };
         frameHeightStates.set(vid, st);
         if (variantAlerts.get(vid)?.kind === 'warn') {
@@ -1948,54 +1949,42 @@ export function mountOmniDesignApp(rootEl: HTMLElement): void {
         syncVariantCardAlert(vid);
       }
 
-      if (st.clamped) {
-        if (targetPx < st.lastAppliedPx - 24) {
-          st.clamped = false;
-          st.consecutiveGrows = 0;
-          st.burstStartAt = 0;
-          st.lastGrowAt = 0;
-          st.lastAppliedPx = targetPx;
-          if (iframe) iframe.style.height = `${targetPx}px`;
-          if (variantAlerts.get(vid)?.kind === 'warn') {
-            variantAlerts.delete(vid);
-          }
-          syncVariantCardAlert(vid);
-        }
+      // A feedback loop retains the same positive overflow when we apply only
+      // part of the requested growth. A normal animation continues independently.
+      const overflow = targetPx - st.lastAppliedPx;
+      const previous = st.clamped;
+      const followsFrame = msg.frameHeight === st.lastAppliedPx && overflow > 0;
+      const feedback = followsFrame && st.probeOverflow === overflow;
+      st.probeOverflow = 0;
+      st.grows = followsFrame ? st.grows + 1 : 0;
+      let next = targetPx;
+      if (targetPx > MAX_FRAME_HEIGHT) {
+        st.clamped = 'limit';
+        next = MAX_FRAME_HEIGHT;
+      } else if (feedback || (previous === 'feedback' && targetPx === st.blockedHeight)) {
+        st.clamped = 'feedback';
+        next = st.lastAppliedPx;
       } else {
-        const delta = targetPx - st.lastAppliedPx;
-        if (st.lastAppliedPx === 0) {
-          st.lastAppliedPx = targetPx;
-          if (iframe) iframe.style.height = `${targetPx}px`;
-        } else if (delta > 1) {
-          const rapid = st.consecutiveGrows > 0 && st.lastGrowAt > 0 && now - st.lastGrowAt < 400;
-          if (rapid) {
-            st.consecutiveGrows += 1;
-          } else {
-            st.consecutiveGrows = 1;
-            st.burstStartAt = now;
-          }
-          st.lastGrowAt = now;
-          const sustainedRunaway = st.consecutiveGrows >= 24 && now - st.burstStartAt >= 450;
-          if (sustainedRunaway || (targetPx > 12000 && st.consecutiveGrows >= 2)) {
-            st.clamped = true;
-            if (!variantAlerts.has(vid)) {
-              variantAlerts.set(vid, {
-                kind: 'warn',
-                message: `检测到视口高度反馈循环（已锁定在 ${st.lastAppliedPx}px）。请勿在设计稿根容器使用 vh / dvh / calc(100vh...) 高度。`,
-              });
-            }
-            syncVariantCardAlert(vid);
-          } else {
-            st.lastAppliedPx = targetPx;
-            if (iframe) iframe.style.height = `${targetPx}px`;
-          }
-        } else if (delta < -1) {
-          st.consecutiveGrows = 0;
-          st.burstStartAt = 0;
-          st.lastGrowAt = 0;
-          st.lastAppliedPx = targetPx;
-          if (iframe) iframe.style.height = `${targetPx}px`;
+        st.clamped = null;
+        if (st.grows >= 5) {
+          st.probeOverflow = overflow;
+          next = overflow === 1 ? Math.min(MAX_FRAME_HEIGHT, targetPx + 1) : st.lastAppliedPx + Math.floor(overflow / 2);
+          st.grows = 0;
         }
+      }
+      st.blockedHeight = st.clamped ? targetPx : 0;
+      if (iframe && next !== st.lastAppliedPx) {
+        st.lastAppliedPx = next;
+        iframe.style.height = `${next}px`;
+      }
+      if (previous !== st.clamped) {
+        if (variantAlerts.get(vid)?.kind === 'warn') variantAlerts.delete(vid);
+        if (st.clamped && !variantAlerts.has(vid)) {
+          variantAlerts.set(vid, { kind: 'warn', message: st.clamped === 'limit'
+            ? `内容高度超过 ${MAX_FRAME_HEIGHT}px 安全上限（已锁定在 ${next}px）。`
+            : `检测到视口高度反馈循环（已锁定在 ${next}px）。请勿在设计稿根容器使用 vh / dvh / calc(100vh...) 高度。` });
+        }
+        syncVariantCardAlert(vid);
       }
 
       liveMetrics.set(vid, m);

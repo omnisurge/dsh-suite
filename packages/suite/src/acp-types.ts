@@ -697,6 +697,8 @@ export interface AcpLeadSessionView {
   readonly stepCount?: number;
   readonly plan: AcpPlanEntry[];
   readonly configOptions: AcpConfigOptions;
+  /** Only explicit session selections. Missing keys follow the assistant defaults. */
+  readonly configOverrides?: AcpConfigOptions;
   readonly discoveredOptions?: readonly AcpDiscoveredOption[];
   readonly nativeFallbackSelection: AcpLeadNativeModelRef | null;
   readonly contextUsage?: AcpContextUsage | null;

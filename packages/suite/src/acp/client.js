@@ -1,5 +1,5 @@
 import { injectStyles, registerSettingsPluginCard, showConfirm, showToast } from '@omnisurge/dsh-ui';
-import { ACP_HANDOFF_NODE_KIND, ACP_LEAD_PROVIDER, ACP_SETTINGS_CARD_ID, ACP_SETTINGS_ORDER, resolveAcpReasoningControl } from '../acp-types.js';
+import { ACP_HANDOFF_NODE_KIND, ACP_LEAD_PROVIDER, ACP_PLUGIN_RECORD_END, ACP_SETTINGS_CARD_ID, ACP_SETTINGS_ORDER, resolveAcpReasoningControl } from '../acp-types.js';
 import { resolveEffectiveAcpTaskCard } from '../appearance-types.js';
 import { EFFORT_SEAT_SERVICE } from '../effort-slider/shared.js';
 import { fillTemplate } from '../shared/client-copy.js';
@@ -20,11 +20,12 @@ import { ACP_LOCALE_NS, en, zh } from './locale.js';
 import { AcpSettingsCard } from './settings-card.js';
 import { AcpTaskCardNode } from './task-card-node.js';
 
-export function createAcpLiveStore() {
+export function createAcpLiveStore(readEvents) {
+  const { match } = createAcpConversationDefinition();
   const listeners = new Set();
   let appearanceEpoch = 0;
   let visualsEpoch = 0;
-  let drawerHosts = 0;
+  const conversations = new Map();
   let state = {
     loaded: false,
     leadLoaded: false,
@@ -244,14 +245,37 @@ export function createAcpLiveStore() {
       state = { ...state, leadBySessionId: nextLeadMap };
       emit();
     },
-    registerDrawerHost() {
-      drawerHosts += 1;
+    // Only live appends may enter. Restores, backfill and recycled DOM rows are not new tasks.
+    claimCardEntry(sessionId, runId) {
+      return conversations.get(sessionId)?.pending.delete(runId) === true;
+    },
+    registerDrawerHost(sessionId) {
+      let view = conversations.get(sessionId);
+      if (!view) {
+        const pending = new Set();
+        const source = readEvents?.(sessionId);
+        const stop = source?.subscribe(() => {
+          const { change } = source.getSnapshot();
+          if (change.kind === 'replace') pending.clear();
+          if (change.kind !== 'append') return;
+          for (const { event } of change.entries) {
+            const task = match(event);
+            if (task?.role === 'start') pending.add(task.id);
+            else if (task && event.type === ACP_PLUGIN_RECORD_END) pending.delete(task.id);
+          }
+        });
+        view = { pending, stop, hosts: 0 };
+        conversations.set(sessionId, view);
+      }
+      view.hosts += 1;
       return () => {
-        drawerHosts = Math.max(0, drawerHosts - 1);
+        if (--view.hosts !== 0) return;
+        view.stop?.();
+        conversations.delete(sessionId);
       };
     },
     hasDrawerHost() {
-      return drawerHosts > 0;
+      return conversations.size > 0;
     },
     openLeadDrawer(req) {
       if (!req || typeof req.sessionId !== 'string') return;
@@ -297,7 +321,7 @@ export function applyAcpClient(ctx) {
   ctx.effect(() => registerCapabilityOnContext(ctx, { id: 'acp', order: 30, titleKey: 'capAcpTitle', entryKey: 'capAcpEntry', badgeKey: 'capBadgeReady', tone: 'ok' }), 'omnisurge acp capability');
 
   const t = ctx.locale.bind(ACP_LOCALE_NS);
-  const liveStore = createAcpLiveStore();
+  const liveStore = createAcpLiveStore(id => ctx.get?.('sessions')?.binding(id)?.eventSource);
   ctx.inject(['omnisurgeAppearance'], inner => {
     const service = typeof inner?.get === 'function' ? inner.get('omnisurgeAppearance') : inner?.omnisurgeAppearance;
     if (!service) return;

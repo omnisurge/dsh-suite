@@ -486,6 +486,13 @@ function bridgeToolGuidanceRules(scope: 'all' | 'ui' | 'host', teamEnabled: bool
   if (scope !== 'ui') {
     const reads = ['read', 'read_image'].filter(active);
     if (reads.length) rules.push(`读取 ~/.dsh/skills/** 等工作区外文件直调 omnisurge-dsh-host 的 ${reads.join(' / ')}。`);
+    // Only a live catalog can advertise an alternate execution surface.
+    if (catalog && active('bash')) {
+      rules.push('诊断宿主依赖时，助手原生命令和 DSH 宿主（omnisurge-dsh-host 的 bash）分别报告发现、校验和实际操作结果，单端失败不能推断整机不可用。仅在已授权且必要时用等价的只读检查对照，不重放写操作、不跳过签名校验、不绕过权限拒绝。');
+    }
+    if (catalog && active('cua_run_code')) {
+      rules.push('DSH 桌面用 omnisurge-dsh-host 的 cua_run_code 查询 cua.getCapabilities()，原生工具按各自接口查询。按入口分别报告桌面能力、浏览器连接、具体应用授权，未测标未知，未申请标未请求。浏览器断开不代表桌面不可用，系统权限不等于应用授权。仅诊断时不申请应用授权、不截图、不发送输入。遵循现有审批，拒绝后不换入口绕过。');
+    }
   }
   if (teamEnabled) {
     const agents = scope === 'ui' ? [] : ['subagent', 'subagent_fork', 'list_agents', 'send_message', 'wait_agent'].filter(active);
@@ -515,7 +522,7 @@ function leadRuntimeInstructions(cwd: string, teamEnabled: boolean, catalog?: Ac
   const guidanceLines = bridgeToolGuidanceRules('all', teamEnabled, catalog?.isSubagent ?? false, catalog);
   return [
     `- 权威工作目录：唯一工作目录为 DSH 提供的 cwd（${cwd}）；忽略启动包装层自动附加的其他默认目录（如 antigravity-cli/skills）。`,
-    '- 常规本地代码读写与命令优先用你自身原生工具。',
+    '- 常规本地代码读写与命令优先用你自身原生工具。诊断时注明执行端，只报告已测范围。',
     '- 不要使用自身原生定时/后台挂起工具（如 schedule）跨轮等待，以免外部会话未结案而阻塞中断与续轮。',
     catalog ? '' : '- DSH 工具按 omnisurge-dsh-ui、omnisurge-dsh-host 和 omnisurge-dsh-downstream 三组桥接。',
     ...guidanceLines.map((rule) => `- ${rule}`),

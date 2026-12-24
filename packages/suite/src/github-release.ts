@@ -2,7 +2,8 @@ import {createHash} from 'node:crypto';
 import {mkdir,mkdtemp,open,readFile,readdir,rename,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import type {UpdateSource} from './config.js';
-import {SUITE_PACKAGE,assertVerifiedRuntime,compareVersions,matchesReleaseRepository,parseSums,updateSourceKey,verifiedRuntimes} from './upgrade.js';
+import type {BlockedRelease} from './types.js';
+import {SUITE_PACKAGE,UnverifiedRuntimeError,assertVerifiedRuntime,compareVersions,matchesReleaseRepository,parseSums,updateSourceKey,verifiedRuntimes} from './upgrade.js';
 
 /** ADR-068: the GitHub Release fetcher.
  *
@@ -98,7 +99,7 @@ export interface ReleaseDownloadCandidate {
  archiveUrl:string;sumsUrl:string;verifiedRuntimes:string[];
 }
 export type ReleaseProbeOutcome={sourceKey:string;directory:string|null}&(
- {state:'available';candidate:ReleaseDownloadCandidate}|{state:'up-to-date';version?:string}|{state:'refused';code:string;diagnostic:string|null}
+ {state:'available';candidate:ReleaseDownloadCandidate}|{state:'up-to-date';version?:string}|{state:'refused';code:string;diagnostic:string|null;blockedRelease?:BlockedRelease}
 );
 
 export class GitHubReleaseFetcher {
@@ -136,10 +137,13 @@ export class GitHubReleaseFetcher {
     if(!entry||entry.filename!==filename||entry.version!==version||entry.sha256!==suiteSha256)throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the release manifest does not describe the selected Suite archive');
     suiteBytes=Number.isSafeInteger(entry.bytes)&&entry.bytes>=0?entry.bytes:0;
     runtimes=verifiedRuntimes(entry.verifiedRuntimes,manifest.targetDsh);
-    assertVerifiedRuntime(runtimes,request.runtimeVersion??'');
+    assertVerifiedRuntime(runtimes,request.runtimeVersion??'',version);
    }
    return {...context,state:'available',candidate:{sourceKey,version,filename,directory:join(directory,version),suiteSha256,suiteBytes,archiveUrl,sumsUrl,verifiedRuntimes:runtimes}};
-  }catch(error){return {...context,state:'refused',...this.failure(error,directory)};}
+  }catch(error){
+   const blockedRelease=error instanceof UnverifiedRuntimeError?error.blockedRelease:undefined;
+   return {...context,state:'refused',...this.failure(error,directory),...(blockedRelease&&{blockedRelease})};
+  }
  }
 
  private async checksum(token:string|null,url:string,name:string,budgets:ReleaseFetchBudgets,signal?:AbortSignal){

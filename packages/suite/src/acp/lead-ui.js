@@ -341,8 +341,8 @@ export function AcpLeadDrawer(props) {
     if (initKeyRef.current === desiredKey) return;
     initKeyRef.current = desiredKey;
     setErrorText('');
-    setDraftOptions(lead?.active && lead.configOptions ? { ...lead.configOptions } : { ...(activeCatalogAgent?.defaultConfigOptions ?? {}) });
-  }, [open, sessionId, activeAgentId, lead?.active, lead?.configOptions, activeCatalogAgent]);
+    setDraftOptions(lead?.active ? { ...(lead.configOverrides ?? lead.configOptions) } : {});
+  }, [open, sessionId, activeAgentId, lead?.active, lead?.configOverrides, lead?.configOptions]);
 
   const rawDiscovered = refreshedOptions
     ?? (Array.isArray(lead?.discoveredOptions) && lead.discoveredOptions.length > 0
@@ -666,7 +666,7 @@ export function AcpLeadDrawer(props) {
                     if (opt.type === 'boolean') {
                       const checked = typeof draftOptions[opt.id] === 'boolean'
                         ? draftOptions[opt.id]
-                        : opt.currentValue === true;
+                        : (lead?.configOptions?.[opt.id] ?? opt.currentValue) === true;
                       return h(Switch, {
                         key: opt.id,
                         label: opt.name || opt.id,
@@ -1092,7 +1092,7 @@ export function AcpLeadStatusDock(props) {
   React.useEffect(() => {
     mountedRef.current = true;
     const unreg = typeof liveStore?.registerDrawerHost === 'function'
-      ? liveStore.registerDrawerHost()
+      ? liveStore.registerDrawerHost(sessionId)
       : undefined;
     return () => {
       mountedRef.current = false;

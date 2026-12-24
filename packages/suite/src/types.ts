@@ -378,6 +378,11 @@ export interface UpgradeCandidate {
  suiteBytes:number;
  components:UpgradeComponent[];
 }
+export interface BlockedRelease {
+ version:string;
+ runtimeVersion:string;
+ verifiedRuntimes:string[];
+}
 export interface UpgradeStatus {
  upToDate?:boolean;
  devUpdateUnlocked?:boolean;
@@ -390,7 +395,7 @@ export interface UpgradeStatus {
  onDiskVersion?:string|null;
  releaseDirectory:string;
  latest:UpgradeCandidate|null;
- refusals:Array<{directory:string;code:string;diagnostic:string|null}>;
+ refusals:Array<{directory:string;code:string;diagnostic:string|null;blockedRelease?:BlockedRelease}>;
  canUpgrade:boolean;
  /** ADR-079: the durable record of the last install attempt this profile saw. The install's own reply can
   * be lost when the plugin tree reloads (the Suite is replacing the plugin that hosts the RPC), so the

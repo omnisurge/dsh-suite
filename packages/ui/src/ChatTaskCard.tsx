@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useId, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode } from "react";
+import { prefersReducedMotion } from "./overlay-shared.js";
 
 export type ChatTaskCardAppearance = "satin" | "aurora";
 export type ChatTaskCardState = "running" | "waiting" | "done" | "error" | "stopped";
@@ -107,6 +108,9 @@ export interface ChatTaskCardProps {
   readonly headerActions?: ReactNode;
   readonly expanded?: boolean;
   readonly defaultExpanded?: boolean;
+  /** Opt into height transitions. Called once per mount to claim a fresh running card. */
+  readonly claimEntry?: () => boolean;
+  readonly collapseOnDone?: boolean;
   readonly onExpandedChange?: (expanded: boolean) => void;
   readonly expandLabel?: string;
   readonly collapseLabel?: string;
@@ -164,6 +168,71 @@ function Chevron(props: { readonly open: boolean }) {
   );
 }
 
+interface TaskMotionProps {
+  readonly claimEntry: () => boolean;
+  readonly expanded: boolean;
+  readonly state: ChatTaskCardState;
+  readonly children: ReactNode;
+}
+
+// Only a new run, a disclosure change or completion moves the card. Progress text
+// can stream while the same animation continues; reversing starts at the visible height.
+function TaskMotion({ claimEntry, expanded, state, children }: TaskMotionProps) {
+  const frame = useRef<HTMLDivElement>(null);
+  const entry = useRef<boolean | undefined>(undefined);
+  const height = useRef<number | undefined>(undefined);
+  const animation = useRef<Animation | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    const windowEl = frame.current!;
+    const card = windowEl.firstElementChild as HTMLElement;
+    entry.current ??= claimEntry();
+    const first = height.current === undefined;
+    const running = animation.current?.playState === "running" || animation.current?.playState === "paused";
+    const from = running ? windowEl.getBoundingClientRect().height : height.current ?? 0;
+    animation.current?.cancel();
+    const to = card.getBoundingClientRect().height;
+    height.current = to;
+    if (first && (!entry.current || state !== "running")) return;
+    if (state !== "running" && state !== "done") return;
+    if (!to || from === to || !windowEl.animate || prefersReducedMotion()) return;
+
+    // Open an unpadded clip from zero. On collapse, keep the card background
+    // filling the original space until it reaches its new natural height.
+    const opening = from < to;
+    const target = opening ? windowEl : card;
+    const clip = opening ? { overflow: "clip", borderRadius: getComputedStyle(card).borderRadius } : {};
+    animation.current = target.animate([{ ...clip, height: `${from}px` }, { ...clip, height: `${to}px` }], {
+      duration: first ? 280 : 240, easing: "cubic-bezier(.28,0,.18,1)",
+    });
+  }, [expanded, state]);
+
+  useLayoutEffect(() => {
+    const card = frame.current!.firstElementChild!;
+    // Width changes and live output can change the resting height without a toggle.
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(([entry]) => {
+      const active = animation.current;
+      const effect = active?.effect as KeyframeEffect | null;
+      const moving = active?.playState === "running" || active?.playState === "paused";
+      if (moving && effect?.target === card) return;
+      const next = entry.borderBoxSize[0].blockSize;
+      if (moving && effect && height.current !== next) {
+        const [start, end] = effect.getKeyframes();
+        effect.setKeyframes([start, { ...end, height: `${next}px` }]);
+      }
+      height.current = next;
+    }) : null;
+    observer?.observe(card);
+    return () => {
+      observer?.disconnect();
+      animation.current?.cancel();
+      height.current = undefined;
+    };
+  }, []);
+
+  return <div ref={frame}>{children}</div>;
+}
+
 /**
  * In-conversation frosted-glass task card primitive (ADR-138/ADR-145).
  * Supports dual visual presets (`'satin'` default & `'aurora'`) with flowing ambient light on active states
@@ -173,6 +242,9 @@ function Chevron(props: { readonly open: boolean }) {
 export function ChatTaskCard(props: ChatTaskCardProps) {
   const appearance: ChatTaskCardAppearance = props.appearance === "aurora" ? "aurora" : "satin";
   const [internalExpanded, setInternalExpanded] = useState(props.defaultExpanded === true);
+  useLayoutEffect(() => {
+    if (props.collapseOnDone && props.state === "done") setInternalExpanded(false);
+  }, [props.collapseOnDone, props.state]);
   const prevDefaultExpandedRef = useRef(props.defaultExpanded === true);
   useEffect(() => {
     const wantsExpanded = props.defaultExpanded === true;
@@ -415,7 +487,7 @@ export function ChatTaskCard(props: ChatTaskCardProps) {
     </>
   );
 
-  return (
+  const card = (
     <section
       className={classes.join(" ")}
       data-appearance={appearance}
@@ -668,4 +740,9 @@ export function ChatTaskCard(props: ChatTaskCardProps) {
       </div>
     </section>
   );
+  return props.claimEntry ? (
+    <TaskMotion claimEntry={props.claimEntry} expanded={effectiveExpanded} state={props.state}>
+      {card}
+    </TaskMotion>
+  ) : card;
 }

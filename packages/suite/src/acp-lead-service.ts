@@ -41,7 +41,7 @@ import {
 } from './acp-shared.js';
 import {
   type AcpAgentStore,
-  computeAcpAgentFingerprint,
+  computeAcpLeadProcessFingerprint,
   validateAcpConfigOptions,
 } from './acp-store.js';
 import { normalizeDeclaredMediaType, resolveImageMediaType } from './mime-sniff.js';
@@ -83,6 +83,7 @@ import {
 } from './acp-types.js';
 
 import { createMarkdownFileLinkNormalizer } from './acp-lead-markdown.js';
+import { leadConfigWrites, leadDesiredOptions, leadPreferences, type LeadPreferences } from './acp-lead-config.js';
 import { AcpLeadError, createAcpLeadProcessPool, type SharedProcessEntry } from './acp-lead-pool.js';
 import {
   buildAcpUsageChunk,
@@ -199,6 +200,7 @@ interface InternalLeadSession {
   countedStepIds: Set<string>;
   plan: AcpPlanEntry[];
   configOptions: AcpConfigOptions;
+  preferences: LeadPreferences;
   discoveredOptions: AcpDiscoveredOption[];
   nativeFallbackSelection: AcpLeadNativeModelRef | null;
   contextUsage: AcpContextUsage | null;
@@ -212,7 +214,7 @@ interface InternalLeadSession {
   acpSessionHealth: AcpExternalSessionHealth;
   acpSessionRetiredReason: string | null;
   acpSessionRetiredAt: number | null;
-  tombstoneWritePending: boolean;
+  acpPromptPending: boolean;
   conn: AcpClientConnection | null;
   processEntry: SharedProcessEntry | null;
   bridge: AcpMcpBridgeHandle | null;
@@ -615,7 +617,13 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       steps: s.steps.map((step) => ({ ...step })),
       stepCount: s.countedStepIds.size,
       plan: s.plan.map((entry) => ({ ...entry })),
-      configOptions: { ...s.configOptions },
+      configOptions: {
+        ...Object.fromEntries(s.discoveredOptions
+          .filter(opt => opt.currentValue !== undefined)
+          .map(opt => [opt.id, opt.currentValue!])),
+        ...s.configOptions,
+      },
+      configOverrides: { ...s.preferences.overrides },
       ...(discovered && discovered.length > 0 ? { discoveredOptions: discovered.map((o) => ({ ...o })) } : {}),
       nativeFallbackSelection: s.nativeFallbackSelection ? { ...s.nativeFallbackSelection } : null,
       ...(s.contextUsage ? { contextUsage: { ...s.contextUsage } } : {}),
@@ -676,6 +684,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       countedStepIds: new Set<string>(),
       plan: [],
       configOptions: {},
+      preferences: leadPreferences(),
       discoveredOptions: [],
       nativeFallbackSelection: null,
       contextUsage: null,
@@ -687,7 +696,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       acpSessionHealth: 'healthy',
       acpSessionRetiredReason: null,
       acpSessionRetiredAt: null,
-      tombstoneWritePending: false,
+      acpPromptPending: false,
       conn: null,
       processEntry: null,
       bridge: null,
@@ -733,8 +742,11 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       state.discoveredOptions = [];
       state.appliedConfigSignature = null;
       state.configOptions = {};
+      state.preferences = leadPreferences();
     }
+    state.preferences.restore = {};
     state.acpSessionId = null;
+    state.acpPromptPending = false;
     state.acpSessionAgentId = null;
     state.acpSessionCwd = null;
     state.acpSessionHealth = 'healthy';
@@ -775,6 +787,12 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         state.configOptions = asObject(data.configOptions)
           ? { ...(data.configOptions as AcpConfigOptions) }
           : {};
+        // Older records have no provenance. Preserve their selections until the user clears them.
+        state.preferences = {
+          overrides: { ...state.configOptions },
+          inherit: data.inheritDefaults !== false,
+          restore: !inherited && asObject(data.configRestore) ? { ...(data.configRestore as AcpConfigOptions) } : {},
+        };
         state.nativeFallbackSelection = normalizeNativeSelection(data.nativeFallbackSelection);
         if (!inherited) {
           state.acpSessionId = typeof data.acpSessionId === 'string' ? data.acpSessionId : null;
@@ -820,6 +838,12 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             : 0;
           if (hydratedUpdatedAt > 0) {
             state.updatedAt = hydratedUpdatedAt;
+          }
+          // The process may have stopped before either retirement write succeeded.
+          // Keep the selection and generation, but never resume an unconfirmed turn.
+          if (data.acpPromptPending === true) {
+            resetAgentScopedSessionState(state, false);
+            logAcpEvent('ACP_SESSION_RECOVERY_UNSETTLED', { sessionId, generation: state.acpSessionGeneration });
           }
           if (state.agentId && state.contextUsage) {
             const hydratedWindow = normalizeAdapterContextWindow(state.contextUsage.size);
@@ -936,13 +960,16 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       acpSessionId: state.acpSessionId,
       acpSessionCwd: state.acpSessionCwd,
       acpSessionGeneration: state.acpSessionGeneration,
+      ...(state.acpPromptPending ? { acpPromptPending: true } : {}),
       acpSessionHealth: state.acpSessionHealth,
       ...(state.acpSessionRetiredReason ? { acpSessionRetiredReason: state.acpSessionRetiredReason } : {}),
       ...(state.acpSessionRetiredAt ? { acpSessionRetiredAt: state.acpSessionRetiredAt } : {}),
       hasCommittedInitialSync: state.hasCommittedInitialSync,
       ...(systemSyncBaseline ? { systemSyncBaseline } : {}),
       ...(state.lastSyncedTeamEnabled !== null ? { lastSyncedTeamEnabled: state.lastSyncedTeamEnabled } : {}),
-      configOptions: state.configOptions,
+      configOptions: { ...state.preferences.overrides },
+      inheritDefaults: state.preferences.inherit,
+      configRestore: { ...state.preferences.restore },
       nativeFallbackSelection: state.nativeFallbackSelection,
       ...(state.contextUsage ? { contextUsage: { ...state.contextUsage } } : {}),
       updatedAt: Date.now(),
@@ -975,34 +1002,24 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     }
   }
 
-  /**
-   * Persist a retirement tombstone and verify the write. A silent write failure would let a
-   * restart resurrect the retired acpSessionId from the previous state record.
-   */
-  async function persistStateRecordVerified(
+  /** Retry once. If the store stays unavailable, the pre-dispatch record still blocks resume. */
+  async function persistRetirement(
     session: unknown,
     state: InternalLeadSession,
     canAppend: () => boolean,
     reason: string,
-  ): Promise<boolean> {
+  ): Promise<void> {
     const seq = await appendStateRecord(session, state, canAppend);
-    if (seq !== null) {
-      state.tombstoneWritePending = false;
-      return true;
-    }
-    if (!canAppend()) return false;
-    state.tombstoneWritePending = state.acpSessionId === null;
+    if (seq !== null || !canAppend()) return;
     logAcpEvent('ACP_STATE_TOMBSTONE_WRITE_FAILED', {
       sessionId: state.sessionId,
       generation: state.acpSessionGeneration,
       reason,
     });
     const retry = await appendStateRecord(session, state, canAppend);
-    if (retry !== null) {
-      state.tombstoneWritePending = false;
-      return true;
+    if (retry === null && canAppend()) {
+      logAcpEvent('ACP_STATE_TOMBSTONE_RETRY_FAILED', { sessionId: state.sessionId, generation: state.acpSessionGeneration });
     }
-    return false;
   }
 
   /** Retire the external acpSessionId while keeping the PID-pool entry to finish draining. */
@@ -1397,7 +1414,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     options: readonly AcpDiscoveredOption[],
     capabilities?: AcpAgentCapabilitiesView | null,
     protocolVersion?: number | null,
-    syncMode: 'initial' | 'overwrite' = 'overwrite',
     dshAgent?: unknown,
   ): void {
     if (!Array.isArray(options) || options.length === 0) return;
@@ -1410,12 +1426,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       void Promise.resolve(
         deps.recordDiscoveredOptions(agent, resolvedPath, cloned, capabilities ?? null, protocolVersion ?? null),
       ).catch(() => undefined);
-    }
-    for (const opt of cloned) {
-      if (opt.currentValue === undefined) continue;
-      if (syncMode === 'overwrite' || !Object.hasOwn(state.configOptions, opt.id)) {
-        state.configOptions[opt.id] = opt.currentValue;
-      }
     }
     const control = resolveAcpReasoningControl(cloned, state.configOptions);
     const nextEffort = control?.currentEffort ?? control?.defaultEffort;
@@ -1447,10 +1457,14 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         throw new AcpLeadError('ACP_ABORTED', 'Lead config sync aborted.');
       }
     };
-    const entries = Object.entries(desired);
+    const { restore } = state.preferences;
+    const entries = Object.entries(leadConfigWrites(state.preferences, state.configOptions, desired));
     if (entries.length === 0) return;
     const sig = JSON.stringify([...entries].sort(([a], [b]) => a.localeCompare(b)));
-    if (state.appliedConfigSignature === sig) return;
+    // An assistant can report changed values after the last successful write.
+    const reported = conn.getSessionDiscoveredOptions(acpSessionId);
+    if (state.appliedConfigSignature === sig && !reported.some(opt => opt.currentValue !== undefined &&
+      Object.hasOwn(desired, opt.id) && desired[opt.id] !== opt.currentValue)) return;
     const KIND_PRIORITY: Record<string, number> = {
       model: 0,
       thought_level: 1,
@@ -1517,17 +1531,26 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           }
         }
       }
-      if (!strict && opt && opt.currentValue !== undefined && opt.currentValue === value) {
+      const restoring = !Object.hasOwn(state.configOptions, id);
+      // Saving a single field must not resend inherited settings (especially approval mode).
+      // A preserved effort still needs validation after a model change.
+      const inherited = !isImplicit && !Object.hasOwn(state.preferences.overrides, id);
+      if ((!strict || inherited) && opt?.currentValue === value) {
+        if (restoring) delete restore[id];
         continue;
       }
       const kind = acpConfigKind(opt ?? { id });
       const fallback = (kind === 'mode' || kind === 'model') && typeof value === 'string' ? kind : undefined;
       try {
         const updated = await conn.setConfigOption(acpSessionId, id, value, undefined, opt?.fallbackKind ?? fallback, signal);
+        if (restoring) delete restore[id];
+        else if (!Object.hasOwn(restore, id) && opt?.currentValue !== undefined && opt.currentValue !== value) {
+          restore[id] = opt.currentValue;
+        }
         if (mutatedRef) mutatedRef.applied = true;
         assertCurrent();
         if (agentConfig && updated.length > 0) {
-          captureDiscoveredOptions(state, agentConfig, state.connResolvedPath, updated, conn.capabilities, conn.protocolVersion, 'initial', dshAgent);
+          captureDiscoveredOptions(state, agentConfig, state.connResolvedPath, updated, conn.capabilities, conn.protocolVersion, dshAgent);
         }
       } catch (err) {
         assertCurrent();
@@ -1817,7 +1840,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     if (isStale()) {
       throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
     }
-    const fingerprint = computeAcpAgentFingerprint(agentConfig, detected.resolvedPath, []);
+    const fingerprint = computeAcpLeadProcessFingerprint(agentConfig, detected.resolvedPath);
     const secretsDigest = computeSecretsDigest(secrets);
     const bridgeFingerprint = JSON.stringify({
       lead: true,
@@ -1985,7 +2008,10 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       state.connFingerprint = expectedConnKey;
       state.connCwd = cwd;
       state.connAcpSessionId = acpSessionId;
-      if (!resumed) state.contextUsage = null;
+      if (!resumed) {
+        state.contextUsage = null;
+        state.preferences.restore = {};
+      }
       state.acpSessionId = acpSessionId;
       state.acpSessionAgentId = agentConfig.id;
       state.acpSessionCwd = cwd;
@@ -2016,7 +2042,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           sessionDiscovered,
           conn.capabilities,
           conn.protocolVersion,
-          'initial',
           dshAgent,
         );
       } else if (dshAgent) {
@@ -2029,9 +2054,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       // State records must land in order: a fire-and-forget connect write could otherwise
       // overwrite a later tombstone/recovery record and resurrect a stale acpSessionId.
       const stateSeq = await appendStateRecord(dshSession, state, () => !isStale());
-      if (stateSeq !== null) {
-        state.tombstoneWritePending = false;
-      } else if (!isStale()) {
+      if (stateSeq === null && !isStale()) {
         logAcpEvent('ACP_STATE_RECORD_WRITE_FAILED', { sessionId: state.sessionId, phase: 'connect' });
       }
       if (isStale()) {
@@ -2137,6 +2160,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     state.agentId = agentConfig.id;
     state.agentName = agentConfig.displayName;
     state.emblem = agentConfig.emblem;
+    state.configOptions = leadDesiredOptions(agentConfig, state.discoveredOptions, state.preferences);
     if (dshAgent) {
       const modelObj = asObject(dshAgent)?.model as { current?: () => unknown } | undefined;
       const curRec = typeof modelObj?.current === 'function' ? asObject(modelObj.current()) : null;
@@ -2185,7 +2209,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     let durableEnded = false;
     let pendingStarts = 0;
     let turnCancelled = false;
-    let turnContextUsageUpdated = false;
     let promptPending = false;
     let promptSettled = false;
     let steerSoftCancelled = false;
@@ -2353,9 +2376,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             if (stoppedForRecord && !state.summary) state.summary = '已停止';
             flushDurableProgress(dshSession, state, ACP_PLUGIN_RECORD_END, true, stoppedForRecord ? 'stopped' : undefined);
           }
-          if (!timedOut && turnContextUsageUpdated && state.contextUsage && dshSession && !isTurnDead()) {
-            await appendStateRecord(dshSession, state, () => !isTurnDead());
-          }
           if (timedOut) {
             const retireReason = 'cancel-timeout:' + (outcome?.reason ?? 'stop');
             retireAcpSessionState(state, retireReason);
@@ -2375,9 +2395,10 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             });
             await closeSessionConnection(state, true, outcome?.reason ?? 'stop');
             if (dshSession && canPersist()) {
-              await persistStateRecordVerified(dshSession, state, canPersist, retireReason);
+              await persistRetirement(dshSession, state, canPersist, retireReason);
             }
           } else if (transportFailure) {
+            state.acpPromptPending = false;
             state.acpSessionHealth = 'suspect';
             state.staleAfterTurn = true;
             logAcpEvent('ACP_SESSION_SUSPECT', {
@@ -2391,8 +2412,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
               const seq = await appendStateRecord(dshSession, state, canPersist);
               if (seq === null) {
                 logAcpEvent('ACP_STATE_RECORD_WRITE_FAILED', { sessionId: state.sessionId, phase: 'suspect' });
-              } else {
-                state.tombstoneWritePending = false;
               }
             }
           } else if (cancelledAck || outcome?.kind === 'normal-terminal') {
@@ -2412,6 +2431,13 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             await closeSessionConnection(state, state.staleAfterTurn, outcome?.reason ?? 'consumer');
           } else {
             armIdleTimer(state);
+          }
+          if (canPersist() && state.acpPromptPending && promptSettled && !timedOut) {
+            // Commit the usage and sync baseline together, including a real cancel ACK.
+            state.acpPromptPending = false;
+            if (appendStateRecordSync(resolvedAppendRecord, dshSession, state) === null) {
+              logAcpEvent('ACP_STATE_RECORD_WRITE_FAILED', { sessionId: state.sessionId, phase: 'settled' });
+            }
           }
           if (outcome) {
             logAcpEvent('ACP_TURN_CANCEL_SETTLED', {
@@ -2498,6 +2524,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         throw new AcpLeadError('ACP_ABORTED', 'Turn aborted before prompt dispatch.');
       }
 
+      state.configOptions = leadDesiredOptions(agentConfig, conn.getSessionDiscoveredOptions(acpSessionId), state.preferences);
       await applySessionConfigOptions(
         conn,
         acpSessionId,
@@ -2724,7 +2751,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
               updatedOpts,
               conn.capabilities,
               conn.protocolVersion,
-              'overwrite',
               dshAgent,
             );
           }
@@ -2735,7 +2761,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           if (parsedUsage) {
             state.contextUsage = { ...parsedUsage, updatedAt: Date.now() };
             recomputeCachedContextWindow(agentConfig.id);
-            turnContextUsageUpdated = true;
             scheduleNotify(false);
           }
           return;
@@ -2923,6 +2948,14 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           if (isTurnDead()) {
             throw new AcpLeadError('ACP_ABORTED', 'Turn aborted before prompt dispatch.');
           }
+          // All state writes (including concurrent config updates) carry this marker
+          // until settlement. A failed write must prevent dispatch, even on a warm connection.
+          state.acpPromptPending = true;
+          if (appendStateRecordSync(resolvedAppendRecord, dshSession, state) === null) {
+            state.acpPromptPending = false;
+            throw new AcpLeadError('ACP_STATE_RECORD_WRITE_FAILED', 'Cannot save ACP session state. Check storage and retry.');
+          }
+          if (isTurnDead()) throw new AcpLeadError('ACP_ABORTED', 'Turn aborted before prompt dispatch.');
           turnOwner.markRunning();
           const response = conn.promptBlocks(acpSessionId, promptBlocks, promptAbortController.signal);
           promptPending = true;
@@ -2996,9 +3029,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           const canCommitSync = () => promptSettled && ownsTurn() && conn.isAlive && state.conn === conn && state.connAcpSessionId === acpSessionId
             && (!options.signal?.aborted || cancelledAck);
           if (canCommitSync() && (!turnCancelled || (cancelledAck && (steerSoftCancelled || options.signal?.aborted)))) {
-            const systemSyncChanged = !state.hasCommittedInitialSync
-              || state.lastSyncedSystemHash !== syncSnapshot.systemHash
-              || state.lastSyncedTeamEnabled !== syncSnapshot.teamEnabled;
             state.historySynced = true;
             state.hasCommittedInitialSync = true;
             state.needsReconnectReminder = false;
@@ -3007,10 +3037,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             state.lastSentMessageCount = options.messages.length + steeredMessageIds.size;
             const lastMsg = options.messages.at(-1);
             state.lastSentMessageId = lastNativeSteerId ?? (typeof lastMsg?.id === 'string' && lastMsg.id ? lastMsg.id : null);
-            if (systemSyncChanged) {
-              await appendStateRecord(dshSession, state, canCommitSync);
-              if (isTurnDead()) return;
-            }
           }
 
           if (!isTurnDead()) {
@@ -3253,12 +3279,11 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     if (!agentConfig) throw new AcpLeadError('ACP_AGENT_NOT_FOUND', `ACP agent "${agentId}" was not found.`);
     if (agentConfig.enabled === false) throw new AcpLeadError('ACP_AGENT_DISABLED', `ACP agent "${agentId}" is disabled.`);
 
-    const validatedConfig = {
-      ...((input.configOptions
-        ? validateAcpConfigOptions(input.configOptions)
-        : validateAcpConfigOptions(agentConfig.defaultConfigOptions)) ?? {}),
-    };
     const knownOpts = await resolveDiscoveredOptionsForAgent(agentConfig.id);
+    // activateLead historically accepts an explicit complete map, including {}.
+    const inherit = input.configOptions === undefined;
+    const overrides = { ...validateAcpConfigOptions(input.configOptions) };
+    const validatedConfig = leadDesiredOptions(agentConfig, knownOpts, { inherit, overrides });
     const control = resolveAcpReasoningControl(knownOpts, validatedConfig);
     if (typeof input.reasoningEffort === 'string' && input.reasoningEffort.trim()) {
       const trimmedEffort = input.reasoningEffort.trim();
@@ -3277,6 +3302,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       } else {
         validatedConfig.thought_level = trimmedEffort;
       }
+      const id = control?.optionId ?? 'thought_level';
+      overrides[id] = validatedConfig[id];
     }
     const resolvedControl = resolveAcpReasoningControl(knownOpts, validatedConfig);
     const reasoningEffort = resolvedControl?.currentEffort
@@ -3331,6 +3358,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     resetSteps(state, switchingAgent || !state.acpSessionId);
     state.plan = [];
     state.configOptions = validatedConfig;
+    state.preferences = { inherit, overrides, restore: state.preferences.restore };
     if (switchingAgent) {
       state.discoveredOptions = knownOpts.map((o) => ({ ...o }));
     } else if (knownOpts.length > 0 && state.discoveredOptions.length === 0) {
@@ -3483,32 +3511,35 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       if (!state.emblem) state.emblem = agentConfig.emblem;
     }
     const opts = await resolveDiscoveredOptionsForAgent(state.agentId, state);
+    const previousPreferences = state.preferences;
+    const overrides = input.configOptions === undefined
+      ? { ...previousPreferences.overrides }
+      : { ...validateAcpConfigOptions(input.configOptions) };
+    const inherit = input.configOptions !== undefined || previousPreferences.inherit;
     const prevControl = resolveAcpReasoningControl(opts, state.configOptions);
     const modelOpt = opts.find((opt) => acpConfigKind(opt) === 'model' && opt.type === 'select');
     const prevModelVal = modelOpt ? state.configOptions[modelOpt.id] : undefined;
 
     let changedEffortOptionId: string | null = null;
-    let nextConfig: AcpConfigOptions;
     const preservedKeys = new Set<string>();
     if (input.configOptions !== undefined) {
-      const validated = validateAcpConfigOptions(input.configOptions) ?? {};
-      nextConfig = { ...validated };
-      if (prevControl && (prevControl.source === 'native_select' || prevControl.source === 'native_boolean')) {
-        if (!Object.hasOwn(nextConfig, prevControl.optionId) && Object.hasOwn(state.configOptions, prevControl.optionId)) {
-          nextConfig[prevControl.optionId] = state.configOptions[prevControl.optionId];
-          preservedKeys.add(prevControl.optionId);
-        }
-      } else if (!prevControl && !Object.hasOwn(nextConfig, 'thought_level') && typeof state.configOptions.thought_level === 'string' && state.configOptions.thought_level) {
-        nextConfig.thought_level = state.configOptions.thought_level;
-        preservedKeys.add('thought_level');
+      const hidden = !prevControl ? 'thought_level'
+        : prevControl.source === 'native_select' || prevControl.source === 'native_boolean' ? prevControl.optionId : null;
+      if (hidden && !Object.hasOwn(overrides, hidden) && Object.hasOwn(previousPreferences.overrides, hidden)) {
+        overrides[hidden] = previousPreferences.overrides[hidden];
+        preservedKeys.add(hidden);
       }
-    } else {
-      const hasLiveSession = Boolean(state.conn?.isAlive && state.acpSessionId);
-      nextConfig = Object.keys(state.configOptions).length > 0 || hasLiveSession
-        ? { ...state.configOptions }
-        : { ...(validateAcpConfigOptions(agentConfig?.defaultConfigOptions) ?? {}) };
-      for (const key of Object.keys(nextConfig)) {
-        preservedKeys.add(key);
+    }
+    const nextConfig = leadDesiredOptions(agentConfig, opts, { inherit, overrides });
+    if (input.configOptions === undefined) {
+      for (const key of Object.keys(nextConfig)) preservedKeys.add(key);
+    } else if (modelOpt && nextConfig[modelOpt.id] !== prevModelVal && prevControl?.source.startsWith('native_')) {
+      // Reconcile the current effort across a model change without saving it as user intent.
+      const id = prevControl.optionId;
+      const current = opts.find(opt => opt.id === id)?.currentValue;
+      if (current !== undefined && !Object.hasOwn(nextConfig, id)) {
+        nextConfig[id] = current;
+        preservedKeys.add(id);
       }
     }
     if (typeof input.reasoningEffort === 'string' && input.reasoningEffort.trim()) {
@@ -3535,6 +3566,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         changedEffortOptionId = 'thought_level';
         preservedKeys.delete('thought_level');
       }
+      overrides[changedEffortOptionId] = nextConfig[changedEffortOptionId];
     }
 
     const prevStateConfig = { ...state.configOptions };
@@ -3545,10 +3577,12 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     const rejectedImplicitIds = new Set<string>();
     const remoteMutated = { applied: false };
     state.configOptions = nextConfig;
+    state.preferences = { inherit, overrides, restore: { ...previousPreferences.restore } };
     state.appliedConfigSignature = null;
     state.updatedAt = Date.now();
     if (state.conn?.isAlive && state.acpSessionId) {
-      const liveSynced = prevAppliedSig !== null || Object.keys(prevStateConfig).length === 0;
+      const liveSynced = (prevAppliedSig !== null || Object.keys(prevStateConfig).length === 0) &&
+        Object.keys(nextConfig).every(id => id === changedEffortOptionId || nextConfig[id] === prevStateConfig[id]);
       const liveDesired: AcpConfigOptions =
         input.configOptions === undefined && changedEffortOptionId && liveSynced
           ? { [changedEffortOptionId]: nextConfig[changedEffortOptionId] }
@@ -3570,6 +3604,11 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         );
       } catch (err) {
         state.configOptions = prevStateConfig;
+        // A failed batch can leave a previously inherited field changed on the wire.
+        if (remoteMutated.applied) {
+          previousPreferences.restore = { ...state.preferences.restore, ...previousPreferences.restore };
+        }
+        state.preferences = previousPreferences;
         // If any earlier set_config_option in this batch mutated the live subprocess before the error,
         // invalidate appliedConfigSignature so the next turn re-syncs prevStateConfig back onto conn.
         state.appliedConfigSignature = remoteMutated.applied ? null : prevAppliedSig;
@@ -3643,6 +3682,14 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         const reconciledEntries = Object.entries(state.configOptions).sort(([a], [b]) => a.localeCompare(b));
         state.appliedConfigSignature = reconciledEntries.length > 0 ? JSON.stringify(reconciledEntries) : null;
       }
+    }
+    for (const id of preservedKeys) {
+      if (overrides[id] !== state.configOptions[id]) delete overrides[id];
+    }
+    if (rejectedImplicitIds.size) {
+      // The preceding model response can still advertise the rejected effort.
+      state.discoveredOptions = state.discoveredOptions.map(opt =>
+        rejectedImplicitIds.has(opt.id) ? { ...opt, currentValue: undefined } : opt);
     }
     const finalOpts = state.discoveredOptions.length > 0 ? state.discoveredOptions : opts;
     const finalControl = resolveAcpReasoningControl(finalOpts, state.configOptions);

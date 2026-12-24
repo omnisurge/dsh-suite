@@ -13,6 +13,7 @@ import {
   type PlaywrightPageLike,
 } from './cdp-driver.js';
 import {
+  MAX_FRAME_HEIGHT,
   OmniDesignValidationError,
   VALID_WIDTHS,
   type DesignSession,
@@ -37,6 +38,9 @@ export interface VerifyVariantProbe {
   variantId: string;
   widthPx: number;
   heightPx: number;
+  frameHeightPx: number;
+  clippedHeightPx: number;
+  viewportHeightDependent: boolean;
   horizontalOverflowPx: number;
   interactiveButtonCount: number;
 }
@@ -227,7 +231,7 @@ function buildVerifySummary(report: Omit<VerifySessionReport, 'summary'>): strin
     const vDesc = entry.variants
       .map(
         (v) =>
-          `${v.variantId}:${v.widthPx}×${v.heightPx}px${v.horizontalOverflowPx > 0 ? `(溢出+${v.horizontalOverflowPx}px)` : ''}`,
+          `${v.variantId}:${v.widthPx}×${v.heightPx}px (视口 ${v.frameHeightPx}px)${v.horizontalOverflowPx > 0 ? `(溢出+${v.horizontalOverflowPx}px)` : ''}`,
       )
       .join(', ');
     lines.push(
@@ -502,13 +506,18 @@ export async function verifySessionStage(options: VerifySessionOptions): Promise
                 const root = (document.getElementById('__od-root') as HTMLElement | null) || document.body;
                 if (!root) return null;
                 const widthPx = Math.round(window.innerWidth);
-                const rectH = Math.ceil(root.getBoundingClientRect().height);
-                const heightPx = Math.max(rectH, root.scrollHeight);
+                const rect = root.getBoundingClientRect();
+                const heightPx = Math.ceil(rect.top + Math.max(rect.height, root.scrollHeight));
+                const frameHeightPx = window.innerHeight;
+                const clippedHeightPx = Math.max(0, heightPx - frameHeightPx);
                 const rootOv = Math.ceil(root.scrollWidth - root.clientWidth);
                 const bodyOv = Math.ceil(document.body.scrollWidth - document.body.clientWidth);
                 const horizontalOverflowPx = Math.max(0, rootOv, bodyOv);
                 const interactiveButtonCount = root.querySelectorAll('button:not(:disabled), [role="tab"], summary').length;
-                return { variantId: vid, widthPx, heightPx, horizontalOverflowPx, interactiveButtonCount };
+                return {
+                  variantId: vid, widthPx, heightPx, frameHeightPx, clippedHeightPx,
+                  viewportHeightDependent: false, horizontalOverflowPx, interactiveButtonCount,
+                };
               });
               if (probed && expectedVariantIds.includes(probed.variantId)) {
                 map.set(probed.variantId, probed);
@@ -520,91 +529,75 @@ export async function verifySessionStage(options: VerifySessionOptions): Promise
           return map;
         };
 
-        const readCardFlags = async (): Promise<
-          Map<string, { clamped: boolean; runtimeError: boolean; alertText: string }>
-        > => {
-          const rows = await page.evaluate((idsArg: unknown) => {
-            const ids = Array.isArray(idsArg) ? (idsArg as string[]) : [];
-            const out: Array<{ id: string; clamped: boolean; runtimeError: boolean; alertText: string }> = [];
-            for (const id of ids) {
-              const card = document.querySelector(`[data-od-variant-card="${CSS.escape(id)}"]`);
-              if (!card) continue;
-              const clamped = card.getAttribute('data-od-height-clamped') === '1';
-              const runtimeError = card.getAttribute('data-od-runtime-error') === '1';
-              const alertText = card.querySelector('[data-od-variant-alert]')?.textContent?.trim() ?? '';
-              out.push({ id, clamped, runtimeError, alertText });
-            }
-            return out;
-          }, expectedVariantIds);
-          const map = new Map<string, { clamped: boolean; runtimeError: boolean; alertText: string }>();
-          for (const row of rows) {
-            map.set(row.id, { clamped: row.clamped, runtimeError: row.runtimeError, alertText: row.alertText });
-          }
-          return map;
+        const readCardFlags = async () => {
+          const rows = await page.evaluate(() =>
+            Array.from(document.querySelectorAll('[data-od-variant-card]'), card => ({
+              id: card.getAttribute('data-od-variant-card')!,
+              clamped: card.hasAttribute('data-od-height-clamped'),
+              feedback: card.hasAttribute('data-od-height-feedback'),
+              runtimeError: card.hasAttribute('data-od-runtime-error'),
+              alertText: card.querySelector('[data-od-variant-alert]')?.textContent?.trim() ?? '',
+            })),
+          );
+          return new Map(rows.map(row => [row.id, row]));
         };
 
-        const frameProbes = await readVariantFrames();
-        await page.waitForTimeout(220);
-        let prevProbes = frameProbes;
-        let frameProbesRecheck = await readVariantFrames();
-        let cardFlags = await readCardFlags();
-        const stillGrowing = new Set<string>();
-        const hasGrowingUnclamped = (
-          prev: Map<string, VerifyVariantProbe>,
-          curr: Map<string, VerifyVariantProbe>,
-          flags: Map<string, { clamped: boolean; runtimeError: boolean; alertText: string }>,
-        ): boolean => {
-          stillGrowing.clear();
-          for (const vid of expectedVariantIds) {
-            if (flags.get(vid)?.clamped) continue;
-            const a = prev.get(vid);
-            const b = curr.get(vid);
-            if (a && b && b.heightPx - a.heightPx > 2) {
-              stillGrowing.add(vid);
-            }
-          }
-          return stillGrowing.size > 0;
+        // Wait for the stage to catch up. A changing height extends sampling,
+        // but only confirmed feedback or the hard limit constitutes runaway.
+        const settleFrames = async (ids: string[]) => {
+          let probes = await readVariantFrames();
+          const initial = probes;
+          const deadline = Date.now() + 3000;
+          do {
+            const previous = probes;
+            await page.waitForTimeout(150);
+            probes = await readVariantFrames();
+            if (ids.every(id => {
+              const a = previous.get(id);
+              const b = probes.get(id);
+              return a && b && (b.heightPx > MAX_FRAME_HEIGHT ||
+                (a.heightPx === b.heightPx && a.frameHeightPx === b.frameHeightPx));
+            })) break;
+          } while (Date.now() < deadline);
+          return { initial, probes, flags: await readCardFlags() };
         };
-        for (let step = 0; step < 6 && hasGrowingUnclamped(prevProbes, frameProbesRecheck, cardFlags); step += 1) {
-          await page.waitForTimeout(130);
-          prevProbes = frameProbesRecheck;
-          frameProbesRecheck = await readVariantFrames();
-          cardFlags = await readCardFlags();
-        }
-        hasGrowingUnclamped(prevProbes, frameProbesRecheck, cardFlags);
 
+        const checkHeight = (probe: VerifyVariantProbe, clamped: boolean, feedback: boolean) => {
+          const { variantId, heightPx, clippedHeightPx } = probe;
+          const record = (code: string, message: string) => {
+            if (issues.some(i => i.variantId === variantId && i.width === width && i.theme === theme && i.code === code)) return;
+            issues.push({ severity: 'error', code, message: `Variant "${variantId}" ${message} at ${width}/${theme}`, variantId, width, theme });
+          };
+          if (feedback) {
+            record('VIEWPORT_HEIGHT_DEPENDENT', 'grows with the iframe and overflows it');
+          }
+          if (clamped || heightPx > MAX_FRAME_HEIGHT) {
+            record('VARIANT_HEIGHT_RUNAWAY', feedback ? 'triggered viewport height feedback' : `exceeded ${MAX_FRAME_HEIGHT}px`);
+          }
+          if (clippedHeightPx > 2) {
+            record('VARIANT_HEIGHT_CROPPED', `exceeds its visible frame by ${clippedHeightPx}px`);
+          }
+        };
+
+        const { initial, probes, flags } = await settleFrames(expectedVariantIds);
         const variants: VerifyVariantProbe[] = [];
         for (const vid of expectedVariantIds) {
-          const probe = frameProbes.get(vid);
-          const recheck = frameProbesRecheck.get(vid);
-          const flag = cardFlags.get(vid);
+          const probe = probes.get(vid);
+          const flag = flags.get(vid);
           if (!probe || probe.heightPx <= 0) {
             issues.push({
-              severity: 'error',
-              code: 'VARIANT_ZERO_HEIGHT',
+              severity: 'error', code: 'VARIANT_ZERO_HEIGHT',
               message: `Variant "${vid}" rendered with height=${probe?.heightPx ?? 0}px at ${width}/${theme}`,
-              variantId: vid,
-              width,
-              theme,
+              variantId: vid, width, theme,
             });
-            variants.push(
-              probe ?? { variantId: vid, widthPx: 0, heightPx: 0, horizontalOverflowPx: 0, interactiveButtonCount: 0 },
-            );
+            variants.push(probe ?? {
+              variantId: vid, widthPx: 0, heightPx: 0, frameHeightPx: 0, clippedHeightPx: 0,
+              viewportHeightDependent: false, horizontalOverflowPx: 0, interactiveButtonCount: 0,
+            });
             continue;
           }
-          const latestHeight = recheck?.heightPx ?? probe.heightPx;
-          if (flag?.clamped || probe.heightPx > 12000 || latestHeight > 12000 || stillGrowing.has(vid)) {
-            issues.push({
-              severity: 'error',
-              code: 'VARIANT_HEIGHT_RUNAWAY',
-              message: flag?.clamped
-                ? `Variant "${vid}" tripped height runaway circuit breaker (${probe.heightPx}px -> ${latestHeight}px) at ${width}/${theme} — avoid vh/dvh heights inside variant iframes`
-                : `Variant "${vid}" height grew continuously without settling (${probe.heightPx}px -> ${latestHeight}px) at ${width}/${theme} — avoid vh/dvh heights inside variant iframes`,
-              variantId: vid,
-              width,
-              theme,
-            });
-          }
+          probe.viewportHeightDependent = Boolean(flag?.feedback);
+          checkHeight(probe, Boolean(flag?.clamped), probe.viewportHeightDependent);
           if (flag?.runtimeError) {
             issues.push({
               severity: 'error',
@@ -615,7 +608,7 @@ export async function verifySessionStage(options: VerifySessionOptions): Promise
               theme,
             });
           }
-          const overflowPx = Math.max(probe.horizontalOverflowPx, recheck?.horizontalOverflowPx ?? 0);
+          const overflowPx = Math.max(probe.horizontalOverflowPx, initial.get(vid)?.horizontalOverflowPx ?? 0);
           if (overflowPx > 0) {
             issues.push({
               severity: 'error',
@@ -626,7 +619,7 @@ export async function verifySessionStage(options: VerifySessionOptions): Promise
               theme,
             });
           }
-          variants.push(recheck ?? probe);
+          variants.push(probe);
         }
 
         if (consoleErrors.length > consoleBefore) {
@@ -757,39 +750,18 @@ export async function verifySessionStage(options: VerifySessionOptions): Promise
             }
             variantInteractionsTested += smokeRes.clicked;
             const vid = smokeRes.variantId;
-            await page.waitForTimeout(100);
-            let hPrev = (await readVariantFrames()).get(vid)?.heightPx ?? 0;
-            await page.waitForTimeout(120);
-            let hCurr = (await readVariantFrames()).get(vid)?.heightPx ?? 0;
-            let flagsAfter = await readCardFlags();
-            for (let step = 0; step < 6 && !flagsAfter.get(vid)?.clamped && hCurr - hPrev > 2; step += 1) {
-              await page.waitForTimeout(130);
-              hPrev = hCurr;
-              hCurr = (await readVariantFrames()).get(vid)?.heightPx ?? 0;
-              flagsAfter = await readCardFlags();
-            }
+            const { probes: after, flags: flagsAfter } = await settleFrames([vid]);
             const prevFlag = flagsBefore.get(vid);
             const nextFlag = flagsAfter.get(vid);
+            const next = after.get(vid);
+            if (next) checkHeight(next, Boolean(nextFlag?.clamped), Boolean(nextFlag?.feedback));
             const newErrs = consoleErrors.length + pageErrors.length > errStart;
             const newRuntimeFlag = Boolean(nextFlag?.runtimeError && !prevFlag?.runtimeError);
-            const newClampedFlag = Boolean(nextFlag?.clamped && !prevFlag?.clamped);
-            const postClickRunaway =
-              newClampedFlag || hCurr > 12000 || (!prevFlag?.clamped && hCurr - hPrev > 2);
             if (newErrs || newRuntimeFlag) {
               issues.push({
                 severity: 'error',
                 code: 'VARIANT_INTERACTION_ERROR',
                 message: `Clicking interactive controls in variant "${vid}" triggered runtime error(s)${nextFlag?.alertText ? `: ${nextFlag.alertText}` : ''}`,
-                variantId: vid,
-                width,
-                theme,
-              });
-            }
-            if (postClickRunaway) {
-              issues.push({
-                severity: 'error',
-                code: 'VARIANT_HEIGHT_RUNAWAY',
-                message: `Clicking interactive controls in variant "${vid}" triggered height runaway (${hPrev}px -> ${hCurr}px)`,
                 variantId: vid,
                 width,
                 theme,

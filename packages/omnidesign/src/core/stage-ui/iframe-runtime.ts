@@ -430,8 +430,8 @@ interface ConfigMessage {
       return;
     }
     const root = rootEl();
-    const rectHeight = Math.ceil(root.getBoundingClientRect().height);
-    const contentHeight = Math.max(rectHeight, root.scrollHeight, 48);
+    const rect = root.getBoundingClientRect();
+    const contentHeight = Math.max(Math.ceil(rect.top + Math.max(rect.height, root.scrollHeight)), 48);
 
     let textWidthPx: number | null = null;
     for (const node of Array.from(root.querySelectorAll<HTMLElement>('[data-measure-width], [data-cmd-box]'))) {
@@ -453,6 +453,7 @@ interface ConfigMessage {
         type: 'od:metrics',
         variantId,
         contentHeight,
+        frameHeight: window.innerHeight,
         metrics: {
           variantId,
           widthPx,
@@ -786,7 +787,9 @@ interface ConfigMessage {
       });
       mo.observe(rootEl(), { childList: true, subtree: true, attributes: true });
     }
-    scheduleMetrics();
+    window.addEventListener('resize', scheduleMetrics);
+    // Off-screen sandbox frames may not receive an animation frame until scrolled into view.
+    postMetrics();
     window.parent.postMessage({ type: 'od:ready', variantId }, '*');
   };
 

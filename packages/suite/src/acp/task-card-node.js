@@ -474,6 +474,9 @@ export function AcpTaskCardNode({ node, t, liveStore, readRemote }) {
 
   const compactLead = isLeadRun && status === 'done';
   return h(ChatTaskCard, {
+    key: runId,
+    claimEntry: () => liveStore?.claimCardEntry?.(leadSessionId, runId) === true,
+    collapseOnDone: isLeadRun,
     appearance,
     className: compactLead ? 'omni-ui-chatTaskCard--leadCompact' : undefined,
     state: status,

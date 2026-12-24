@@ -909,12 +909,27 @@ export default {
         const absoluteDirectory=directory.startsWith('/')||/^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/.test(directory);
        // ── Refusals, Runtime Guard, Notices (CARD-EMB-05) ─────────────────────────────────────────────
        const refusals=upgrade?.refusals??[];
+       const blocked=!checkReceipt&&!refusals.some(item=>isFetchCode(item.code))
+        ?refusals.find(item=>item.code==='UPGRADE_RUNTIME_UNVERIFIED'&&item.blockedRelease)?.blockedRelease:null;
+       const blockedTitle=blocked&&fillTemplate(translate('upgradeBlockedTitle'),{version:blocked.version});
+       const blockedDetail=blocked&&fillTemplate(translate('upgradeBlockedDetail'),{
+        runtime:blocked.runtimeVersion,versions:blocked.verifiedRuntimes.join(translate('upgradeVersionSeparator')),
+       });
        const modeMismatchVisible=Boolean(state&&!state.linked&&upgrade&&upgrade.mode!=='release');
        const channelReason=!upgrade||upgrade.latest?null:refusals.some(item=>item.code==='UPGRADE_DIRECTORY_INVALID')?translate('upgradeDisabled'):refusals.some(item=>item.code==='UPGRADE_DIRECTORY_UNREADABLE')?translate('channelUnreadable'):state?.linked!==true&&upgrade.mode!=='release'?translate('upgradeSourceMode'):null;
        const runtime=runtimeVerdict(bootReleaseVersion(globalThis.__DSH_BOOT__),VERIFIED_RUNTIMES);
        const runtimeKey=runtimeNoticeKey(runtime.state);
        const refusalWords=code=>translate(({UPGRADE_SUMS_MISSING:'refusalSumsMissing',UPGRADE_RUNTIME_UNVERIFIED:'refusalRuntimeUnverified',UPGRADE_RUNTIME_UNDECLARED:'refusalRuntimeUndeclared',UPGRADE_RUNTIME_UNKNOWN:'refusalRuntimeUnknown',UPGRADE_CURRENT_UNREADABLE:'refusalCurrentUnreadable',UPGRADE_DIRECTORY_UNREADABLE:'channelUnreadable',UPGRADE_DIRECTORY_INVALID:'upgradeDisabled'})[code]??refusalDetailKey(code)??'refusalInvalid');
-       const refusalGroups=(()=>{const groups=new Map();for(const item of upgrade?.refusals??[]){const code=String(item.code??'UPGRADE_CANDIDATE_INVALID');const group=groups.get(code)??{code,items:[]};group.items.push(item);groups.set(code,group);}return [...groups.values()];})();
+       const refusalGroups=(()=>{
+        const groups=new Map();
+        for(const item of refusals){
+         if(blocked&&item.blockedRelease?.version===blocked.version)continue;
+         const code=String(item.code??'UPGRADE_CANDIDATE_INVALID');
+         const group=groups.get(code)??{code,items:[]};
+         group.items.push(item);groups.set(code,group);
+        }
+        return [...groups.values()];
+       })();
        const expectedRefusal=code=>code==='UPGRADE_NOT_NEWER'||code==='UPGRADE_NOT_A_CANDIDATE'||code==='UPGRADE_SOURCE_MODE';
        const actionableRefusals=refusalGroups.filter(group=>!expectedRefusal(group.code)&&!isFetchCode(group.code));
        const actionableCount=actionableRefusals.reduce((total,group)=>total+group.items.length,0);
@@ -1039,6 +1054,7 @@ export default {
         if(upgrade.mode!=='release')return {tone:'idle',title:translate('upgradeRowSource'),version:null,detail:translate('upgradeDetailSource')};
         const fetchReason=refusals.find(item=>isFetchCode(item.code));
         if(fetchReason)return {tone:'warn',title:translate('upgradeRowNoInstallable'),version:null,detail:translate(FETCH_KEYS[fetchReason.code])};
+        if(blocked)return {tone:'warn',title:blockedTitle,version:null,detail:blockedDetail};
         if(actionableCount>0){
          const {code}=actionableRefusals[0];
          return {tone:'warn',title:translate('upgradeRowNoInstallable'),version:null,detail:refusalDetailKey(code)?translate(refusalDetailKey(code)):refusalWords(code)};
@@ -1087,6 +1103,7 @@ export default {
          inlineReconnecting&&h(StatusLine,{tone:'loading',role:'status','data-testid':'suite-read-reconnecting'},translate(upgradeBusy?'statusUpgradingHint':'statusRecheckingHint')),
          checkFailure&&h('div',{'data-testid':'suite-upgrade-check-failure'},h(StatusLine,{tone:'warn',role:'alert'},translate('checkFailed'))),
          modeMismatchVisible&&h('div',{'data-testid':'suite-upgrade-mode-mismatch'},h(StatusLine,{tone:'warn'},translate('upgradeModeMismatch').replace('{mode}',String(modeWord(upgrade.mode)??upgrade.mode)))),
+          blocked&&upgrade.latest&&h(StatusLine,{tone:'warn'},blockedTitle+' · '+blockedDetail),
          actionableCount>0&&h('div',{'data-testid':'suite-upgrade-refusal-actionable','className':'omni-ui-stack'},
           h(StatusLine,{tone:'warn'},translate('refusalActionable').replace('{count}',(actionableCount===1?translate('upgradeCountDirectoryOne'):translate('upgradeCountDirectoryMany')).replace('{count}',String(actionableCount))).replace('{reasons}',actionableRefusals.map(group=>refusalWords(group.code)).join(' \u00b7 '))),
           h(Disclosure,{'data-testid':'suite-upgrade-refusals',title:translate('upgradeRefusals')+' ('+actionableCount+')'},

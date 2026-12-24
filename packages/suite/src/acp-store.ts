@@ -1047,6 +1047,12 @@ export function computeAcpAgentFingerprint(
     .digest('hex');
 }
 
+// Session options are applied over ACP. They do not change the executable or its environment.
+export function computeAcpLeadProcessFingerprint(agent: AcpAgentConfig, resolvedPath: string): string {
+  const { defaultMode, defaultModel, defaultConfigOptions, ...launch } = agent;
+  return computeAcpAgentFingerprint(launch, resolvedPath, []);
+}
+
 export function computeAcpCliFingerprint(agentId: string, resolvedPath: string): string {
   return createHash('sha256').update(JSON.stringify({ agentId, resolvedPath })).digest('hex');
 }

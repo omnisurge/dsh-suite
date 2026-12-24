@@ -198,6 +198,7 @@ export const GROUP={
   'acp-runtime.ts':'host',
   'acp-service.ts':'host',
   'acp-lead-service.ts':'host',
+  'acp-lead-config.ts':'host',
   'acp-context-pressure.ts':'host',
   'acp-lead-markdown.ts':'host',
   'acp-lead-prompt.ts':'host',

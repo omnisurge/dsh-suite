@@ -25,7 +25,7 @@ import { extractAcpCliVersion, getBuiltInAcpPreset, isAcpCliVersion, readPassive
 import { AcpClientConnection, AcpProtocolError, acpConfigKind, redactAcpSecrets, type AcpLaunchEnvironment, type AcpMcpServerEntry, type AcpPromptResult } from './acp-protocol.js';
 import { computeBridgePolicyFingerprint, createAcpMcpBridge, inspectAvailableBridgeCapabilities, type AcpMcpBridgeHandle } from './acp-mcp-bridge.js';
 import { applyAcpToolCallUpdate, asObject, isAgentTeamEnabled, pushBoundedStep, redactPermissionEvaluation } from './acp-shared.js';
-import { AcpAgentStore, AcpProbeCacheStore, AcpStoreError, computeAcpAgentFingerprint, computeAcpCliFingerprint, validateAcpConfigOptions, type AcpPersistedProbeEntry } from './acp-store.js';
+import { AcpAgentStore, AcpProbeCacheStore, AcpStoreError, computeAcpAgentFingerprint, computeAcpLeadProcessFingerprint, computeAcpCliFingerprint, validateAcpConfigOptions, type AcpPersistedProbeEntry } from './acp-store.js';
 import { compareVersions } from './upgrade.js';
 import {
   ACP_AGENT_ID_RE,
@@ -506,7 +506,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     upgrading: id => upgradingAgents.has(id),
     liveClaude(agent, command) {
       const fingerprint = computeAcpAgentFingerprint(agent, command, []);
-      const lead = deps.liveLead?.(agent.id, fingerprint);
+      const lead = deps.liveLead?.(agent.id, computeAcpLeadProcessFingerprint(agent, command));
       if (lead) return lead;
       for (const run of runs.values()) {
         if (run.agentId === agent.id && run.activeConn?.isUsable && workerIdentities.get(run.activeConn) === fingerprint) return run.activeConn;

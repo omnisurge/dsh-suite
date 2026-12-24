@@ -1,6 +1,6 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.6.5",
+  "version": "0.6.6",
   "private": true,
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
@@ -148,6 +148,8 @@
     "lib/acp-context-pressure.js",
     "lib/acp-lead-service.d.ts",
     "lib/acp-lead-service.js",
+    "lib/acp-lead-config.d.ts",
+    "lib/acp-lead-config.js",
     "lib/acp-lead-markdown.d.ts",
     "lib/acp-lead-markdown.js",
     "lib/acp-lead-prompt.d.ts",
@@ -397,11 +399,11 @@
   "omnisurge": {
     "verifiedRuntimes": [
       {
-        "version": "0.3.0-rc.3",
-        "gateScope": "G1-G5 (macOS arm64, isolated loopback native GUI)"
+        "version": "0.3.0-rc.4",
+        "gateScope": "macOS arm64, isolated official desktop and package integration"
       },
       {
-        "version": "0.3.0-rc.4",
+        "version": "0.3.0-rc.5",
         "gateScope": "macOS arm64, isolated official desktop and package integration"
       }
     ],

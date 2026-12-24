@@ -11,6 +11,7 @@ function randomHex(byteCount: number): string {
 }
 
 export const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+export const MAX_FRAME_HEIGHT = 12000;
 export const VALID_WIDTHS = ['375', '440', '580', '720', 'fluid'] as const;
 export const VALID_THEMES = ['host', 'light', 'dark'] as const;
 export const VALID_LAYOUTS = ['stream', 'side-by-side', 'focus'] as const;
@@ -989,4 +990,3 @@ export function analyzeSessionWarnings(
 
   return warnings;
 }
-
