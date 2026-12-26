@@ -3,7 +3,8 @@ import { ACP_LEAD_PROVIDER, ACP_LEAD_RECORD_STATE, normalizeAcpContextUsage } fr
 
 // The adapter bills one whole external turn, while the native meter expects the last request.
 // Keep the original usage buckets and take occupancy only from the owning ACP thread.
-type Sample = { agent: string; used: number; size: number };
+// Active without a window differs from native: a prompt's billing can span many requests.
+type Sample = { agent: string; window?: {used: number; size: number} };
 type State = { id: string; sample?: Sample };
 type Event = { type: string; data: Record<string, unknown> };
 const definition = {
@@ -13,10 +14,12 @@ const definition = {
     if (type === 'model/selection' && state.sample &&
         (data.provider !== ACP_LEAD_PROVIDER || data.model !== state.sample.agent)) return {id: state.id};
     if (type !== ACP_LEAD_RECORD_STATE || data.sessionId !== state.id) return state;
+    if (data.active !== true || typeof data.agentId !== 'string') return {id:state.id};
+    if (!data.acpSessionId || data.contextUsage == null) return {id:state.id, sample:{agent:data.agentId}};
     const usage = normalizeAcpContextUsage(data.contextUsage);
-    if (data.active !== true || typeof data.agentId !== 'string' || !data.acpSessionId || !usage ||
+    if (!usage ||
         !Number.isSafeInteger(usage.used) || !Number.isSafeInteger(usage.size)) return {id: state.id};
-    return {id: state.id, sample: {agent: data.agentId, used: usage.used, size: usage.size}};
+    return {id: state.id, sample: {agent: data.agentId, window:{used: usage.used, size: usage.size}}};
   },
 };
 
@@ -25,8 +28,8 @@ interface StateService {
 }
 type Change = {key: string; val: unknown};
 type Frame = {type: 'projection'; sessionId: string; changes: readonly Change[]} | {type: 'baseline'};
-type Snapshot = {values: {contextPressure?: unknown}};
-type Measurement = {baseline: {kind: string; tokens: number}; surfaceDeltaTokens: number; totalTokens: number};
+type Snapshot = {values: {contextPressure?: unknown; contextBreakdown?: {toolsTokens:number}}};
+type Measurement = {baseline: {kind: string; tokens: number}; surfaceTokens: number; surfaceDeltaTokens: number; totalTokens: number};
 type Header = {config?: {provider?: string; model?: string}};
 
 // Preserve the original receiver (Cordis gives each caller its own service proxy).
@@ -47,7 +50,9 @@ function wrap<A extends unknown[], R>(service: object, key: string, decorate: (c
 
 export async function installAcpPressure(ctx: Context) {
   const store = ctx.get('sessionData' as never) as StateService | undefined;
-  const projections = ctx.get('sessionProjections' as never) as object | undefined;
+  const projections = ctx.get('sessionProjections' as never) as {
+    getProjections(session: object, keys?: readonly string[]): Snapshot;
+  } | undefined;
   const meter = ctx.get('tokenMeter' as never) as object | undefined;
   const controller = ctx.get('sessionController' as never) as object | undefined;
   const sessions = ctx.get('sessions' as never) as {get(id: string): object | undefined} | undefined;
@@ -63,7 +68,9 @@ export async function installAcpPressure(ctx: Context) {
     const handle = await store.register(definition);
     release = () => handle.dispose();
     const read = (session: object) => active ? handle.stateOf(session).sample : undefined;
-    const view = ({used, size}: Sample) => ({pressureTokens: used, projectedTokens: used, contextWindow: size});
+    const view = ({window}: Sample) => window
+      ? {pressureTokens: window.used, projectedTokens: window.used, contextWindow: window.size}
+      : {};
     restore.push(wrap<[object, unknown?], Snapshot>(projections, 'getProjections', (call, ...args) => {
       const snapshot = call(...args);
       const sample = snapshot.values.contextPressure !== undefined && read(args[0]);
@@ -84,7 +91,8 @@ export async function installAcpPressure(ctx: Context) {
     }));
     restore.push(wrap<[object], object>(meter, 'contextPressure', (call, session) => {
       const sample = read(session);
-      return sample ? {pressureTokens: sample.used, contextWindow: sample.size} : call(session);
+      if (!sample) return call(session);
+      return sample.window ? {pressureTokens: sample.window.used, contextWindow: sample.window.size} : {};
     }));
     restore.push(wrap<[object, Header?], Measurement>(meter, 'measure', (call, ...args) => {
       const result = call(...args);
@@ -92,9 +100,12 @@ export async function installAcpPressure(ctx: Context) {
       const route = args[1]?.config;
       const sample = read(args[0]);
       if (!sample || (route && (route.provider !== ACP_LEAD_PROVIDER || route.model !== sample.agent))) return result;
-      // Keep native pricing of subsequent surface changes, including actual compactions.
-      const baseline = Object.freeze({kind: 'estimated', tokens: sample.used});
-      return Object.freeze({...result, baseline, totalTokens: Math.max(0, baseline.tokens + result.surfaceDeltaTokens)});
+      // Without a sample the current surface already includes all edits since the old anchor.
+      const tokens = sample.window?.used ?? result.surfaceTokens +
+        (projections.getProjections(args[0], ['contextBreakdown']).values.contextBreakdown?.toolsTokens ?? 0);
+      const baseline = Object.freeze({kind: 'estimated', tokens});
+      const surfaceDeltaTokens = sample.window ? result.surfaceDeltaTokens : 0;
+      return Object.freeze({...result, baseline, surfaceDeltaTokens, totalTokens: Math.max(0, baseline.tokens + surfaceDeltaTokens)});
     }));
     return async () => { disable(); await handle.dispose(); };
   } catch {

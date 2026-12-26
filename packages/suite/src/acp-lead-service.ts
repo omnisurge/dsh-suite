@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
+import { resolveCodexAccount, supportsCodexAccounts } from './acp-codex-accounts.js';
+import {
+  accountHistory, historyCursor, isAccountTarget, readCursor, readParkedThread,
+  type HistoryCursor, type ParkedThread,
+} from './acp-lead-handoff.js';
 import { createAcpMcpBridge, type AcpMcpBridgeHandle } from './acp-mcp-bridge.js';
 import {
   AcpPermissionLatch,
@@ -67,6 +72,8 @@ import {
   type AcpContextUsage,
   type AcpDiscoveredOption,
   type AcpLeadActivateRequest,
+  type AcpLeadSwitchAccountRequest,
+  type AccountView,
   type AcpLeadConfigUpdateRequest,
   type AcpLeadNativeModelRef,
   type AcpLeadPendingPermission,
@@ -80,10 +87,11 @@ import {
   type AcpPlanEntry,
   type AcpStepEntry,
   type AcpWaitingKind,
+  type CodexSlot,
 } from './acp-types.js';
 
 import { createMarkdownFileLinkNormalizer } from './acp-lead-markdown.js';
-import { leadConfigWrites, leadDesiredOptions, leadPreferences, type LeadPreferences } from './acp-lead-config.js';
+import { changesWindow, leadConfigWrites, leadDesiredOptions, leadPreferences, reportedWindowChanged, type LeadPreferences } from './acp-lead-config.js';
 import { AcpLeadError, createAcpLeadProcessPool, type SharedProcessEntry } from './acp-lead-pool.js';
 import {
   buildAcpUsageChunk,
@@ -128,6 +136,9 @@ export interface LeadGenerateOptions {
 }
 
 export interface AcpLeadServiceDeps {
+  readonly onCodexTurn?: (slot: CodexSlot, sessionId: string, active: boolean) => void;
+  readonly onCodexQuota?: (slot: CodexSlot) => void;
+  readonly readCodexAccount?: () => Promise<AccountView | undefined>;
   readonly ctx: Context;
   readonly store: AcpAgentStore;
   readonly credentials: () => AcpCredentialProviderLike | undefined;
@@ -210,6 +221,12 @@ interface InternalLeadSession {
   acpSessionId: string | null;
   acpSessionAgentId: string | null;
   acpSessionCwd: string | null;
+  codexSlot: CodexSlot | null;
+  codexDual?: boolean;
+  cursor?: HistoryCursor;
+  parked?: ParkedThread;
+  accountReplay?: boolean;
+  replayUsage?: AcpContextUsage;
   acpSessionGeneration: number;
   acpSessionHealth: AcpExternalSessionHealth;
   acpSessionRetiredReason: string | null;
@@ -219,6 +236,8 @@ interface InternalLeadSession {
   processEntry: SharedProcessEntry | null;
   bridge: AcpMcpBridgeHandle | null;
   connAgentId: string | null;
+  connCodexSlot: CodexSlot | null;
+  connLaunchAgent: AcpAgentConfig | null;
   connResolvedPath: string | null;
   connFingerprint: string | null;
   connCwd: string | null;
@@ -261,6 +280,10 @@ function normalizeNativeSelection(raw: unknown): AcpLeadNativeModelRef | null {
     ? rec.reasoningEffort.trim()
     : undefined;
   return { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+}
+
+function leadOptionCacheKey(agentId: string, codexSlot: CodexSlot | null | undefined): string {
+  return agentId === 'codex' ? `${agentId}\0${codexSlot ?? 'local'}` : agentId;
 }
 
 async function resolveAgentPresetMetadata(
@@ -603,9 +626,10 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
   function toView(s: InternalLeadSession): AcpLeadSessionView {
     const discovered = s.discoveredOptions.length > 0
       ? s.discoveredOptions
-      : (s.agentId ? cachedOptionsByAgent.get(s.agentId) : undefined);
+      : (s.agentId ? cachedOptionsByAgent.get(leadOptionCacheKey(s.agentId, s.codexSlot)) : undefined);
     return {
       sessionId: s.sessionId,
+      ...(s.active && s.agentId === 'codex' && s.codexDual && s.codexSlot ? {codexSlot:s.codexSlot} : {}),
       active: s.active,
       agentId: s.agentId,
       agentName: s.agentName,
@@ -692,6 +716,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       acpSessionId: null,
       acpSessionAgentId: null,
       acpSessionCwd: null,
+      codexSlot: null,
       acpSessionGeneration: 0,
       acpSessionHealth: 'healthy',
       acpSessionRetiredReason: null,
@@ -701,6 +726,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       processEntry: null,
       bridge: null,
       connAgentId: null,
+      connCodexSlot: null,
+      connLaunchAgent: null,
       connResolvedPath: null,
       connFingerprint: null,
       connCwd: null,
@@ -735,7 +762,25 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     };
   }
 
+  async function resolveSessionLeadAccount(
+    state: InternalLeadSession,
+    agentConfig: AcpAgentConfig,
+  ): Promise<{ readonly agent: AcpAgentConfig; readonly codexSlot: CodexSlot | null }> {
+    if (agentConfig.id !== 'codex') {
+      state.codexSlot = null;
+      return { agent: agentConfig, codexSlot: null };
+    }
+    const slotArg = state.codexSlot ?? (state.acpSessionId ? 'local' : undefined);
+    const resolved = await resolveCodexAccount(agentConfig, store.getProfileDir(), slotArg);
+    state.codexDual = supportsCodexAccounts(agentConfig) && Boolean(store.getProfileDir());
+    state.codexSlot = resolved.slot;
+    return { agent: resolved.agent, codexSlot: resolved.slot };
+  }
+
   function resetAgentScopedSessionState(state: InternalLeadSession, clearConfigAndMeta = true): void {
+    state.codexDual = false;
+    state.parked = undefined;
+    state.accountReplay = false;
     if (clearConfigAndMeta) {
       state.agentName = null;
       state.emblem = null;
@@ -744,6 +789,13 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       state.configOptions = {};
       state.preferences = leadPreferences();
     }
+    resetActiveThread(state);
+  }
+
+  // An interrupted turn invalidates only this thread, not the other account or pending handoff.
+  function resetActiveThread(state: InternalLeadSession): void {
+    state.cursor = undefined;
+    state.replayUsage = undefined;
     state.preferences.restore = {};
     state.acpSessionId = null;
     state.acpPromptPending = false;
@@ -798,6 +850,15 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           state.acpSessionId = typeof data.acpSessionId === 'string' ? data.acpSessionId : null;
           state.acpSessionAgentId = state.agentId;
           state.acpSessionCwd = typeof data.acpSessionCwd === 'string' ? data.acpSessionCwd : null;
+          state.codexSlot = state.agentId === 'codex' && (state.active || state.acpSessionId !== null)
+            ? (data.codexSlot === 'second' ? 'second' : 'local')
+            : null;
+          if (state.codexSlot && state.active) {
+            state.cursor = readCursor(data.codexCursor);
+            state.parked = readParkedThread(data.codexParked, state.codexSlot);
+            state.accountReplay = data.codexReplay === true;
+            state.replayUsage = normalizeAcpContextUsage(data.codexReplayUsage) ?? undefined;
+          }
           state.acpSessionGeneration = typeof data.acpSessionGeneration === 'number' && Number.isFinite(data.acpSessionGeneration)
             ? Math.max(0, Math.floor(data.acpSessionGeneration))
             : 0;
@@ -842,7 +903,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           // The process may have stopped before either retirement write succeeded.
           // Keep the selection and generation, but never resume an unconfirmed turn.
           if (data.acpPromptPending === true) {
-            resetAgentScopedSessionState(state, false);
+            resetActiveThread(state);
             logAcpEvent('ACP_SESSION_RECOVERY_UNSETTLED', { sessionId, generation: state.acpSessionGeneration });
           }
           if (state.agentId && state.contextUsage) {
@@ -861,6 +922,10 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
               }
             }
           }
+        } else {
+          // Forks replay parent history into a fresh external thread: keep the parent's account
+          // slot (legacy records default to local) instead of the later default account.
+          state.codexSlot = data.agentId === 'codex' ? (data.codexSlot === 'second' ? 'second' : 'local') : null;
         }
         if (state.active) {
           state.summary = state.agentName ? `由 ${state.agentName} 接管` : '外部编程助手已接管';
@@ -877,6 +942,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       if (curRec?.provider === ACP_LEAD_PROVIDER && typeof curRec.model === 'string') {
         if (state.agentId && state.agentId !== curRec.model) {
           resetAgentScopedSessionState(state, true);
+          state.codexSlot = null;
           state.handoffEpoch += 1;
         } else if (state.acpSessionAgentId && state.acpSessionAgentId !== curRec.model) {
           resetAgentScopedSessionState(state, false);
@@ -896,6 +962,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             state.discoveredOptions = [];
             state.appliedConfigSignature = null;
             resetAgentScopedSessionState(state, false);
+            state.codexSlot = null;
             void closeSessionConnection(state);
           }
         }
@@ -959,6 +1026,11 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       emblem: state.emblem,
       acpSessionId: state.acpSessionId,
       acpSessionCwd: state.acpSessionCwd,
+      ...(state.agentId === 'codex' && state.codexSlot ? { codexSlot: state.codexSlot } : {}),
+      ...(state.cursor ? {codexCursor:state.cursor} : {}),
+      ...(state.parked ? {codexParked:state.parked} : {}),
+      ...(state.accountReplay ? {codexReplay:true} : {}),
+      ...(state.accountReplay && state.replayUsage ? {codexReplayUsage:state.replayUsage} : {}),
       acpSessionGeneration: state.acpSessionGeneration,
       ...(state.acpPromptPending ? { acpPromptPending: true } : {}),
       acpSessionHealth: state.acpSessionHealth,
@@ -1024,7 +1096,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
 
   /** Retire the external acpSessionId while keeping the PID-pool entry to finish draining. */
   function retireAcpSessionState(state: InternalLeadSession, reason: string): void {
-    resetAgentScopedSessionState(state, false);
+    resetActiveThread(state);
     state.acpSessionHealth = 'retired';
     state.acpSessionRetiredReason = reason;
     state.acpSessionRetiredAt = Date.now();
@@ -1131,6 +1203,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     state.conn = null;
     state.processEntry = null;
     state.connAgentId = null;
+    state.connCodexSlot = null;
+    state.connLaunchAgent = null;
     state.connResolvedPath = null;
     state.connFingerprint = null;
     state.connCwd = null;
@@ -1160,7 +1234,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       } else if (conn?.isAlive && conn.capabilities.closeSession && acpSessionId) {
         const stillReferenced = [...sessions.values()].some(
           (other) =>
-            other.sessionId !== state.sessionId &&
+            other.sessionId !== state.sessionId && other.processEntry === entry &&
             (other.acpSessionId === acpSessionId || other.connAcpSessionId === acpSessionId),
         );
         if (!stillReferenced) {
@@ -1238,6 +1312,12 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     };
   }
 
+  function invalidateWindow(state: InternalLeadSession): void {
+    state.contextUsage = null;
+    state.replayUsage = undefined;
+    if (state.agentId) recomputeCachedContextWindow(state.agentId);
+  }
+
   function recomputeCachedContextWindow(agentId: string): void {
     let bestWindow: number | undefined;
     let newestUpdatedAt = 0;
@@ -1260,6 +1340,15 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
   }
 
   function resolveAgentContextWindow(agentId: string): number {
+    // The driver runs inside an initiator scope. Only unscoped catalog lookups
+    // describe the assistant as a whole and may use its aggregate capacity.
+    const agents = ctx?.get('agents' as never) as {currentInitiator?(): {session: unknown} | undefined} | undefined;
+    const caller = agents?.currentInitiator?.();
+    if (caller) {
+      const owner = sessions.get(extractSessionId(caller.session));
+      const size = owner?.active && owner.agentId === agentId ? owner.contextUsage?.size : undefined;
+      return normalizeAdapterContextWindow(size) ?? ACP_DEFAULT_CONTEXT_WINDOW;
+    }
     let activeMax: number | undefined;
     for (const s of sessions.values()) {
       if (!s.active || s.agentId !== agentId) continue;
@@ -1343,6 +1432,19 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     (ctx as unknown as { emit?: (event: string, ...args: unknown[]) => void })?.emit?.('llm/adapters-updated');
   }
 
+  async function resolveDefaultCodexSlot(): Promise<CodexSlot | null> {
+    try {
+      const loaded = await store.load();
+      const agent = loaded.ok ? loaded.state.agents.find((item) => item.id === 'codex') : undefined;
+      if (!agent) return null;
+      const resolved = await resolveCodexAccount(agent, store.getProfileDir(), undefined);
+      return resolved.slot;
+    } catch {
+      // Default account unreadable: omit default capability hints rather than guessing local.
+      return null;
+    }
+  }
+
   async function resolveDiscoveredOptionsForAgent(
     agentId: string,
     preferredState?: InternalLeadSession,
@@ -1350,35 +1452,48 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     if (preferredState?.agentId === agentId && preferredState.discoveredOptions.length > 0) {
       return preferredState.discoveredOptions;
     }
+    const isCodex = agentId === 'codex';
+    const defaultSlot = isCodex ? await resolveDefaultCodexSlot() : null;
+    const boundToAgent = Boolean(preferredState && preferredState.agentId === agentId);
+    if (isCodex && defaultSlot === null && !boundToAgent) return [];
+    const targetSlot = isCodex
+      ? (boundToAgent && preferredState ? (preferredState.codexSlot ?? 'local') : defaultSlot)
+      : null;
+    const cacheKey = leadOptionCacheKey(agentId, targetSlot);
     for (const s of sessions.values()) {
-      if (s.active && s.agentId === agentId && s.discoveredOptions.length > 0) {
+      if (
+        s.active &&
+        s.agentId === agentId &&
+        s.discoveredOptions.length > 0 &&
+        (!isCodex || (s.codexSlot ?? 'local') === targetSlot)
+      ) {
         return s.discoveredOptions;
       }
     }
-    if (deps.getCachedDiscoveredOptions) {
+    if (deps.getCachedDiscoveredOptions && (!isCodex || (defaultSlot !== null && targetSlot === defaultSlot))) {
       try {
         const loaded = await deps.getCachedDiscoveredOptions(agentId);
         if (Array.isArray(loaded) && loaded.length > 0) {
           const cloned = loaded.map((o) => ({ ...o }));
-          cachedOptionsByAgent.set(agentId, cloned);
+          cachedOptionsByAgent.set(cacheKey, cloned);
           return cloned;
         }
       } catch {
         // Ignore probe-cache read failures cleanly.
       }
     }
-    const memCached = cachedOptionsByAgent.get(agentId);
+    const memCached = cachedOptionsByAgent.get(cacheKey);
     if (memCached && memCached.length > 0) return memCached;
     return [];
   }
 
-  function syncDiscoveredOptions(agentId: string, options: readonly AcpDiscoveredOption[]): void {
+  function syncDiscoveredOptions(agentId: string, options: readonly AcpDiscoveredOption[], probeSlot: CodexSlot): void {
     if (!agentId || !Array.isArray(options) || options.length === 0) return;
     const cloned = options.map((o) => ({ ...o }));
-    cachedOptionsByAgent.set(agentId, cloned);
+    cachedOptionsByAgent.set(leadOptionCacheKey(agentId, probeSlot), cloned);
     let updatedAny = false;
     for (const s of sessions.values()) {
-      if (s.agentId === agentId) {
+      if (s.agentId === agentId && (agentId !== 'codex' || (s.codexSlot ?? 'local') === probeSlot)) {
         s.discoveredOptions = cloned.map((o) => ({ ...o }));
         s.updatedAt = Date.now();
         updatedAny = true;
@@ -1418,13 +1533,15 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
   ): void {
     if (!Array.isArray(options) || options.length === 0) return;
     const cloned = options.map((o) => ({ ...o }));
-    const prevCached = cachedOptionsByAgent.get(agent.id);
+    const optionKey = leadOptionCacheKey(agent.id, state.codexSlot);
+    const prevCached = cachedOptionsByAgent.get(optionKey);
     const catalogChanged = JSON.stringify(prevCached ?? null) !== JSON.stringify(cloned);
     state.discoveredOptions = cloned;
-    cachedOptionsByAgent.set(agent.id, cloned);
+    cachedOptionsByAgent.set(optionKey, cloned);
     if (deps.recordDiscoveredOptions && resolvedPath) {
+      const launchAgent = state.connLaunchAgent ?? agent;
       void Promise.resolve(
-        deps.recordDiscoveredOptions(agent, resolvedPath, cloned, capabilities ?? null, protocolVersion ?? null),
+        deps.recordDiscoveredOptions(launchAgent, resolvedPath, cloned, capabilities ?? null, protocolVersion ?? null),
       ).catch(() => undefined);
     }
     const control = resolveAcpReasoningControl(cloned, state.configOptions);
@@ -1740,7 +1857,9 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       blocks.push({ type: 'text', text: buildInitialSystemPrompt(systemContext, cwd, teamEnabled, catalog) });
       const nonSystem = messages.filter((m) => m.role !== 'system');
       if (nonSystem.length > 1) {
-        const priorText = formatTranscriptHistory(nonSystem.slice(0, -1));
+        const priorText = state.accountReplay
+          ? accountHistory(nonSystem.slice(0, -1))
+          : formatTranscriptHistory(nonSystem.slice(0, -1));
         if (priorText.trim()) {
           blocks.push({ type: 'text', text: `[先前对话历史]\n${priorText}` });
         }
@@ -1786,7 +1905,12 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         return nonSystemList.length > 0 ? [nonSystemList[nonSystemList.length - 1]] : [];
       };
       let deltaMessages: readonly Record<string, unknown>[] = [];
-      if (state.lastSentMessageId) {
+      if (state.accountReplay) {
+        const nonSystem = messages.filter(m => m.role !== 'system');
+        const priorText = accountHistory(nonSystem.slice(0, -1), state.cursor, state.replayUsage);
+        if (priorText) blocks.push({type:'text', text:'[先前对话历史]\n' + priorText});
+        deltaMessages = nonSystem.slice(-1);
+      } else if (state.lastSentMessageId) {
         let lastIdx = -1;
         for (let i = messages.length - 1; i >= 0; i -= 1) {
           if (messages[i]?.id === state.lastSentMessageId) {
@@ -1827,6 +1951,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     cwd: string,
     isStale: () => boolean,
     signal?: AbortSignal,
+    staging = false,
   ): Promise<{ readonly conn: AcpClientConnection; readonly acpSessionId: string; readonly reconnected: boolean }> {
     const resolveBinary = deps.resolveBinary ?? resolveAcpBinary;
     const detected = await resolveBinary(agentConfig.command, { agentId: agentConfig.id });
@@ -1840,19 +1965,26 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     if (isStale()) {
       throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
     }
-    const fingerprint = computeAcpLeadProcessFingerprint(agentConfig, detected.resolvedPath);
+    const account = await resolveSessionLeadAccount(state, agentConfig);
+    if (isStale()) {
+      throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
+    }
+    const launchAgent = account.agent;
+    const codexSlot = account.codexSlot;
+    const fingerprint = computeAcpLeadProcessFingerprint(launchAgent, detected.resolvedPath);
     const secretsDigest = computeSecretsDigest(secrets);
     const bridgeFingerprint = JSON.stringify({
       lead: true,
       enabled: true,
     });
     const expectedConnKey = `${fingerprint}:${secretsDigest}:${bridgeFingerprint}`;
-    const poolKey = `${agentConfig.id}\0${expectedConnKey}\0${cwd}`;
+    const poolKey = `${agentConfig.id}\0${expectedConnKey}\0${codexSlot ?? ''}\0${cwd}`;
 
     if (
       !state.staleAfterTurn &&
       state.conn?.isUsable &&
       state.connAgentId === agentConfig.id &&
+      state.connCodexSlot === codexSlot &&
       state.connFingerprint === expectedConnKey &&
       state.connCwd === cwd &&
       state.acpSessionId &&
@@ -1880,11 +2012,12 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     const entry = await acquireSharedProcess(
       state.sessionId,
       poolKey,
-      agentConfig,
+      launchAgent,
       detected.resolvedPath,
       cwd,
       secrets,
       signal,
+      state.codexDual && codexSlot ? () => deps.onCodexQuota?.(codexSlot) : undefined,
     );
     const conn = entry.conn;
     let bridge: AcpMcpBridgeHandle | null = null;
@@ -1942,7 +2075,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           if (kind !== 'unsupported' && kind !== 'session-missing') {
             // Auth, transient and unverified failures do not prove the external session is gone.
             state.acpSessionHealth = 'suspect';
-            await appendStateRecord(dshSession, state, () => !isStale());
+            if (!staging) await appendStateRecord(dshSession, state, () => !isStale());
             logAcpEvent('ACP_SESSION_RECOVERY_FAILED', {
               sessionId: state.sessionId,
               agentId: agentConfig.id,
@@ -1989,7 +2122,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         state.acpSessionGeneration += 1;
       }
 
-      if (createdAcpSessionId && conn.capabilities.setTitle && !isStale()) {
+      if (!staging && createdAcpSessionId && conn.capabilities.setTitle && !isStale()) {
         const title = await initialLeadTitle(ctx, dshSession, state.isChildSession).catch(() => {
           logAcpEvent('ACP_TITLE_SOURCE_UNAVAILABLE', { sessionId: state.sessionId });
           return undefined;
@@ -2004,12 +2137,16 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       state.processEntry = entry;
       state.bridge = bridge;
       state.connAgentId = agentConfig.id;
+      state.connCodexSlot = codexSlot;
+      state.connLaunchAgent = launchAgent;
       state.connResolvedPath = detected.resolvedPath;
       state.connFingerprint = expectedConnKey;
       state.connCwd = cwd;
       state.connAcpSessionId = acpSessionId;
       if (!resumed) {
         state.contextUsage = null;
+        state.cursor = undefined;
+        state.replayUsage = undefined;
         state.preferences.restore = {};
       }
       state.acpSessionId = acpSessionId;
@@ -2034,6 +2171,11 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       }
       entry.lastUsedAt = Date.now();
       const sessionDiscovered = conn.getSessionDiscoveredOptions(acpSessionId);
+      // A candidate must not change the DSH selection, caches or durable state before commit.
+      if (staging) {
+        state.discoveredOptions = sessionDiscovered.map(o => ({...o}));
+        return {conn, acpSessionId, reconnected:true};
+      }
       if (sessionDiscovered.length > 0) {
         captureDiscoveredOptions(
           state,
@@ -2155,12 +2297,15 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     );
     if (switchedStreamAgent) {
       resetAgentScopedSessionState(state, Boolean(state.agentId && state.agentId !== agentConfig.id));
+      state.codexSlot = null;
     }
     state.active = true;
     state.agentId = agentConfig.id;
     state.agentName = agentConfig.displayName;
     state.emblem = agentConfig.emblem;
-    state.configOptions = leadDesiredOptions(agentConfig, state.discoveredOptions, state.preferences);
+    const desired = leadDesiredOptions(agentConfig, state.discoveredOptions, state.preferences);
+    if (changesWindow(state.discoveredOptions, state.configOptions, desired)) invalidateWindow(state);
+    state.configOptions = desired;
     if (dshAgent) {
       const modelObj = asObject(dshAgent)?.model as { current?: () => unknown } | undefined;
       const curRec = typeof modelObj?.current === 'function' ? asObject(modelObj.current()) : null;
@@ -2210,6 +2355,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     let pendingStarts = 0;
     let turnCancelled = false;
     let promptPending = false;
+    let turnSlot: CodexSlot | null = null;
     let promptSettled = false;
     let steerSoftCancelled = false;
     let cancelSent = false;
@@ -2460,6 +2606,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           });
         } finally {
           turnOwner.release();
+          if (turnSlot) deps.onCodexTurn?.(turnSlot, state.sessionId, false);
           streamDone = true;
           notifyReader();
         }
@@ -2744,6 +2891,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         if (kind === 'config_option_update') {
           const updatedOpts = conn.getSessionDiscoveredOptions(acpSessionId);
           if (updatedOpts.length > 0) {
+            if (reportedWindowChanged(state.discoveredOptions, updatedOpts)) invalidateWindow(state);
             captureDiscoveredOptions(
               state,
               agentConfig,
@@ -2957,6 +3105,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
           }
           if (isTurnDead()) throw new AcpLeadError('ACP_ABORTED', 'Turn aborted before prompt dispatch.');
           turnOwner.markRunning();
+          turnSlot = state.codexDual ? state.codexSlot : null;
+          if (turnSlot) deps.onCodexTurn?.(turnSlot, state.sessionId, true);
           const response = conn.promptBlocks(acpSessionId, promptBlocks, promptAbortController.signal);
           promptPending = true;
           try {
@@ -3037,6 +3187,11 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             state.lastSentMessageCount = options.messages.length + steeredMessageIds.size;
             const lastMsg = options.messages.at(-1);
             state.lastSentMessageId = lastNativeSteerId ?? (typeof lastMsg?.id === 'string' && lastMsg.id ? lastMsg.id : null);
+            if (state.codexSlot) {
+              state.cursor = historyCursor(options.messages, lastNativeSteerId);
+              state.accountReplay = false;
+              state.replayUsage = undefined;
+            }
           }
 
           if (!isTurnDead()) {
@@ -3279,7 +3434,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     if (!agentConfig) throw new AcpLeadError('ACP_AGENT_NOT_FOUND', `ACP agent "${agentId}" was not found.`);
     if (agentConfig.enabled === false) throw new AcpLeadError('ACP_AGENT_DISABLED', `ACP agent "${agentId}" is disabled.`);
 
-    const knownOpts = await resolveDiscoveredOptionsForAgent(agentConfig.id);
+    const state = hydrateFromAgent(dshAgent);
+    const knownOpts = await resolveDiscoveredOptionsForAgent(agentConfig.id, state);
     // activateLead historically accepts an explicit complete map, including {}.
     const inherit = input.configOptions === undefined;
     const overrides = { ...validateAcpConfigOptions(input.configOptions) };
@@ -3310,7 +3466,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       ?? resolvedControl?.defaultEffort
       ?? (typeof validatedConfig.thought_level === 'string' && validatedConfig.thought_level ? validatedConfig.thought_level : undefined);
 
-    const state = hydrateFromAgent(dshAgent);
     const switchingAgent = Boolean(
       (state.agentId && state.agentId !== agentConfig.id) ||
       (state.connAgentId && state.connAgentId !== agentConfig.id) ||
@@ -3322,12 +3477,14 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         state.turnActive = false;
         await closeSessionConnection(state);
         resetAgentScopedSessionState(state, false);
+        state.codexSlot = null;
       } else if (state.conn && state.connAgentId !== agentConfig.id) {
         state.turnEpoch += 1;
         state.turnActive = false;
         await closeSessionConnection(state);
       }
     }
+    await resolveSessionLeadAccount(state, agentConfig);
 
     const dshSession = asObject(dshAgent)?.session;
     const appendFn = dshSession ? await ensureAppendRecord() : null;
@@ -3357,6 +3514,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     state.runId = '';
     resetSteps(state, switchingAgent || !state.acpSessionId);
     state.plan = [];
+    if (changesWindow(knownOpts, state.configOptions, validatedConfig)) invalidateWindow(state);
     state.configOptions = validatedConfig;
     state.preferences = { inherit, overrides, restore: state.preferences.restore };
     if (switchingAgent) {
@@ -3395,6 +3553,74 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     }
     if (!disposed) scheduleNotify(true);
     return toView(state);
+  }
+
+  function switchLeadAccount(input: AcpLeadSwitchAccountRequest): Promise<AcpLeadSessionView> {
+    const sessionId = input.sessionId?.trim();
+    return enqueueSessionOp(sessionId, async () => {
+      const agent = sessionId && await resolveLiveOrResumedAgent(sessionId);
+      if (!agent || disposed) throw new AcpLeadError('ACP_LEAD_SESSION_UNAVAILABLE', 'Session unavailable.');
+      const state = hydrateFromAgent(agent);
+      const epoch = state.turnEpoch;
+      const stale = () => disposed || sessions.get(sessionId) !== state || state.turnEpoch !== epoch ||
+        !state.active || state.agentId !== 'codex' || state.codexSlot !== input.fromSlot ||
+        state.turnActive || !!state.settling || !!state.pendingLatch || !!state.configUpdateActive;
+      if (stale() || input.carryContext !== true || input.fromSlot === input.slot) {
+        throw new AcpLeadError('ACP_ACCOUNT_STALE', 'Session busy or changed.');
+      }
+      const loaded = await store.load();
+      const config = loaded.ok && loaded.state.agents.find(a => a.id === 'codex');
+      if (!config || !config.enabled || !supportsCodexAccounts(config) || !store.getProfileDir() ||
+          !isAccountTarget(await deps.readCodexAccount?.(), input) || stale()) {
+        throw new AcpLeadError('ACP_ACCOUNT_UNAVAILABLE', 'Refresh the Codex account selection.');
+      }
+      const session = asObject(agent)?.session;
+      const append = await ensureAppendRecord();
+      const cwd = resolveSessionCwd(ctx, agent);
+      await ensureDirOrThrow(cwd);
+      const target = state.parked?.slot === input.slot && state.parked.cwd === cwd ? state.parked : undefined;
+      const next: InternalLeadSession = {
+        ...createEmptyState(sessionId), active:true, agentId:'codex', agentName:state.agentName, emblem:state.emblem,
+        nativeFallbackSelection:state.nativeFallbackSelection, isChildSession:isChildSessionScope(agent),
+        handoffEpoch:state.handoffEpoch + 1, turnEpoch:epoch + 1, runId:'',
+        preferences:{...state.preferences, restore:{...target?.restore}},
+        configOptions:{...state.preferences.overrides},
+        codexSlot:input.slot, acpSessionId:target?.thread ?? null, acpSessionCwd:target?.cwd ?? null,
+        acpSessionAgentId:target ? 'codex' : null, acpSessionGeneration:state.acpSessionGeneration,
+        hasCommittedInitialSync:!!target, cursor:target?.cursor, replayUsage:target?.usage, accountReplay:true,
+      };
+      if (state.acpSessionId && state.acpSessionCwd && state.cursor && state.hasCommittedInitialSync &&
+          !state.acpPromptPending && state.acpSessionHealth === 'healthy') {
+        const usage = state.contextUsage ?? state.replayUsage;
+        next.parked = {
+          slot:input.fromSlot, thread:state.acpSessionId, cwd:state.acpSessionCwd, cursor:state.cursor,
+          restore:state.preferences.restore, ...(usage ? {usage} : {}),
+        };
+      }
+      // Open without dispatching a prompt. Until the synchronous commit, the source owns the session.
+      await ensureLiveConnection(next, config, agent, session, cwd, stale, undefined, true);
+      try {
+        next.bridge?.setTurnActive(false);
+        next.configOptions = leadDesiredOptions(config, next.discoveredOptions, next.preferences);
+        // A native model selection can change outside the session queue during the handshake.
+        if (!stale()) hydrateFromAgent(agent);
+        if (stale() || !next.conn?.isUsable ||
+            appendStateRecordSync(append, session, next) === null) {
+          throw new AcpLeadError('ACP_ACCOUNT_STALE', 'Cannot commit account selection.');
+        }
+      } catch (error) {
+        await closeSessionConnection(next);
+        throw error;
+      }
+      state.turnEpoch++;
+      state.handoffEpoch++;
+      sessions.set(sessionId, next);
+      recomputeCachedContextWindow('codex');
+      armIdleTimer(next);
+      scheduleNotify(true);
+      await closeSessionConnection(state);
+      return toView(next);
+    });
   }
 
   async function restoreNative(input: AcpLeadRestoreRequest): Promise<AcpLeadSessionView> {
@@ -3459,6 +3685,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     state.active = false;
     state.handoffEpoch += 1;
     resetAgentScopedSessionState(state, false);
+    state.codexSlot = null;
     state.appliedConfigSignature = null;
     state.runId = '';
     resetSteps(state, true);
@@ -3572,7 +3799,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     const prevStateConfig = { ...state.configOptions };
     const prevAppliedSig = state.appliedConfigSignature;
     const prevDiscovered = state.discoveredOptions.map((o) => ({ ...o }));
-    const prevCachedOpts = agentConfig ? cachedOptionsByAgent.get(agentConfig.id)?.map((o) => ({ ...o })) : undefined;
+    const optionKey = agentConfig ? leadOptionCacheKey(agentConfig.id, state.codexSlot) : null;
+    const prevCachedOpts = optionKey ? cachedOptionsByAgent.get(optionKey)?.map((o) => ({ ...o })) : undefined;
     const prevUpdatedAt = state.updatedAt;
     const rejectedImplicitIds = new Set<string>();
     const remoteMutated = { applied: false };
@@ -3614,8 +3842,10 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         state.appliedConfigSignature = remoteMutated.applied ? null : prevAppliedSig;
         state.discoveredOptions = prevDiscovered;
         if (agentConfig) {
-          if (prevCachedOpts) cachedOptionsByAgent.set(agentConfig.id, prevCachedOpts);
-          else cachedOptionsByAgent.delete(agentConfig.id);
+          if (optionKey) {
+            if (prevCachedOpts) cachedOptionsByAgent.set(optionKey, prevCachedOpts);
+            else cachedOptionsByAgent.delete(optionKey);
+          }
         }
         state.updatedAt = prevUpdatedAt;
         const rollbackControl = resolveAcpReasoningControl(
@@ -3711,7 +3941,8 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       throw new AcpLeadError('ACP_DISPOSED', 'ACP lead service is disposed.');
     }
     syncSingleSessionSelection(state, dshAgent, nextEffort);
-    if (modelChanged) {
+    if (changesWindow(opts, prevStateConfig, state.configOptions)) {
+      invalidateWindow(state);
       emitAdaptersUpdated();
     }
     appendStateRecordSync(appendFn, dshSession, state);
@@ -3746,6 +3977,16 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
   async function* followLeadStates(signal?: AbortSignal): AsyncIterable<AcpLeadStreamFrame> {
     if (signal?.aborted || disposed) return;
     listLeadStates();
+    // Eligibility belongs to the current agent config, even for sessions saved before the drawer.
+    const restored = [...sessions.values()].filter(s => s.active && s.agentId === 'codex' && s.codexSlot && s.codexDual === undefined);
+    if (restored.length && store.getProfileDir()) {
+      const loaded = await store.load();
+      if (signal?.aborted || disposed) return;
+      const config = loaded.ok && loaded.state.agents.find(a => a.id === 'codex');
+      for (const state of restored) {
+        state.codexDual ??= Boolean(config && config.enabled && supportsCodexAccounts(config));
+      }
+    }
     let lastRev = globalRevision;
     yield buildFrame();
     while (!signal?.aborted && !disposed) {
@@ -3820,6 +4061,7 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
   return {
     adapter,
     activateLead,
+    switchLeadAccount,
     restoreNative,
     updateLeadConfig,
     decideLeadPermission,

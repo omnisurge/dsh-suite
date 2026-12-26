@@ -11,6 +11,7 @@ export const AFFECTED_CHECKS = {
   'check:target': { label: 'check:target', command: ['pnpm', 'run', 'check:target'] },
   'check:layering': { label: 'check:layering', command: ['pnpm', 'run', 'check:layering'] },
   'check:client-ui': { label: 'check:client-ui', command: ['pnpm', 'run', 'check:client-ui'] },
+  'verify:responsive': { label: 'verify:responsive', command: ['pnpm', 'run', 'verify:responsive'] },
   'check:copy': { label: 'check:copy', command: ['pnpm', 'run', 'check:copy'] },
   'check:ocr-card': { label: 'check:ocr-card', command: ['pnpm', 'run', 'check:ocr-card'] },
   'check:official-model-selection': { label: 'check:official-model-selection', command: ['pnpm', 'run', 'check:official-model-selection'] },
@@ -55,14 +56,16 @@ const rules = [
   { pattern: /^packages\/suite\/src\/compaction-guard\.ts$/, checks: ['test:compaction-guard', 'check:layering'] },
   { pattern: /^packages\/suite\/src\/host\.ts$/, checks: ['test:unit', 'check:layering', 'test:development'] },
   // OCR card: the built packages/suite/lib/client.js must exist before check:ocr-card reads it.
-  { pattern: /^packages\/suite\/src\/ocr\/client\.js$/, checks: ['build', 'check:ocr-card', 'check:copy', 'check:client-ui', 'test:unit', 'check:layering'] },
+  { pattern: /^packages\/suite\/src\/ocr\/client\.js$/, checks: ['build', 'check:ocr-card', 'check:copy', 'check:client-ui', 'verify:responsive', 'test:unit', 'check:layering'] },
   // The effort slider is an explicit Client product skin: its own focused suite plus the shared gates.
-  { pattern: /^packages\/suite\/src\/effort-slider\/client\//, checks: ['check:client-ui', 'check:copy', 'test:effort-slider'] },
+  { pattern: /^packages\/suite\/src\/effort-slider\/client\//, checks: ['check:client-ui', 'verify:responsive', 'check:copy', 'test:effort-slider'] },
   // All remaining Client-group files get the vocabulary and copy gates.
-  { pattern: CLIENT_FILE_PATTERN, checks: ['check:client-ui', 'check:copy', 'test:unit', 'check:layering'] },
+  { pattern: CLIENT_FILE_PATTERN, checks: ['check:client-ui', 'verify:responsive', 'check:copy', 'test:unit', 'check:layering'] },
   { pattern: /^packages\/suite\/src\/team-mode\.ts$|^packages\/suite\/src\/teams\//, checks: ['test:team-mode'] },
   { pattern: /^packages\/suite\/src\//, checks: ['test:unit', 'check:layering'] },
-  { pattern: /^packages\/ui\//, checks: ['test:ui', 'check:client-ui'] },
+  { pattern: /^packages\/ui\//, checks: ['test:ui', 'check:client-ui', 'verify:responsive'] },
+  { pattern: /^scripts\/gates\/(?:verify-responsive\.mjs|responsive-fixture\.jsx)$/, checks: ['verify:responsive', 'test:development'] },
+  { pattern: /^packages\/ui-storybook\/stories\/Patterns\/Card\.stories\.tsx$/, checks: ['check:storybook-coverage', 'verify:responsive'] },
   { pattern: /^(?:packages\/ui-storybook\/|packages\/omnidesign\/src\/core\/(?:compiler|schema|safe-fs)\.ts$|\.omnidesign\.json$)/, checks: ['check:storybook-coverage'] },
   { pattern: /^scripts\/gates\/official-|^scripts\/gates\/verify-candidate-gui/, checks: ['check:official-model-selection'] },
   { pattern: /^scripts\/build\//, checks: ['build', 'test:development'] },

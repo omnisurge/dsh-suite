@@ -23,6 +23,7 @@ import {
  type AcpInspectCredentialRefRequest,
  type AcpInspectCredentialRefResult,
  type AcpLeadActivateRequest,
+ type AcpLeadSwitchAccountRequest,
  type AcpLeadConfigUpdateRequest,
  type AcpLeadPermissionDecisionRequest,
  type AcpLeadPermissionDecisionResult,
@@ -82,12 +83,21 @@ export class AcpHost extends TypertRemoteService {
   this.acpLeadService=createAcpLeadService({
    ctx:bridgeCtx,
    store:this.acpService.store,
+   onCodexTurn:(slot,sessionId,active)=>this.acpService.quota.turn(slot,sessionId,active),
+   onCodexQuota:slot=>this.acpService.quota.notify(slot),
+   readCodexAccount:async()=>{
+    for await(const frame of this.acpService.account({id:'codex',action:'read'},this.lifetimeAbort.signal)){
+     if(frame.kind==='result')return frame.view;
+    }
+    return undefined;
+   },
    credentials:()=>ctx.get('credentials') as AcpCredentialProviderLike|undefined,
    knownMcpServers:()=>this.knownMcpServerNames(),
    getCachedDiscoveredOptions:agentId=>this.acpService.getCachedDiscoveredOptions(agentId),
    recordDiscoveredOptions:(agent,resolvedPath,options,capabilities,protocolVersion)=>
     this.acpService.recordDiscoveredOptions(agent,resolvedPath,options,capabilities,protocolVersion),
   });
+  this.acpService.quota.start();
   ctx.effect(()=>async()=>{
    this.lifetimeAbort.abort();
    await Promise.all([this.acpService.dispose(),this.acpLeadService.dispose()]);
@@ -172,12 +182,10 @@ export class AcpHost extends TypertRemoteService {
 
  @Remote
  async probeAcpAgent(request:AcpProbeAgentRequest):Promise<AcpProbeAgentResult>{
-  const res=await this.acpService.probeAgent(request.id,request.previewModel);
-  if(!request.previewModel&&Array.isArray(res.discoveredOptions)&&res.discoveredOptions.length>0){
-   this.acpLeadService.syncDiscoveredOptions(request.id,res.discoveredOptions);
+  return this.acpService.probeAgent(request.id,request.previewModel,(id,options,slot)=>{
+   this.acpLeadService.syncDiscoveredOptions(id,options,slot);
    (this.ctx as unknown as {emit?:(event:string,...args:unknown[])=>void}).emit?.('llm/adapters-updated');
-  }
-  return res;
+  });
  }
 
  @Remote
@@ -197,6 +205,11 @@ export class AcpHost extends TypertRemoteService {
  @Remote
  async inspectAcpCredentialRef(request:AcpInspectCredentialRefRequest):Promise<AcpInspectCredentialRefResult>{
   return this.acpService.inspectCredentialRef(request.ref);
+ }
+
+ @Remote({mode:'stream'})
+ followAcpQuota(signal?:AbortSignal):AsyncIterable<AccountFrame>{
+  return this.acpService.quota.watch(combined(signal,this.lifetimeAbort.signal));
  }
 
  @Remote({mode:'stream'})
@@ -228,6 +241,11 @@ export class AcpHost extends TypertRemoteService {
  @Remote
  async activateAcpLead(request:AcpLeadActivateRequest):Promise<AcpLeadSessionView>{
   return this.acpLeadService.activateLead(request);
+ }
+
+ @Remote
+ async switchAcpLeadAccount(request:AcpLeadSwitchAccountRequest):Promise<AcpLeadSessionView>{
+  return this.acpLeadService.switchLeadAccount(request);
  }
 
  @Remote

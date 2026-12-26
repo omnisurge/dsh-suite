@@ -9,19 +9,23 @@ import { createAcpConversationDefinition, createAcpHandoffConversationDefinition
 import {
   AcpLeadHandoffNode,
   AcpLeadHeaderBadge,
+  AcpLeadInfoButton,
   AcpLeadModelLabel,
   AcpLeadModelOption,
   AcpLeadRowBadge,
   AcpLeadStatusDock,
+  AcpLeadQuotaDock,
   confirmAcpLeadRestore,
   needsAcpLeadRestoreConfirm,
 } from './lead-ui.js';
 import { ACP_LOCALE_NS, en, zh } from './locale.js';
 import { AcpSettingsCard } from './settings-card.js';
+import { createAcpQuotaFeed } from './account.js';
 import { AcpTaskCardNode } from './task-card-node.js';
 
 export function createAcpLiveStore(readEvents) {
   const { match } = createAcpConversationDefinition();
+  const quotaFeed = createAcpQuotaFeed();
   const listeners = new Set();
   let appearanceEpoch = 0;
   let visualsEpoch = 0;
@@ -38,6 +42,9 @@ export function createAcpLiveStore(readEvents) {
     agentVisualsById: new Map(),
     catalogAgents: [],
     leadBySessionId: new Map(),
+    quotaBySessionId: new Map(),
+    compactQuota: new Set(),
+    narrowHeader: new Set(),
     drawerRequest: null,
   };
 
@@ -70,6 +77,7 @@ export function createAcpLiveStore(readEvents) {
   }
 
   return {
+    quotaFeed,
     getSnapshot() {
       return state;
     },
@@ -106,6 +114,7 @@ export function createAcpLiveStore(readEvents) {
       }
     },
     markLeadStreamUnavailable() {
+      quotaFeed.dispose();
       if (
         !state.leadLoaded ||
         state.leadBySessionId.size > 0 ||
@@ -117,6 +126,9 @@ export function createAcpLiveStore(readEvents) {
           leadLoaded: true,
           remoteReady: false,
           leadBySessionId: new Map(),
+          quotaBySessionId: new Map(),
+          compactQuota: new Set(),
+          narrowHeader: new Set(),
           drawerRequest: null,
         };
         emit();
@@ -214,7 +226,7 @@ export function createAcpLiveStore(readEvents) {
       }
       let nextLeadMap = state.leadBySessionId;
       for (const [sid, view] of state.leadBySessionId) {
-        if (view && view.agentId === agentId) {
+        if (view && view.agentId === agentId && !view.codexSlot) {
           if (nextLeadMap === state.leadBySessionId) {
             nextLeadMap = new Map(state.leadBySessionId);
           }
@@ -249,6 +261,30 @@ export function createAcpLiveStore(readEvents) {
     claimCardEntry(sessionId, runId) {
       return conversations.get(sessionId)?.pending.delete(runId) === true;
     },
+    // The input dock owns the account subscription. The composer and header only render it.
+    publishQuota(sessionId, account) {
+      const quotaBySessionId = new Map(state.quotaBySessionId);
+      if (account) quotaBySessionId.set(sessionId, account);
+      else if (!quotaBySessionId.delete(sessionId)) return;
+      state = { ...state, quotaBySessionId };
+      emit();
+    },
+    setCompactQuota(sessionId, compact) {
+      if (state.compactQuota.has(sessionId) === compact) return;
+      const compactQuota = new Set(state.compactQuota);
+      if (compact) compactQuota.add(sessionId);
+      else compactQuota.delete(sessionId);
+      state = { ...state, compactQuota };
+      emit();
+    },
+    setNarrowHeader(sessionId, narrow) {
+      if (state.narrowHeader.has(sessionId) === narrow) return;
+      const narrowHeader = new Set(state.narrowHeader);
+      if (narrow) narrowHeader.add(sessionId);
+      else narrowHeader.delete(sessionId);
+      state = { ...state, narrowHeader };
+      emit();
+    },
     registerDrawerHost(sessionId) {
       let view = conversations.get(sessionId);
       if (!view) {
@@ -274,8 +310,8 @@ export function createAcpLiveStore(readEvents) {
         conversations.delete(sessionId);
       };
     },
-    hasDrawerHost() {
-      return conversations.size > 0;
+    hasDrawerHost(sessionId) {
+      return sessionId ? conversations.has(sessionId) : conversations.size > 0;
     },
     openLeadDrawer(req) {
       if (!req || typeof req.sessionId !== 'string') return;
@@ -283,6 +319,7 @@ export function createAcpLiveStore(readEvents) {
         ...state,
         drawerRequest: {
           sessionId: req.sessionId,
+          ...(req.info ? { info: true } : {}),
           hasHistory: Boolean(req.hasHistory),
           sessionRunning: Boolean(req.sessionRunning),
           ...(typeof req.agentId === 'string' && req.agentId ? { agentId: req.agentId } : {}),
@@ -656,7 +693,7 @@ export function applyAcpClient(ctx) {
             lead.discoveredOptions.length > 0
           )
             ? lead.discoveredOptions
-            : (Array.isArray(catalogMatch?.discoveredOptions) ? catalogMatch.discoveredOptions : []);
+            : (lead?.active && lead.codexSlot ? [] : Array.isArray(catalogMatch?.discoveredOptions) ? catalogMatch.discoveredOptions : []);
           if (discovered.length === 0) return undefined;
           const activeConfig = (lead?.active && lead.agentId === resolvedAgentId && lead.configOptions)
             ? lead.configOptions
@@ -847,6 +884,18 @@ export function applyAcpClient(ctx) {
         ctx.slots.register({name:'conversation.input.dock',id:'omnisurge-acp-lead-dock',order:20,locale:ACP_LOCALE_NS,inject:(sessionId)=>({sessionId,t,liveStore,readRemote,confirmRestoreNative})},AcpLeadStatusDock),
       ),
     'omnisurge acp lead dock slot',
+  );
+  ctx.effect(
+    () => ctx.slots.inject('conversation.input.left', () =>
+      ctx.slots.register({name:'conversation.input.left',id:'omnisurge-acp-info',order:20,locale:ACP_LOCALE_NS,inject:(sessionId)=>({sessionId,t,liveStore})},AcpLeadInfoButton),
+    ),
+    'omnisurge acp conversation info',
+  );
+  ctx.effect(
+    () => ctx.slots.inject('conversation.composer.dock', () =>
+      ctx.slots.register({name:'conversation.composer.dock',id:'omnisurge-acp-quota-dock',order:2,locale:ACP_LOCALE_NS,inject:(sessionId)=>({sessionId,t,liveStore})},AcpLeadQuotaDock),
+    ),
+    'omnisurge acp composer quota',
   );
 }
 

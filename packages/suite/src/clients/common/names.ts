@@ -1,4 +1,4 @@
-/** Public tool naming — aligned with @deepseek-ai/dsh-mcp-client. */
+/** Both MCP transports must use the same public tool identifiers. */
 import { createHash } from "node:crypto";
 
 const MAX_PUBLIC_NAME_LENGTH = 64;

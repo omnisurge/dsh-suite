@@ -35,11 +35,12 @@ import {
 } from "./http.js";
 import type { AuthorizationStarted } from "./oauth-provider.js";
 import { activateApplicationWindow } from "../login-gateway/focus.js";
-import { SERVER_NAME_PATTERN } from "./names.js";
+import { SERVER_NAME_PATTERN } from "../common/names.js";
 import { oauthPromptText } from "./prompt.js";
 import { GrantOAuthProvider, type CredentialsLike } from "./oauth-provider.js";
 import { restoreSession } from "./restore.js";
-import { createSerializedResync, syncTools } from "./tools.js";
+import { createSerializedResync } from "../common/tools.js";
+import { syncTools } from "./tools.js";
 import { endpointReachable, probeVerdict } from "./probe.js";
 
 export const name = "omnisurge-mcp-oauth-client";
@@ -810,8 +811,9 @@ export { apply, HTTP_PREFIX, controlPlanePrefix };
 // blocks through this entry instead of per-file modules — the same reason the upstream suite exported its
 // tool helpers here. These are the exact functions the runtime calls: exporting them adds no second
 // implementation, and a row loader only reads `name`/`inject`/`Config`/`apply`.
-export { createSerializedResync, syncTools } from "./tools.js";
-export { publicToolName, SERVER_NAME_PATTERN } from "./names.js";
+export { createSerializedResync } from "../common/tools.js";
+export { syncTools } from "./tools.js";
+export { publicToolName, SERVER_NAME_PATTERN } from "../common/names.js";
 export { createHttpHandler, isDcrFailure, redactAuthorizationCode, LOGIN_MODE_INVALID } from "./http.js";
 export { oauthPromptText } from "./prompt.js";
 export { allocateLoopbackRedirect, parseLoopbackRedirect } from "./redirect.js";

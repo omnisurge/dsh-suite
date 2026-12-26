@@ -493,10 +493,13 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
 
   const toastRef = React.useRef(null);
   const prevRemoteReadyRef = React.useRef(Boolean(liveStore?.getSnapshot?.().remoteReady));
-  const account = useAcpAccount({ readRemote, remoteReady: Boolean(liveStore?.getSnapshot?.().remoteReady) });
+  const account = useAcpAccount({ readRemote, remoteReady: Boolean(liveStore?.getSnapshot?.().remoteReady), quotaFeed: liveStore?.quotaFeed });
   const accountRef = React.useRef(account);
   accountRef.current = account;
   const [accountAgentId, setAccountAgentId] = React.useState(null);
+  React.useEffect(() => {
+    if (accountAgentId === 'codex') return account.observe(true);
+  }, [accountAgentId, account.observe]);
 
   const notify = React.useCallback((text, tone = 'neutral') => {
     toastRef.current?.close?.();
@@ -1076,7 +1079,9 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
     if (accountAgentId && accountAgentId !== id) account.reset(accountAgentId);
     setAccountAgentId(id);
     const entry = account.entries[id];
-    if (!entry || !entry.view) void account.read(id);
+    if ((!entry || !entry.view) && (id !== 'codex' || typeof readRemote()?.followAcpQuota !== 'function')) {
+      void account.read(id);
+    }
   };
 
   const closeAccount = () => {
@@ -1770,8 +1775,8 @@ function AcpSettingsPage({ t, readRemote, liveStore }) {
       onRead: (id) => {
         void account.read(id);
       },
-      onAction: (id, action) => {
-        void account.perform(id, action);
+      onAction: (id, action, slot) => {
+        void account.perform(id, action, slot);
       },
       onCancel: (id) => account.cancel(id),
     }),

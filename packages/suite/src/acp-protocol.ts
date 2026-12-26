@@ -77,6 +77,7 @@ const CHILD_ENV_ALLOWLIST: readonly string[] = [
 
 export class AcpProtocolError extends Error {
   readonly code: string;
+  retryAfterMs?: number;
   /** Structured JSON-RPC error detail when this failure came from an adapter error response. */
   readonly rpc?: { readonly code: number | null; readonly message: string };
 
@@ -158,6 +159,8 @@ export interface AcpConnectionOptions {
   /** Account-only connections: declares URL elicitation so the official Codex device-code login can reach this sink.
    * The URL and one-time code are never logged, stored, or forwarded to a session. */
   readonly onDeviceCode?: (url: string, code: string) => void;
+  /** A connection-level invalidation hint. The connection owner supplies account provenance. */
+  readonly onQuotaUpdate?: () => void;
 }
 
 interface PendingRpc {
@@ -984,6 +987,8 @@ export class AcpClientConnection {
         } catch {
           // Isolate update listener failures.
         }
+      } else if (method === 'quota/status_update') {
+        if (this.isUsable && this.accountInit?.account?.quota) this.options.onQuotaUpdate?.();
       } else if (method === 'auth/status_update') {
         // A live read that got an unknown state waits once for this snapshot; nothing is cached or replayed.
         const snapshot = asObject(msg.params) ?? {};
@@ -1010,7 +1015,13 @@ export class AcpClientConnection {
         const mappedCode =
           rpcCode === -32601 ? 'ACP_METHOD_NOT_FOUND' : rpcCode === -32000 ? 'ACP_AUTH_REQUIRED'
             : rpcCode === null ? 'ACP_RPC_REJECTED' : `ACP_RPC_${rpcCode}`;
-        entry.reject(new AcpProtocolError(mappedCode, `${entry.method}: ${rpcMessage}`, { code: rpcCode, message: rpcMessage }));
+        const failure = new AcpProtocolError(mappedCode, `${entry.method}: ${rpcMessage}`, { code: rpcCode, message: rpcMessage });
+        // Only project an explicit duration, never the adapter's arbitrary error data.
+        const delay = asObject(rpcErr.data)?.retryAfterMs;
+        if (entry.method === 'quota/status' && typeof delay === 'number' && Number.isSafeInteger(delay) && delay > 0) {
+          failure.retryAfterMs = delay;
+        }
+        entry.reject(failure);
         return;
       }
       entry.resolve(msg.result);

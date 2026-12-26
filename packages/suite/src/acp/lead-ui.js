@@ -1,5 +1,6 @@
 import * as React from 'react';
 import {
+  Badge,
   Banner,
   Button,
   Card,
@@ -7,8 +8,10 @@ import {
   Drawer,
   EmptyState,
   Field,
+  IconButton,
   OVERLAY_DRAWER_EXIT_MS,
   Progress,
+  QuotaRings,
   Select,
   Switch,
   TextInput,
@@ -20,6 +23,10 @@ import { ACP_LEAD_PROVIDER, resolveAcpReasoningControl } from '../acp-types.js';
 import { fillTemplate } from '../shared/client-copy.js';
 import { unwrapRemoteResult } from '../shared/client-remote.js';
 import { AcpAgentBadgeIcon } from './agent-emblem.js';
+import { formatClock } from './account.js';
+import { useComposerFit, useHeaderFit } from './lead-layout.js';
+import { LeadInfoSheet, formatCompactTokens } from './lead-info.js';
+import { SLOT_NAMES, meters, plan, localizeCodexOption, sessionAccount, useLeadAccount, useLeadSwitch } from './lead-account.js';
 
 const h = React.createElement;
 
@@ -55,7 +62,7 @@ function makeTranslator(propsT) {
 function resolveVisual(snap, agentId, fallbackEmblem, fallbackIconUrl) {
   const visual = agentId && snap?.agentVisualsById ? snap.agentVisualsById.get(agentId) : undefined;
   return {
-    emblem: visual?.emblem || fallbackEmblem || 'AC',
+    emblem: visual?.emblem || fallbackEmblem,
     iconDataUrl: visual !== undefined ? visual.iconDataUrl : (fallbackIconUrl || ''),
   };
 }
@@ -214,19 +221,12 @@ function buildCompactParamsSummary(lead, discoveredOptions, tr) {
       ? cfg[id]
       : (typeof opt?.currentValue === 'string' ? opt.currentValue : '');
     if (rawVal) {
-      parts.push(resolveChoiceLabel(opt, rawVal));
+      parts.push(resolveChoiceLabel(opt && lead.agentId === 'codex' ? localizeCodexOption(opt, tr) : opt, rawVal));
     }
   }
   return parts.length > 0 ? parts.join(' · ') : tr('leadParamsDefaultSummary');
 }
 
-function formatCompactTokens(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '0';
-  const scaled = (candidate) => String(Math.round(candidate * 10) / 10);
-  if (value < 1e3) return String(Math.round(value));
-  if (value < 1e6) return `${scaled(value / 1e3)}K`;
-  return `${scaled(value / 1e6)}M`;
-}
 
 function formatUsageCost(amount, currency) {
   if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) return '';
@@ -264,7 +264,7 @@ export function AcpLeadDrawer(props) {
   const [draftOptions, setDraftOptions] = React.useState({});
   const [refreshedOptions, setRefreshedOptions] = React.useState(null);
   const [refreshing, setRefreshing] = React.useState(false);
-  const [busy, setBusy] = React.useState(false);
+  const [saving, setSaving] = React.useState(false);
   const [errorText, setErrorText] = React.useState('');
   const mountedRef = React.useRef(true);
   const confirmingRef = React.useRef(false);
@@ -275,6 +275,17 @@ export function AcpLeadDrawer(props) {
   const initKeyRef = React.useRef('');
   const refreshSeqRef = React.useRef(0);
   const activeAgentId = lead?.active ? (lead.agentId || '') : (initialAgentId || '');
+  const slot = sessionAccount(lead);
+  const fallbackAccount = useLeadAccount(open && !props.account ? lead : null, readRemote, snap.remoteReady, tr, liveStore?.quotaFeed);
+  const account = props.account ?? fallbackAccount;
+  const savedOptions = lead?.configOverrides ?? lead?.configOptions ?? {};
+  const dirty = Object.keys(savedOptions).length !== Object.keys(draftOptions).length ||
+    Object.keys(draftOptions).some(key => draftOptions[key] !== savedOptions[key]);
+  const change = useLeadSwitch({
+    account, open, sessionId, liveStore, readRemote, tr, dirty, ready: snap.remoteReady,
+    running: isAcpLeadRunning(lead, sessionRunning), busy: saving || refreshing,
+  });
+  const busy = Boolean(saving || change.switching || change.confirming);
   const openTargetRef = React.useRef({ open: false, sessionId: '', agentId: '' });
   openTargetRef.current = {
     open: Boolean(open),
@@ -306,7 +317,7 @@ export function AcpLeadDrawer(props) {
       initKeyRef.current = '';
     }
     return cancelLocalConfirm;
-  }, [open, sessionId, activeAgentId, cancelLocalConfirm]);
+  }, [open, sessionId, activeAgentId, slot, cancelLocalConfirm]);
   const activeCatalogAgent = React.useMemo(
     () => (activeAgentId ? catalogList.find((a) => a && a.id === activeAgentId) ?? null : null),
     [catalogList, activeAgentId],
@@ -337,17 +348,20 @@ export function AcpLeadDrawer(props) {
 
   React.useEffect(() => {
     if (!open) return;
-    const desiredKey = `${sessionId ?? ''}:${activeAgentId}`;
+    const desiredKey = `${sessionId ?? ''}:${activeAgentId}:${slot ?? ''}`;
     if (initKeyRef.current === desiredKey) return;
     initKeyRef.current = desiredKey;
     setErrorText('');
     setDraftOptions(lead?.active ? { ...(lead.configOverrides ?? lead.configOptions) } : {});
-  }, [open, sessionId, activeAgentId, lead?.active, lead?.configOverrides, lead?.configOptions]);
+  }, [open, sessionId, activeAgentId, slot, lead?.active, lead?.configOverrides, lead?.configOptions]);
 
-  const rawDiscovered = refreshedOptions
+  // A catalog probe always belongs to the default account. Bound sessions receive their
+  // options from their own lead stream, never from a possibly different account's catalog.
+  const canProbe = !slot || account?.view?.codexSlot === slot;
+  const rawDiscovered = (!slot ? refreshedOptions : null)
     ?? (Array.isArray(lead?.discoveredOptions) && lead.discoveredOptions.length > 0
       ? lead.discoveredOptions
-      : (Array.isArray(activeCatalogAgent?.discoveredOptions) ? activeCatalogAgent.discoveredOptions : []));
+      : (!slot && Array.isArray(activeCatalogAgent?.discoveredOptions) ? activeCatalogAgent.discoveredOptions : []));
   const activeReasoningControl = resolveAcpReasoningControl(rawDiscovered, lead?.active ? lead.configOptions : draftOptions);
   const hasEnhancedEffort = snap.enhancedEffortMounted === true;
   const nativeSliderOptionId = hasEnhancedEffort &&
@@ -355,7 +369,8 @@ export function AcpLeadDrawer(props) {
     (activeReasoningControl.source === 'native_select' || activeReasoningControl.source === 'native_boolean')
     ? activeReasoningControl.optionId
     : null;
-  const editableOptions = rawDiscovered.filter((opt) => opt && opt.id !== nativeSliderOptionId);
+  const editableOptions = rawDiscovered.filter((opt) => opt && opt.id !== nativeSliderOptionId)
+    .map(opt => activeAgentId === 'codex' ? localizeCodexOption(opt, tr, lead?.configOptions?.[opt.id]) : opt);
   const modelOptId = editableOptions.find((o) => optionKindOf(o) === 'model')?.id ?? 'model';
   const modeOptId = editableOptions.find((o) => optionKindOf(o) === 'mode')?.id ?? 'mode';
 
@@ -367,7 +382,7 @@ export function AcpLeadDrawer(props) {
 
   const handleRefreshOptions = async () => {
     const remote = typeof readRemote === 'function' ? readRemote() : null;
-    if (!remote || typeof remote.probeAcpAgent !== 'function' || !activeAgentId || refreshing || busy) return;
+    if (!remote || typeof remote.probeAcpAgent !== 'function' || !activeAgentId || refreshing || busy || !canProbe) return;
     const reqAgentId = activeAgentId;
     const reqSessionId = sessionId || '';
     const seq = ++refreshSeqRef.current;
@@ -377,13 +392,13 @@ export function AcpLeadDrawer(props) {
       const res = unwrapRemoteResult(await remote.probeAcpAgent({ id: reqAgentId }));
       const nextOpts = Array.isArray(res?.discoveredOptions) ? res.discoveredOptions : [];
       if (mountedRef.current) {
-        if (res?.ok && nextOpts.length > 0) {
+        if (!slot && res?.ok && nextOpts.length > 0) {
           liveStore?.updateAgentDiscoveredOptions?.(reqAgentId, nextOpts);
         }
         const cur = openTargetRef.current;
         const stillTarget = cur.open && cur.sessionId === reqSessionId && cur.agentId === reqAgentId && refreshSeqRef.current === seq;
         if (stillTarget) {
-          if (res?.ok && nextOpts.length > 0) {
+          if (!slot && res?.ok && nextOpts.length > 0) {
             setRefreshedOptions(nextOpts);
           }
           if (res?.ok) {
@@ -406,7 +421,7 @@ export function AcpLeadDrawer(props) {
   const handleApplyParams = async () => {
     const remote = typeof readRemote === 'function' ? readRemote() : null;
     if (!remote || typeof remote.updateAcpLeadConfig !== 'function' || !sessionId || !lead?.active || busy) return;
-    setBusy(true);
+    setSaving(true);
     setErrorText('');
     try {
       const cleanedDraft = {};
@@ -436,7 +451,7 @@ export function AcpLeadDrawer(props) {
         setErrorText(tr('leadActionFailed', { detail: normalizeRemoteError(err) }));
       }
     } finally {
-      if (mountedRef.current) setBusy(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -487,7 +502,7 @@ export function AcpLeadDrawer(props) {
         return;
       }
     }
-    setBusy(true);
+    setSaving(true);
     setErrorText('');
     try {
       const view = unwrapRemoteResult(await remote.restoreAcpLeadNative({ sessionId }));
@@ -505,7 +520,7 @@ export function AcpLeadDrawer(props) {
         setErrorText(tr('leadActionFailed', { detail: normalizeRemoteError(err) }));
       }
     } finally {
-      if (mountedRef.current) setBusy(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -580,13 +595,13 @@ export function AcpLeadDrawer(props) {
     {
       open: Boolean(open),
       onClose,
-      eyebrow: tr('leadDrawerParamsEyebrow'),
+      eyebrow: slot ? undefined : tr('leadDrawerParamsEyebrow'),
       title: drawerTitle,
-      description: drawerDescription,
+      description: slot ? undefined : drawerDescription,
       closeLabel: tr('drawerClose'),
       size: 'md',
-      busy,
-      footer,
+      busy: Boolean(saving || change.switching),
+      footer: change.footer || footer,
     },
     h(
       'div',
@@ -603,6 +618,7 @@ export function AcpLeadDrawer(props) {
         : h(
             React.Fragment,
             null,
+            change.cards,
             drawerCtxUsage
               ? h(
                   Card,
@@ -642,9 +658,9 @@ export function AcpLeadDrawer(props) {
               h(
                 'span',
                 { className: 'omni-ui-acpLeadFooterHint' },
-                refreshing ? tr('leadRefreshingOptions') : tr('leadDrawerOptionsTitle', { name: displayName }),
+                refreshing ? tr('leadRefreshingOptions') : slot ? tr('leadParamsLabel') : tr('leadDrawerOptionsTitle', { name: displayName }),
               ),
-              h(
+              canProbe ? h(
                 Button,
                 {
                   variant: 'default',
@@ -655,11 +671,11 @@ export function AcpLeadDrawer(props) {
                   onClick: () => { void handleRefreshOptions(); },
                 },
                 tr('leadRefreshOptionsBtn'),
-              ),
+              ) : h('span', { className: 'omni-ui-acpLeadFooterHint' }, tr('leadSessionOptions')),
             ),
             h(
               'div',
-              { className: 'omni-ui-acpLeadConfigGroup' },
+              { className: slot && editableOptions.length > 1 ? 'omni-ui-formGrid omni-ui-formGrid--2' : 'omni-ui-acpLeadConfigGroup' },
               editableOptions.length === 0
                 ? h('p', { className: 'omni-ui-acpLeadFooterHint' }, tr('leadDrawerOptionsEmpty'))
                 : editableOptions.map((opt) => {
@@ -764,6 +780,76 @@ export function AcpLeadDrawer(props) {
   );
 }
 
+function quotaSummary(account, tr) {
+  const {slot, details, loading} = account;
+  const current = details(slot);
+  const items = meters(current, tr);
+  const stale = Boolean(current?.staleMeters?.length);
+  const time = stale ? formatClock(current.lastSuccessAt) : null;
+  const name = [tr(SLOT_NAMES[slot]), plan(current)].filter(Boolean).join(' · ');
+  const missing = loading ? tr('accountReadingShort') : current?.state === 'unauthenticated' ? tr('accountNeedsLogin') : tr('leadQuotaRetry');
+  const fiveHour = items.find(item => item.period === 'fiveHour');
+  const weekly = items.find(item => item.period === 'weekly');
+  const hasWindow = Number.isFinite(fiveHour?.remaining) || Number.isFinite(weekly?.remaining);
+  const readings = items.map(item => item.label + ' ' + item.value);
+  if (hasWindow && !fiveHour) readings.unshift(tr('leadFiveHours') + ' ' + tr('leadQuotaNoReading'));
+  if (hasWindow && !weekly) readings.push(tr('leadWeekly') + ' ' + tr('leadQuotaNoReading'));
+  const summary = items.length ? [tr('leadRemaining'), ...readings].join('  ') : missing;
+  const warning = stale ? [tr('leadQuotaStale'), time].filter(Boolean).join(' ') : '';
+  const title = [name, summary, warning].filter(Boolean).join(' · ');
+  const compact = hasWindow
+    ? h(QuotaRings, {fiveHour: fiveHour?.remaining ?? null, weekly: weekly?.remaining ?? null, stale})
+    : h('span', null, tr(loading ? 'accountReadingShort' : 'leadQuotaNoReading'));
+  return { name, items, missing, stale, time, title, compact, fiveHour, weekly, hasWindow };
+}
+
+function ComposerQuota({sessionId, liveStore, account, tr}) {
+  const q = quotaSummary(account, tr);
+  const {anchor, wide, hidden} = useComposerFit(sessionId, liveStore, q.title);
+  if (hidden) return null;
+  return h('span', {ref: anchor, className: 'omni-ui-acpQuotaDock', 'data-stale': q.stale || undefined},
+    h(Button, {
+      variant: 'ghost', size: 'sm', className: 'omni-ui-acpQuotaPill',
+      title: q.title, 'aria-label': q.title,
+      'data-testid': 'acp-lead-quota-summary',
+      onClick: () => liveStore.openLeadDrawer({sessionId, agentId: 'codex'}),
+    }, h('span', null, wide ? q.name : tr(account.slot === 'local' ? 'leadQuotaLocal' : 'leadQuotaSecond')),
+    wide ? (q.items.length ? h(React.Fragment, null,
+      h('span', null, tr('leadRemaining')),
+      q.items.map(({ key, label, value, remaining }) => h('span', { key }, label, ' ',
+        h('strong', { 'data-level': remaining < 5 ? 'low' : remaining <= 20 ? 'warn' : 'normal' }, value))),
+    ) : h('span', null, q.missing)) : q.compact,
+    wide && q.stale && h(Badge, {tone:'warn'}, tr('leadQuotaStale')),
+    wide && q.time && h('span', null, q.time)),
+    wide && (q.stale || !q.items.length || account.loading) && h(Button, {
+      variant: 'ghost', size: 'sm', className: 'omni-ui-acpQuotaRefresh',
+      orbit: account.loading, disabled: account.loading, onClick: account.refresh,
+    }, tr(q.stale || account.loading ? 'accountRefresh' : 'retryAction')));
+}
+
+export function AcpLeadQuotaDock({sessionId, liveStore, t}) {
+  const snap = subscribeStore(liveStore);
+  const account = snap.quotaBySessionId?.get(sessionId);
+  if (snap.narrowHeader?.has(sessionId)) return null;
+  if (!account || account.slot !== sessionAccount(snap.leadBySessionId.get(sessionId))) return null;
+  return h(ComposerQuota, { key: sessionId, sessionId, liveStore, account, tr: makeTranslator(t) });
+}
+
+export function AcpLeadInfoButton({sessionId, liveStore, t}) {
+  const snap = subscribeStore(liveStore);
+  const lead = snap.leadBySessionId?.get(sessionId);
+  if (!lead?.active || !snap.narrowHeader?.has(sessionId)) return null;
+  const vis = resolveVisual(snap, lead.agentId, lead.emblem);
+  const title = makeTranslator(t)('leadInfoTitle') + ' · ' + (lead.agentName || lead.agentId);
+  return h(IconButton, {
+    className: 'omni-ui-acpInfoButton', title, 'aria-label': title, 'aria-haspopup':'dialog',
+    'aria-expanded': Boolean(snap.drawerRequest?.info && snap.drawerRequest.sessionId === sessionId),
+    'data-testid': 'acp-lead-info-button',
+    onClick: () => liveStore.openLeadDrawer({sessionId, agentId:lead.agentId, info:true}),
+  }, h(AcpAgentBadgeIcon, {agentId:lead.agentId, ...vis, size:'sm'}),
+     h('span', {className:'omni-ui-acpInfoMark', 'aria-hidden':true}, 'ⓘ'));
+}
+
 export function AcpLeadHeaderBadge(props) {
   const { sessionId, liveStore, readRemote } = props;
   const tr = makeTranslator(props.t);
@@ -773,6 +859,7 @@ export function AcpLeadHeaderBadge(props) {
   const [drawerOpen, setDrawerOpen] = React.useState(false);
 
   const lead = sessionId && snap.leadBySessionId ? snap.leadBySessionId.get(sessionId) : undefined;
+  const { seat, room, narrow } = useHeaderFit(sessionId, liveStore, Boolean(lead?.active));
   React.useEffect(() => {
     if (!lead?.active && drawerOpen) {
       setDrawerOpen(false);
@@ -800,28 +887,43 @@ export function AcpLeadHeaderBadge(props) {
             size: ctxUsage.sizeText,
           }))
     : tr('leadHeaderTitle', { name: displayName });
+  const account = (narrow || snap.compactQuota?.has(sessionId)) && snap.quotaBySessionId?.get(sessionId);
+  const quota = account && account.slot === sessionAccount(lead) ? quotaSummary(account, tr) : null;
+  const title = quota ? headerTitle + '\n' + quota.title : headerTitle;
+  const hidden = narrow && (room < 48 || !quota?.hasWindow);
+  const text = narrow && room >= 178 && !quota?.stale
+    && Number.isFinite(quota?.fiveHour?.remaining) && Number.isFinite(quota?.weekly?.remaining);
 
   return h(
     React.Fragment,
     null,
-    h(
+    h('span', {ref:seat, className:'omni-ui-acpHeaderSeat', hidden},
+    !hidden && h(
       Button,
       {
         variant: 'ghost',
         size: 'sm',
         className: 'omni-ui-acpLeadHeaderBadge',
+        'data-fit': narrow ? (text ? 'text' : 'rings') : undefined,
         'data-state': status,
         'data-testid': `acp-lead-header-${sessionId}`,
-        title: headerTitle,
-        onClick: () => setDrawerOpen(true),
+        title,
+        'data-quota': quota ? 'compact' : undefined,
+        'aria-label': quota ? title : undefined,
+        onClick: () => {
+          if (sessionAccount(lead) && liveStore?.hasDrawerHost?.(sessionId)) {
+            liveStore.openLeadDrawer({ sessionId, agentId: lead.agentId, hasHistory, sessionRunning, info:narrow });
+          } else setDrawerOpen(true);
+        },
       },
-      h(AcpAgentBadgeIcon, {
+      narrow ? (text ? [quota.fiveHour, quota.weekly].map(item => item.label + ' ' + item.value).join(' · ') : quota.compact)
+      : h(React.Fragment, null, h(AcpAgentBadgeIcon, {
         agentId: lead.agentId,
         emblem: vis.emblem,
         iconDataUrl: vis.iconDataUrl,
         size: 'sm',
       }),
-      h('span', { className: 'omni-ui-acpLeadHeaderName' }, displayName),
+      quota ? quota.compact : h('span', { className: 'omni-ui-acpLeadHeaderName' }, displayName),
       ctxUsage
         ? h('span', {
             className: 'omni-ui-acpLeadHeaderContext',
@@ -832,9 +934,9 @@ export function AcpLeadHeaderBadge(props) {
       h('span', {
         className: `omni-ui-acpLeadHeaderDot omni-ui-acpLeadHeaderDot--${status}`,
         'aria-hidden': 'true',
-      }),
-    ),
-    h(AcpLeadDrawer, {
+      })),
+    )),
+    (drawerOpen || !sessionAccount(lead) || !liveStore?.hasDrawerHost?.(sessionId)) && h(AcpLeadDrawer, {
       open: drawerOpen,
       onClose: () => setDrawerOpen(false),
       sessionId,
@@ -936,11 +1038,11 @@ export function AcpLeadModelOption(props) {
     : undefined;
   const discovered = (Array.isArray(lead.discoveredOptions) && lead.discoveredOptions.length > 0)
     ? lead.discoveredOptions
-    : (catalogMatch?.discoveredOptions ?? []);
+    : sessionAccount(lead) ? [] : (catalogMatch?.discoveredOptions ?? []);
   const paramsSummary = buildCompactParamsSummary(lead, discovered, tr);
 
   const handleOpenDrawer = () => {
-    if (typeof liveStore?.openLeadDrawer === 'function' && liveStore?.hasDrawerHost?.()) {
+    if (typeof liveStore?.openLeadDrawer === 'function' && liveStore?.hasDrawerHost?.(sessionId)) {
       dismiss?.();
       liveStore.openLeadDrawer({ sessionId, hasHistory, sessionRunning, agentId: lead.agentId || undefined });
     } else {
@@ -1054,11 +1156,11 @@ export function AcpLeadModelOption(props) {
         ),
       ),
     ),
-    h(AcpLeadDrawer, {
+    (drawerOpen || !sessionAccount(lead) || !liveStore?.hasDrawerHost?.(sessionId)) && h(AcpLeadDrawer, {
       open: drawerOpen,
       onClose: () => {
         setDrawerOpen(false);
-        const usingHost = typeof liveStore?.openLeadDrawer === 'function' && liveStore?.hasDrawerHost?.();
+        const usingHost = typeof liveStore?.openLeadDrawer === 'function' && liveStore?.hasDrawerHost?.(sessionId);
         if (!usingHost) dismiss?.();
       },
       sessionId,
@@ -1084,6 +1186,11 @@ export function AcpLeadStatusDock(props) {
 
   const lead = sessionId && snap.leadBySessionId ? snap.leadBySessionId.get(sessionId) : undefined;
   const drawerReq = snap.drawerRequest && snap.drawerRequest.sessionId === sessionId ? snap.drawerRequest : null;
+  const account = useLeadAccount(lead, readRemote, snap.remoteReady, tr, liveStore?.quotaFeed);
+  React.useLayoutEffect(() => {
+    liveStore?.publishQuota?.(sessionId, account);
+  }, [liveStore, sessionId, account]);
+  React.useLayoutEffect(() => () => liveStore?.publishQuota?.(sessionId, null), [liveStore, sessionId]);
   const lastDrawerReqRef = React.useRef(null);
   if (drawerReq) {
     lastDrawerReqRef.current = drawerReq;
@@ -1119,8 +1226,21 @@ export function AcpLeadStatusDock(props) {
   }, [drawerReq, keepDrawerMounted]);
 
   const activeReq = drawerReq ?? lastDrawerReqRef.current;
-  const drawerEl = (drawerReq || keepDrawerMounted) && activeReq
-    ? h(AcpLeadDrawer, {
+  const sameAssistant = lead?.active && activeReq?.agentId === lead.agentId;
+  React.useEffect(() => {
+    if (drawerReq?.info && !sameAssistant) liveStore.closeLeadDrawer(sessionId);
+  }, [drawerReq, sameAssistant, liveStore, sessionId]);
+  const showDrawer = (drawerReq || keepDrawerMounted) && activeReq?.sessionId === sessionId;
+  const drawerEl = !showDrawer ? null : activeReq.info
+    ? sameAssistant && h(LeadInfoSheet, {
+        key: sessionId, open: Boolean(drawerReq),
+        onClose: () => liveStore.closeLeadDrawer(sessionId),
+        lead, tr, useProjection: props.useProjection, context: describeContextUsage(lead.contextUsage),
+        slot: sessionAccount(lead), quota: account && account.slot === sessionAccount(lead) ? quotaSummary(account, tr) : null,
+      })
+    : h(AcpLeadDrawer, {
+        key: sessionId,
+        account,
         open: Boolean(drawerReq),
         onClose: () => liveStore?.closeLeadDrawer?.(sessionId),
         sessionId,
@@ -1131,11 +1251,11 @@ export function AcpLeadStatusDock(props) {
         liveStore,
         readRemote,
         confirmRestoreNative: props.confirmRestoreNative,
-      })
-    : null;
+      });
 
   if (!lead?.active || lead.status === 'idle' || lead.status === 'running') {
-    return drawerEl;
+    // Keep the drawer in the same child position across permission and connection updates.
+    return h(React.Fragment, null, null, drawerEl);
   }
 
   const displayName = lead.agentName || lead.agentId || tr('leadTag');
@@ -1144,7 +1264,7 @@ export function AcpLeadStatusDock(props) {
   const isErrorState = lead.status === 'error' || lead.status === 'disconnected';
 
   if (!pending && !isErrorState) {
-    return drawerEl;
+    return h(React.Fragment, null, null, drawerEl);
   }
 
   const decide = async (allow) => {

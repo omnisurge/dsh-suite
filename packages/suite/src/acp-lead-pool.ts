@@ -214,6 +214,7 @@ export function createAcpLeadProcessPool<Session extends PoolSession>(options: P
     resolvedPath: string,
     cwd: string,
     secrets: Record<string, string>,
+    onQuotaUpdate?: () => void,
   ): PendingProcessStart {
     const startController = new AbortController();
     const startPromise = (async (): Promise<SharedProcessEntry> => {
@@ -223,9 +224,13 @@ export function createAcpLeadProcessPool<Session extends PoolSession>(options: P
       if (disposed || startController.signal.aborted) {
         throw new AcpLeadError('ACP_ABORTED', 'Lead connection superseded or aborted.');
       }
-      const conn = new AcpClientConnection(acpConnectionOptions(
-        agentConfig, resolvedPath, cwd, secrets, options.getProfileDir(), options.getLaunchEnvironment(),
-      ));
+      let owner: SharedProcessEntry | undefined;
+      const conn = new AcpClientConnection({
+        ...acpConnectionOptions(agentConfig, resolvedPath, cwd, secrets, options.getProfileDir(), options.getLaunchEnvironment()),
+        onQuotaUpdate: onQuotaUpdate && (() => {
+          if (!disposed && owner && isSharedProcessEntryReady(owner)) onQuotaUpdate();
+        }),
+      });
       try {
         await conn.start();
         if (disposed || startController.signal.aborted) {
@@ -268,6 +273,7 @@ export function createAcpLeadProcessPool<Session extends PoolSession>(options: P
           }
         });
         processPool.add(entry);
+        owner = entry;
         return entry;
       } catch (err) {
         await conn.close().catch(() => undefined);
@@ -299,6 +305,7 @@ export function createAcpLeadProcessPool<Session extends PoolSession>(options: P
     cwd: string,
     secrets: Record<string, string>,
     signal?: AbortSignal,
+    onQuotaUpdate?: () => void,
   ): Promise<SharedProcessEntry> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (disposed || signal?.aborted) {
@@ -312,7 +319,7 @@ export function createAcpLeadProcessPool<Session extends PoolSession>(options: P
       }
 
       const pending = startingProcesses.get(poolKey)
-        ?? startSharedProcess(poolKey, agentConfig, resolvedPath, cwd, secrets);
+        ?? startSharedProcess(poolKey, agentConfig, resolvedPath, cwd, secrets, onQuotaUpdate);
       pending.waiters += 1;
       let settled = false;
       try {

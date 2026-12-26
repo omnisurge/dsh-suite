@@ -9,8 +9,9 @@ import z from "@deepseek-ai/schemastery";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { controlPlanePrefix, createHttpHandler, HTTP_PREFIX, type ConnectionStatus, type RuntimeHandle, type StatusView } from "./http.js";
 import { CLIENT_INFO, VERSION_NEGOTIATION } from "./negotiate.js";
-import { SERVER_NAME_PATTERN } from "./names.js";
-import { createSerializedResync, syncTools } from "./tools.js";
+import { SERVER_NAME_PATTERN } from "../common/names.js";
+import { createSerializedResync } from "../common/tools.js";
+import { syncTools } from "./tools.js";
 
 export const name = "omnisurge-mcp-dual-client";
 export const inject = ["tools"];
@@ -326,7 +327,8 @@ async function apply(ctx: Context, config: Config): Promise<void> {
 }
 
 export { apply, HTTP_PREFIX, controlPlanePrefix, createHttpHandler, VERSION_NEGOTIATION, CLIENT_INFO };
-export { publicToolName, SERVER_NAME_PATTERN } from "./names.js";
-export { createSerializedResync, syncTools } from "./tools.js";
+export { publicToolName, SERVER_NAME_PATTERN } from "../common/names.js";
+export { createSerializedResync } from "../common/tools.js";
+export { syncTools } from "./tools.js";
 export type { McpClientLike } from "./tools.js";
 export type { StatusView, ConnectionStatus, RuntimeHandle };

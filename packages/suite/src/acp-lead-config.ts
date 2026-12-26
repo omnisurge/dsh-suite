@@ -1,6 +1,20 @@
 import { acpConfigKind } from './acp-protocol.js';
 import type { AcpAgentConfig, AcpConfigOptions, AcpDiscoveredOption } from './acp-types.js';
 
+/** A selection invalidates the previous measurement, but never predicts the new capacity. */
+export function changesWindow(options: readonly AcpDiscoveredOption[], before: AcpConfigOptions, after: AcpConfigOptions) {
+  const model = options.find(opt => acpConfigKind(opt) === 'model')?.id ?? 'model';
+  return before[model] !== after[model] || before.context_size !== after.context_size;
+}
+
+export function reportedWindowChanged(before: readonly AcpDiscoveredOption[], after: readonly AcpDiscoveredOption[]) {
+  return after.some(opt => {
+    if (opt.id !== 'context_size' && acpConfigKind(opt) !== 'model') return false;
+    const prior = before.find(item => item.id === opt.id);
+    return prior && prior.currentValue !== opt.currentValue;
+  });
+}
+
 // The catalogue reports observations, not user choices. Never spread it into a request.
 export interface LeadPreferences {
   overrides: AcpConfigOptions;

@@ -60,6 +60,8 @@ export const TOKEN_HOST_SELECTOR = `.omni-ui,
 .omni-ui-updatePopover,
 .omni-ui-updatePopoverBacking,
 .omni-ui-acpLeadHeaderBadge,
+.omni-ui-acpInfoButton,
+.omni-ui-acpInfoSheet,
 .omni-ui-acpLeadRowBadge,
 .omni-ui-acpLeadLabel,
 .omni-ui-acpLeadDock,
@@ -68,6 +70,9 @@ export const TOKEN_HOST_SELECTOR = `.omni-ui,
 .omni-ui-acpLeadMenuOption,
 .omni-ui-acpLeadMenuParamsWrap,
 .omni-ui-acpLeadDrawerBody,
+.omni-ui-quotaRings,
+.omni-ui-acpQuotaDock,
+.omni-ui-acpQuotaCardGrid,
 .omni-ui-heroChip,
 .omni-ui-floatingSurface,
 [data-omni-surface]`;
@@ -143,8 +148,17 @@ ${TOKEN_HOST_SELECTOR}{
   --omni-leading-lg: 22px;
   --omni-text-xl: 18px;
   --omni-leading-xl: 24px;
-  --omni-text-input-touch: 16px;
-  --omni-leading-input-touch: 22px;
+  /* Follow the document root size, with a minimum for each reading role. */
+  --omni-text-touch-title: max(18px, calc(1rem + 2px));
+  --omni-leading-touch-title: 1.45;
+  --omni-text-touch-body: max(16px, 1rem);
+  --omni-leading-touch-body: 1.56;
+  --omni-text-touch-note: max(14px, calc(1rem - 2px));
+  --omni-leading-touch-note: 1.5;
+  --omni-text-touch-control: max(15px, calc(1rem - 1px));
+  --omni-leading-touch-control: 1.5;
+  --omni-text-input-touch: var(--omni-text-touch-body);
+  --omni-leading-input-touch: 1.5;
   --omni-weight-regular: 400;
   --omni-weight-medium: 500;
   --omni-weight-semibold: 600;

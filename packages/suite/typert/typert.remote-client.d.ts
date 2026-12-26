@@ -5,7 +5,7 @@ import type {
   TypertRemoteInfo,
   TypertRemoteMethod,
 } from '@deepseek-ai/dsh-typert-protocol'
-import type { AccountFrame, AccountRequest, AcpAgentDeleteRequest, AcpAgentDeleteResult, AcpAgentSaveRequest, AcpAgentSaveResult, AcpAgentsCatalog, AcpCancelRunRequest, AcpCancelRunResult, AcpCheckCliUpdatesRequest, AcpCheckCliUpdatesResult, AcpDecidePermissionRequest, AcpDecidePermissionResult, AcpInspectCredentialRefRequest, AcpInspectCredentialRefResult, AcpLeadActivateRequest, AcpLeadConfigUpdateRequest, AcpLeadPermissionDecisionRequest, AcpLeadPermissionDecisionResult, AcpLeadRestoreRequest, AcpLeadSessionView, AcpLeadStreamFrame, AcpProbeAgentRequest, AcpProbeAgentResult, AcpRunsStreamFrame, AcpSettingsUpdateRequest, AcpSettingsUpdateResult, AcpUpgradeCliRequest, AcpUpgradeCliResult } from '@omnisurge/dsh-suite/acp-types'
+import type { AccountFrame, AccountRequest, AcpAgentDeleteRequest, AcpAgentDeleteResult, AcpAgentSaveRequest, AcpAgentSaveResult, AcpAgentsCatalog, AcpCancelRunRequest, AcpCancelRunResult, AcpCheckCliUpdatesRequest, AcpCheckCliUpdatesResult, AcpDecidePermissionRequest, AcpDecidePermissionResult, AcpInspectCredentialRefRequest, AcpInspectCredentialRefResult, AcpLeadActivateRequest, AcpLeadConfigUpdateRequest, AcpLeadPermissionDecisionRequest, AcpLeadPermissionDecisionResult, AcpLeadRestoreRequest, AcpLeadSessionView, AcpLeadStreamFrame, AcpLeadSwitchAccountRequest, AcpProbeAgentRequest, AcpProbeAgentResult, AcpRunsStreamFrame, AcpSettingsUpdateRequest, AcpSettingsUpdateResult, AcpUpgradeCliRequest, AcpUpgradeCliResult } from '@omnisurge/dsh-suite/acp-types'
 import type { AppearanceThemeImportRequest, AppearanceThemePatch, AppearanceThemeSnapshot, AppearanceThemeStreamFrame, AppearanceThemeUpdateResult } from '@omnisurge/dsh-suite/appearance-types'
 import type { DocumentParseCapabilities, DocumentParseRequest, DocumentParseResult } from '@omnisurge/dsh-suite/document-parse-types'
 import type { EnvironmentNoteDraft, EnvironmentNotesStatePayload } from '@omnisurge/dsh-suite/environment-notes-types'
@@ -27,12 +27,14 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     decideAcpPermission: (request: AcpDecidePermissionRequest) => Promise<RemoteResult<AcpDecidePermissionResult>>
     deleteAcpAgent: (request: AcpAgentDeleteRequest) => Promise<RemoteResult<AcpAgentDeleteResult>>
     followAcpLeadStates: (signal?: AbortSignal) => RemoteStreamHandle<AcpLeadStreamFrame, never>
+    followAcpQuota: (signal?: AbortSignal) => RemoteStreamHandle<AccountFrame, never>
     followAcpRuns: (signal?: AbortSignal) => RemoteStreamHandle<AcpRunsStreamFrame, never>
     inspectAcpCredentialRef: (request: AcpInspectCredentialRefRequest) => Promise<RemoteResult<AcpInspectCredentialRefResult>>
     listAcpLeadStates: () => Promise<RemoteResult<AcpLeadSessionView[]>>
     probeAcpAgent: (request: AcpProbeAgentRequest) => Promise<RemoteResult<AcpProbeAgentResult>>
     restoreAcpLeadNative: (request: AcpLeadRestoreRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     saveAcpAgent: (request: AcpAgentSaveRequest) => Promise<RemoteResult<AcpAgentSaveResult>>
+    switchAcpLeadAccount: (request: AcpLeadSwitchAccountRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     updateAcpLeadConfig: (request: AcpLeadConfigUpdateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     updateAcpSettings: (request: AcpSettingsUpdateRequest) => Promise<RemoteResult<AcpSettingsUpdateResult>>
     upgradeAcpCli: (request: AcpUpgradeCliRequest) => Promise<RemoteResult<AcpUpgradeCliResult>>
@@ -155,12 +157,14 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeAcp/decideAcpPermission': (request: AcpDecidePermissionRequest) => Promise<RemoteResult<AcpDecidePermissionResult>>
     'omnisurgeAcp/deleteAcpAgent': (request: AcpAgentDeleteRequest) => Promise<RemoteResult<AcpAgentDeleteResult>>
     'omnisurgeAcp/followAcpLeadStates': (signal?: AbortSignal) => RemoteStreamHandle<AcpLeadStreamFrame, never>
+    'omnisurgeAcp/followAcpQuota': (signal?: AbortSignal) => RemoteStreamHandle<AccountFrame, never>
     'omnisurgeAcp/followAcpRuns': (signal?: AbortSignal) => RemoteStreamHandle<AcpRunsStreamFrame, never>
     'omnisurgeAcp/inspectAcpCredentialRef': (request: AcpInspectCredentialRefRequest) => Promise<RemoteResult<AcpInspectCredentialRefResult>>
     'omnisurgeAcp/listAcpLeadStates': () => Promise<RemoteResult<AcpLeadSessionView[]>>
     'omnisurgeAcp/probeAcpAgent': (request: AcpProbeAgentRequest) => Promise<RemoteResult<AcpProbeAgentResult>>
     'omnisurgeAcp/restoreAcpLeadNative': (request: AcpLeadRestoreRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     'omnisurgeAcp/saveAcpAgent': (request: AcpAgentSaveRequest) => Promise<RemoteResult<AcpAgentSaveResult>>
+    'omnisurgeAcp/switchAcpLeadAccount': (request: AcpLeadSwitchAccountRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     'omnisurgeAcp/updateAcpLeadConfig': (request: AcpLeadConfigUpdateRequest) => Promise<RemoteResult<AcpLeadSessionView>>
     'omnisurgeAcp/updateAcpSettings': (request: AcpSettingsUpdateRequest) => Promise<RemoteResult<AcpSettingsUpdateResult>>
     'omnisurgeAcp/upgradeAcpCli': (request: AcpUpgradeCliRequest) => Promise<RemoteResult<AcpUpgradeCliResult>>
@@ -278,12 +282,14 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeAcp/decideAcpPermission': TypertRemoteMethod<{ readonly 'request': AcpDecidePermissionRequest }, AcpDecidePermissionResult>
   readonly 'omnisurgeAcp/deleteAcpAgent': TypertRemoteMethod<{ readonly 'request': AcpAgentDeleteRequest }, AcpAgentDeleteResult>
   readonly 'omnisurgeAcp/followAcpLeadStates': TypertRemoteMethod<{  }, AcpLeadStreamFrame, 'stream'>
+  readonly 'omnisurgeAcp/followAcpQuota': TypertRemoteMethod<{  }, AccountFrame, 'stream'>
   readonly 'omnisurgeAcp/followAcpRuns': TypertRemoteMethod<{  }, AcpRunsStreamFrame, 'stream'>
   readonly 'omnisurgeAcp/inspectAcpCredentialRef': TypertRemoteMethod<{ readonly 'request': AcpInspectCredentialRefRequest }, AcpInspectCredentialRefResult>
   readonly 'omnisurgeAcp/listAcpLeadStates': TypertRemoteMethod<{  }, AcpLeadSessionView[]>
   readonly 'omnisurgeAcp/probeAcpAgent': TypertRemoteMethod<{ readonly 'request': AcpProbeAgentRequest }, AcpProbeAgentResult>
   readonly 'omnisurgeAcp/restoreAcpLeadNative': TypertRemoteMethod<{ readonly 'request': AcpLeadRestoreRequest }, AcpLeadSessionView>
   readonly 'omnisurgeAcp/saveAcpAgent': TypertRemoteMethod<{ readonly 'request': AcpAgentSaveRequest }, AcpAgentSaveResult>
+  readonly 'omnisurgeAcp/switchAcpLeadAccount': TypertRemoteMethod<{ readonly 'request': AcpLeadSwitchAccountRequest }, AcpLeadSessionView>
   readonly 'omnisurgeAcp/updateAcpLeadConfig': TypertRemoteMethod<{ readonly 'request': AcpLeadConfigUpdateRequest }, AcpLeadSessionView>
   readonly 'omnisurgeAcp/updateAcpSettings': TypertRemoteMethod<{ readonly 'request': AcpSettingsUpdateRequest }, AcpSettingsUpdateResult>
   readonly 'omnisurgeAcp/upgradeAcpCli': TypertRemoteMethod<{ readonly 'request': AcpUpgradeCliRequest }, AcpUpgradeCliResult>

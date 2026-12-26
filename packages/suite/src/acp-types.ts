@@ -500,10 +500,26 @@ export interface AcpAgentsCatalog {
 }
 
 export type AccountAction = 'read' | 'browser' | 'device' | 'logout';
-export interface AccountRequest { id: string; action: AccountAction; revision?: string }
-export interface AccountMeter { label: string; remaining?: number; resetsAt?: number; balance?: string }
-export interface AccountView {
+export type CodexSlot = 'local' | 'second';
+export interface AccountRequest { id: string; action: AccountAction | 'switch'; revision?: string; slot?: CodexSlot }
+export interface AccountMeter {
+  label: string;
+  remaining?: number;
+  resetsAt?: number;
+  balance?: string;
+  /** Omitted for legacy readings. 'other' explicitly rules out label-based inference. */
+  codexWindow?: 'fiveHour' | 'weekly' | 'other';
+}
+export interface AccountView extends AccountDetails {
   revision?: string;
+  codexSlot?: CodexSlot;
+  alternate?: AccountDetails;
+}
+export interface AccountDetails {
+  lastSuccessAt?: number;
+  staleMeters?: AccountMeter[];
+  retryAt?: number;
+  email?: string;
   state: 'authenticated' | 'unauthenticated' | 'unknown' | 'not_required' | 'configured';
   label?: string;
   providerCount?: number;
@@ -648,6 +664,14 @@ export interface AcpLeadActivateRequest {
   readonly reasoningEffort?: string;
 }
 
+export interface AcpLeadSwitchAccountRequest {
+  readonly sessionId: string;
+  readonly fromSlot: CodexSlot;
+  readonly slot: CodexSlot;
+  readonly revision: string;
+  readonly carryContext: true;
+}
+
 export interface AcpLeadRestoreRequest {
   readonly sessionId: string;
   readonly targetModel?: AcpLeadNativeModelRef;
@@ -684,6 +708,7 @@ export type AcpLeadStatus = 'idle' | 'running' | 'waiting_permission' | 'error' 
 
 export interface AcpLeadSessionView {
   readonly sessionId: string;
+  readonly codexSlot?: CodexSlot;
   readonly active: boolean;
   readonly agentId: string | null;
   readonly agentName: string | null;

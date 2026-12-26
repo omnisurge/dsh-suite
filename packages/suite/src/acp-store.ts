@@ -250,7 +250,7 @@ function isWithinDirectory(rootReal: string, candidateReal: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
-async function assertNoSymlinkEscape(filePath: string, createParentDirs: boolean): Promise<string> {
+export async function assertNoSymlinkEscape(filePath: string, createParentDirs: boolean): Promise<string> {
   const targetAbs = resolve(filePath);
   const storeDir = dirname(targetAbs);
   const profileDir = dirname(storeDir);

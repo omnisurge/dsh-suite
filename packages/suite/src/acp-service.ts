@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createAcpAccounts } from './acp-account.js';
+import { resolveCodexAccount, supportsCodexAccounts } from './acp-codex-accounts.js';
 import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -88,6 +89,7 @@ import {
   type AcpUpgradeCliResult,
   type AcpUsageInfo,
   type AcpWaitingKind,
+  type CodexSlot,
 } from './acp-types.js';
 
 export interface AcpCliCommandResult {
@@ -152,6 +154,7 @@ interface CredentialTicket {
 }
 
 interface WorkerTicket extends CredentialTicket {
+  quotaSlot?: CodexSlot;
   agentId: string;
 }
 
@@ -204,6 +207,7 @@ interface WarmWorkerEntry {
   readonly parentSessionId: string;
   readonly agentId: string;
   readonly acpSessionId: string;
+  readonly codexSlot: CodexSlot;
   readonly runId: string;
   readonly conn: AcpClientConnection;
   readonly credentialRefs: readonly string[];
@@ -223,6 +227,8 @@ interface InternalRunState {
   anchorSeq: number;
   readonly agentId: string;
   readonly agentName: string;
+  /** Login slot bound when the delegation started; legacy run objects without it are local. */
+  codexSlot?: CodexSlot;
   readonly emblem: string;
   readonly title: string;
   readonly cwd: string;
@@ -495,6 +501,7 @@ export function createAcpService(deps: AcpServiceDeps) {
 
   const workerIdentities = new WeakMap<AcpClientConnection, string>();
   const accounts = createAcpAccounts({
+    profileDir: deps.profileDir,
     async loadAgent(id) {
       const loaded = await store.load();
       if (!loaded.ok) throw new AcpServiceError(loaded.code ?? 'ACP_STORE_CORRUPT', 'ACP store unavailable.');
@@ -521,6 +528,14 @@ export function createAcpService(deps: AcpServiceDeps) {
       probeCache.delete(id);
       persistedProbeCache.delete(id);
       await Promise.all([invalidateWorkersForAgent(id), deps.onCliMutated?.(id), probeCacheStore.deleteEntry(id)]);
+    },
+    async defaultChanged(id) {
+      // Switching the default account only invalidates cached probes. Running tasks, parked warm
+      // workers and the main session keep their pinned connections and slots.
+      preLoadInvalidatedIds.add(id);
+      probeCache.delete(id);
+      persistedProbeCache.delete(id);
+      await probeCacheStore.deleteEntry(id);
     },
   });
 
@@ -707,8 +722,8 @@ export function createAcpService(deps: AcpServiceDeps) {
     pushBoundedStep(run.steps, step, ACP_MAX_STEPS, run.seenStepIds);
   }
 
-  function warmKeyOf(parentSessionId: string, agentId: string, acpSessionId: string): string {
-    return `${parentSessionId}\0${agentId}\0${acpSessionId}`;
+  function warmKeyOf(parentSessionId: string, agentId: string, acpSessionId: string, codexSlot: CodexSlot = 'local'): string {
+    return `${parentSessionId}\0${agentId}\0${codexSlot}\0${acpSessionId}`;
   }
 
   async function evictWarmEntry(key: string): Promise<void> {
@@ -733,7 +748,8 @@ export function createAcpService(deps: AcpServiceDeps) {
       void conn.close().catch(() => undefined);
       return;
     }
-    const key = warmKeyOf(run.parentSessionId, run.agentId, run.acpSessionId);
+    const codexSlot = run.codexSlot ?? 'local';
+    const key = warmKeyOf(run.parentSessionId, run.agentId, run.acpSessionId, codexSlot);
     const prev = warmPool.get(key);
     if (prev) {
       warmPool.delete(key);
@@ -767,6 +783,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       parentSessionId: run.parentSessionId,
       agentId: run.agentId,
       acpSessionId: run.acpSessionId,
+      codexSlot,
       runId: run.runId,
       conn,
       credentialRefs: ticket.credentialRefs,
@@ -796,8 +813,8 @@ export function createAcpService(deps: AcpServiceDeps) {
     await Promise.allSettled(ops);
   }
 
-  function takeWarmWorker(parentSessionId: string, agentId: string, acpSessionId: string): WarmWorkerEntry | null {
-    const key = warmKeyOf(parentSessionId, agentId, acpSessionId);
+  function takeWarmWorker(parentSessionId: string, agentId: string, acpSessionId: string, codexSlot: CodexSlot = 'local'): WarmWorkerEntry | null {
+    const key = warmKeyOf(parentSessionId, agentId, acpSessionId, codexSlot);
     const entry = warmPool.get(key);
     if (!entry) return null;
     warmPool.delete(key);
@@ -842,8 +859,32 @@ export function createAcpService(deps: AcpServiceDeps) {
       graceEofMs: deps.graceEofMs, graceTermMs: deps.graceTermMs };
   }
 
-  function connectAgent(agent: AcpAgentConfig, command: string, cwd: string, secrets: Record<string, string>) {
-    return new AcpClientConnection(connectionOptions(agent, command, cwd, secrets));
+  async function defaultProbeFingerprint(
+    agent: AcpAgentConfig,
+    resolvedPath: string | null,
+    danglingRefs: readonly string[],
+  ): Promise<string | null> {
+    try {
+      const { agent: resolved } = await resolveCodexAccount(agent, deps.profileDir());
+      return computeAcpAgentFingerprint(resolved, resolvedPath, danglingRefs);
+    } catch (error) {
+      // Never match local's cache when the selected default slot cannot be resolved.
+      deps.ctx.logger?.debug?.('acp: default account probe fingerprint unavailable', {
+        agentId: agent.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+
+  function connectAgent(agent: AcpAgentConfig, command: string, cwd: string, secrets: Record<string, string>, ticket?: WorkerTicket) {
+    const slot = ticket?.quotaSlot;
+    return new AcpClientConnection({
+      ...connectionOptions(agent, command, cwd, secrets),
+      onQuotaUpdate: slot ? () => {
+        if (!disposed && !ticket?.invalidated) accounts.quota.notify(slot);
+      } : undefined,
+    });
   }
 
   async function persistAgentObservation(
@@ -955,16 +996,18 @@ export function createAcpService(deps: AcpServiceDeps) {
         writable: inspected.writable,
       });
     }
-    const fingerprint = computeAcpAgentFingerprint(agent, detected.resolvedPath, danglingRefs);
+    const fingerprint = await defaultProbeFingerprint(agent, detected.resolvedPath, danglingRefs);
     const slot = probeCache.get(agent.id);
-    if (slot?.observation && slot.observation.fingerprint !== fingerprint) {
+    if (slot?.observation && (fingerprint === null || slot.observation.fingerprint !== fingerprint)) {
       slot.observation = undefined;
     }
     const persisted = persistedProbeCache.get(agent.id);
-    if (persisted && persisted.fingerprint !== fingerprint) {
+    if (persisted && (fingerprint === null || persisted.fingerprint !== fingerprint)) {
       persistedProbeCache.delete(agent.id);
     }
-    const matchedPersisted = persisted && persisted.fingerprint === fingerprint ? persisted.state : undefined;
+    const matchedPersisted = persisted && fingerprint !== null && persisted.fingerprint === fingerprint
+      ? persisted.state
+      : undefined;
     const rawState = slot?.observation?.state ?? matchedPersisted ?? (detected.found
       ? danglingRefs.length ? uncheckedProbe('failed', 'ACP_CREDENTIAL_DANGLING') : uncheckedProbe('unverified')
       : uncheckedProbe('missing'));
@@ -1356,7 +1399,10 @@ export function createAcpService(deps: AcpServiceDeps) {
     }
   }
 
-  async function probeAgent(rawId: string, previewModel?: string): Promise<AcpProbeAgentResult> {
+  async function probeAgent(
+    rawId: string, previewModel?: string,
+    publishOptions?: (id: string, options: readonly AcpDiscoveredOption[], slot: CodexSlot) => void,
+  ): Promise<AcpProbeAgentResult> {
     await ensurePersistedCacheLoaded();
     const id = typeof rawId === 'string' ? rawId.trim() : '';
     const preview = previewModel !== undefined;
@@ -1367,6 +1413,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     let secrets: Record<string, string> = {};
     let stage: 'startup' | 'authentication' | 'session' | 'options' = 'startup';
     let resolvedAgent: AcpAgentConfig | null = null;
+    let probeSlot: CodexSlot = 'local';
     let cliVersion: AcpCliVersionInfo | undefined;
     const validId = ACP_AGENT_ID_RE.test(id);
     const previous = !preview ? probeCache.get(id) : undefined;
@@ -1386,7 +1433,10 @@ export function createAcpService(deps: AcpServiceDeps) {
       if (!loaded.ok) throw new AcpServiceError(loaded.code ?? 'ACP_STORE_CORRUPT', loaded.message ?? 'ACP store unavailable.');
       const agent = loaded.state.agents.find(item => item.id === id);
       if (!agent) throw new AcpServiceError('ACP_AGENT_NOT_FOUND', 'ACP agent was not found.');
-      resolvedAgent = agent;
+      // Probes always check the current default account environment, never a previously cached slot.
+      const account = await resolveCodexAccount(agent, deps.profileDir());
+      resolvedAgent = account.agent;
+      probeSlot = account.slot;
       ticket.credentialRefs = agent.credentialBindings.map(binding => binding.credentialRef);
       const detected = await resolveBinary(agent.command, { agentId: agent.id });
       path = detected.resolvedPath;
@@ -1402,7 +1452,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       if (disposed) throw new AcpServiceError('ACP_DISPOSED', 'ACP service has been disposed.');
 
       const cwd = tmpdir();
-      conn = connectAgent(agent, path, cwd, secrets);
+      conn = connectAgent(account.agent, path, cwd, secrets);
       ticket.connection = conn;
       const deadline = Date.now() + probeTimeoutMs;
       const remaining = () => Math.max(1, deadline - Date.now());
@@ -1493,6 +1543,10 @@ export function createAcpService(deps: AcpServiceDeps) {
           ticket.observation = { path, fingerprint, state };
           if (path !== null && state.probeCode !== 'ACP_CREDENTIAL_DANGLING' && state.probeCode !== 'ACP_DISPOSED') {
             await persistAgentObservation(resolvedAgent, path, ticket.credentialRefs, state, ticket);
+          }
+          // A switch can revoke this probe while it is starting or saving its result.
+          if (probeCache.get(id) === ticket && !disposed && state.discoveredOptions?.length) {
+            publishOptions?.(id, state.discoveredOptions, probeSlot);
           }
         } else {
           probeCache.delete(id);
@@ -1909,6 +1963,8 @@ export function createAcpService(deps: AcpServiceDeps) {
     // Bind the turn to the cancel epoch it started in: a hard cancel followed by acp_continue resets
     // cancelling/status synchronously, and without this the old turn would overwrite the new one.
     const turnEpoch = run.cancelEpoch;
+    const quotaOwner = 'worker:' + run.runId + ':' + run.turnCount;
+    let quotaSlot: CodexSlot | undefined;
     const isRunStopped = (): boolean =>
       disposed || run.cancelling || run.status === 'stopped' || run.cancelEpoch !== turnEpoch;
     const preserveCachedOptions = options.isResume || Boolean(
@@ -1946,7 +2002,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       const secrets = await resolveAgentSecretsOrThrow(agent);
       if (isRunStopped()) return toSnapshot(run);
       const warm = !ticket.invalidated && options.isResume && run.acpSessionId
-        ? takeWarmWorker(run.parentSessionId, agent.id, run.acpSessionId) : null;
+        ? takeWarmWorker(run.parentSessionId, agent.id, run.acpSessionId, run.codexSlot ?? 'local') : null;
       if (warm) ticket.credentialRefs = warm.credentialRefs;
       // A cancelled turn can still be unwinding while acp_continue has already started the next one;
       // never let the old turn write state that belongs to the new turn.
@@ -1957,7 +2013,7 @@ export function createAcpService(deps: AcpServiceDeps) {
         return loaded.state.settings;
       };
       const openConnection = async (warmEntry: ReturnType<typeof takeWarmWorker>): Promise<AcpClientConnection | null> => {
-        const conn = warmEntry?.conn ?? connectAgent(agent, resolvedBinaryPath!, run.cwd, secrets);
+        const conn = warmEntry?.conn ?? connectAgent(agent, resolvedBinaryPath!, run.cwd, secrets, ticket);
         if (!warmEntry && agent.id === 'claude-code') {
           workerIdentities.set(conn, computeAcpAgentFingerprint(agent, resolvedBinaryPath!, []));
         }
@@ -2045,6 +2101,8 @@ export function createAcpService(deps: AcpServiceDeps) {
       if (isRunStopped()) return toSnapshot(run);
 
       if (run.cancelEpoch === turnEpoch) run.promptInFlight = true;
+      quotaSlot = ticket.invalidated ? undefined : ticket.quotaSlot;
+      if (quotaSlot) accounts.quota.turn(quotaSlot,quotaOwner,true);
       run.lastEventAt = Date.now();
       let promptRes: AcpPromptResult;
       try {
@@ -2176,6 +2234,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       return toSnapshot(run);
     } finally {
       turnSettled = true;
+      if (quotaSlot) accounts.quota.turn(quotaSlot,quotaOwner,false);
       if (run.cancelEpoch === turnEpoch) run.promptInFlight = false;
       activeWorkerTickets.delete(ticket);
       // Close every connection this turn opened: a newer turn may already own run.activeConn, and
@@ -2230,6 +2289,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     reservedSlots += 1;
     let run: InternalRunState;
     let agent: AcpAgentConfig;
+    let codexSlot: CodexSlot = 'local';
     try {
       const loaded = await store.load();
       checkParent();
@@ -2242,7 +2302,12 @@ export function createAcpService(deps: AcpServiceDeps) {
       if (!foundAgent.enabled) {
         throw new AcpServiceError('ACP_AGENT_DISABLED', `ACP agent "${foundAgent.id}" is disabled in settings.`);
       }
-      agent = foundAgent;
+      // A new delegation selects the current default environment once and binds it to the run.
+      const account = await resolveCodexAccount(foundAgent, deps.profileDir());
+      checkParent();
+      agent = account.agent;
+      codexSlot = account.slot;
+      if (supportsCodexAccounts(foundAgent) && deps.profileDir()) ticket.quotaSlot = account.slot;
       ticket.credentialRefs = agent.credentialBindings.map(binding => binding.credentialRef);
 
       const realCwd = resolvePathRealSafe(input.cwd, input.workspaceDir);
@@ -2280,6 +2345,7 @@ export function createAcpService(deps: AcpServiceDeps) {
         anchorSeq: 0,
         agentId: agent.id,
         agentName: agent.displayName,
+        codexSlot,
         emblem: agent.emblem,
         title,
         cwd: realCwd,
@@ -2399,7 +2465,11 @@ export function createAcpService(deps: AcpServiceDeps) {
       if (!foundAgent || !foundAgent.enabled) {
         throw new AcpServiceError('ACP_AGENT_DISABLED', `ACP agent "${run.agentId}" is unavailable or disabled.`);
       }
-      agent = foundAgent;
+      // Continuations (continue/steer) stay pinned to the run's original slot; legacy runs are local.
+      const account = await resolveCodexAccount(foundAgent, deps.profileDir(), run.codexSlot ?? 'local');
+      agent = account.agent;
+      run.codexSlot = account.slot;
+      if (supportsCodexAccounts(foundAgent) && deps.profileDir()) ticket.quotaSlot = account.slot;
       ticket.credentialRefs = agent.credentialBindings.map(binding => binding.credentialRef);
 
       await ensureAppendRecord();
@@ -2808,7 +2878,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     }
     if (!run.continuing && !run.steering && (run.status === 'done' || run.status === 'error' || run.status === 'stopped')) {
       if (run.acpSessionId) {
-        const key = warmKeyOf(run.parentSessionId, run.agentId, run.acpSessionId);
+        const key = warmKeyOf(run.parentSessionId, run.agentId, run.acpSessionId, run.codexSlot ?? 'local');
         if (warmPool.has(key)) {
           const evictTask = evictWarmEntry(key);
           run.closePromise = evictTask;
@@ -2835,7 +2905,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     }
     const closeTask = (async () => {
       if (run.acpSessionId) {
-        await evictWarmEntry(warmKeyOf(run.parentSessionId, run.agentId, run.acpSessionId));
+        await evictWarmEntry(warmKeyOf(run.parentSessionId, run.agentId, run.acpSessionId, run.codexSlot ?? 'local'));
       }
       const conn = run.activeConn;
       if (conn) {
@@ -2954,6 +3024,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     store,
     catalog,
     account: accounts.follow,
+    quota: accounts.quota,
     saveAgent,
     deleteAgent,
     updateSettings,
@@ -2980,7 +3051,8 @@ export function createAcpService(deps: AcpServiceDeps) {
       const agent = loaded.ok ? loaded.state.agents.find((item) => item.id === agentId) : undefined;
       if (agent) {
         const detected = await resolveAcpBinary(agent.command, { agentId: agent.id });
-        const fingerprint = computeAcpAgentFingerprint(agent, detected.resolvedPath, []);
+        const fingerprint = await defaultProbeFingerprint(agent, detected.resolvedPath, []);
+        if (fingerprint === null) return [];
         const mem = probeCache.get(agentId)?.observation;
         if (mem && mem.fingerprint === fingerprint && mem.state.discoveredOptions.length > 0) {
           return mem.state.discoveredOptions;
@@ -2990,9 +3062,7 @@ export function createAcpService(deps: AcpServiceDeps) {
           return persisted.state.discoveredOptions;
         }
       }
-      return probeCache.get(agentId)?.observation?.state?.discoveredOptions
-        ?? persistedProbeCache.get(agentId)?.state?.discoveredOptions
-        ?? [];
+      return [];
     },
     recordDiscoveredOptions: async (
       agent: AcpAgentConfig,
@@ -3005,6 +3075,11 @@ export function createAcpService(deps: AcpServiceDeps) {
       await ensurePersistedCacheLoaded();
       if (disposed) return;
       const fingerprint = computeAcpAgentFingerprint(agent, resolvedPath, []);
+      const loaded = await store.load();
+      const stored = loaded.ok ? loaded.state.agents.find((item) => item.id === agent.id) : undefined;
+      const defaultFingerprint = stored ? await defaultProbeFingerprint(stored, resolvedPath, []) : null;
+      // A non-default session keeps its own options on its session state; never overwrite default cache.
+      if (defaultFingerprint === null || defaultFingerprint !== fingerprint || disposed) return;
       const prior = probeCache.get(agent.id)?.observation?.fingerprint === fingerprint
         ? probeCache.get(agent.id)?.observation?.state
         : persistedProbeCache.get(agent.id)?.fingerprint === fingerprint

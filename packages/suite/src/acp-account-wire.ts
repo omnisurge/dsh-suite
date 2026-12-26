@@ -126,9 +126,11 @@ export async function readWireAccount(
   return {
     state,
     ...(!unauthenticated && auth.label ? { label: auth.label } : {}),
+    ...(agentId === 'codex' && state === 'authenticated' && auth.email ? { email:auth.email } : {}),
     actions,
     meters: unauthenticated ? [] : quota.meters,
     quota: quotaState,
+    ...(quota.retryAt && !unauthenticated ? {retryAt:quota.retryAt} : {}),
     checkedAt: Date.now(),
   };
 }
@@ -168,16 +170,31 @@ export async function changeWireAccount(
   throw accountError('ACP_ACCOUNT_UNSUPPORTED', 'Only sign-in and sign-out are account changes.');
 }
 
+// An adapter may localize labels or report the same windows for a model-specific pool.
+// Only the ordinary account windows belong in the two compact rings.
+function codexWindow(poolId: unknown, meter: Record<string, unknown>): AccountMeter['codexWindow'] {
+  if ((poolId != null && poolId !== 'codex') || meter.unit != null) return 'other';
+  if (meter.window == null) return undefined;
+  switch (meter.window) {
+    case 'PT5H': case 'PT300M': return 'fiveHour';
+    case 'P7D': case 'P1W': case 'PT168H': return 'weekly';
+    default: return 'other';
+  }
+}
+
 /**
  * Project quota pools into display meters: a remaining percentage when the adapter reports usage, a
  * balance with its explicit unit for credits and other absolute amounts, and a reset time in Unix ms.
  * Labels are display text only; anything carrying a credential-shaped value is dropped.
  */
-export function normalizeAccountMeters(raw: unknown): AccountMeter[] {
+export function normalizeAccountMeters(raw: unknown, agentId?: string): AccountMeter[] {
   const pools = asObject(raw)?.pools;
   if (!Array.isArray(pools)) return [];
   const meters: AccountMeter[] = [];
-  for (const poolValue of pools) {
+  // Apply the display budget to the account first, irrespective of the adapter's pool ordering.
+  const primary = agentId === 'codex' ? pools.find(pool => asObject(pool)?.poolId === 'codex') : undefined;
+  const ordered = primary && primary !== pools[0] ? [primary, ...pools.filter(pool => pool !== primary)] : pools;
+  for (const poolValue of ordered) {
     if (meters.length >= MAX_ACCOUNT_METERS) break;
     const pool = asObject(poolValue);
     if (!pool) continue;
@@ -193,8 +210,10 @@ export function normalizeAccountMeters(raw: unknown): AccountMeter[] {
       const resetsAt = resetTimestamp(meter.resetsAt);
       const balance = balanceText(meter);
       if (remaining === undefined && resetsAt === undefined && balance === undefined) continue;
+      const period = agentId === 'codex' ? codexWindow(pool.poolId, meter) : undefined;
       meters.push({
         label,
+        ...(period ? { codexWindow: period } : {}),
         ...(remaining !== undefined ? { remaining } : {}),
         ...(resetsAt !== undefined ? { resetsAt } : {}),
         ...(balance !== undefined ? { balance } : {}),
@@ -204,8 +223,8 @@ export function normalizeAccountMeters(raw: unknown): AccountMeter[] {
   return meters;
 }
 
-type AuthRead = { readonly state: AccountView['state']; readonly label?: string };
-type QuotaRead = { readonly quota: AccountView['quota']; readonly meters: AccountMeter[]; readonly authRequired?: boolean };
+type AuthRead = { readonly state: AccountView['state']; readonly label?: string; readonly email?: string };
+type QuotaRead = { readonly quota: AccountView['quota']; readonly meters: AccountMeter[]; readonly authRequired?: boolean; readonly retryAt?: number };
 
 const UNKNOWN_AUTH_STATE: AuthRead = { state: 'unknown' };
 const UNSUPPORTED_QUOTA_STATE: QuotaRead = { quota: 'unsupported', meters: [] };
@@ -239,8 +258,12 @@ async function readAuthState(conn: AcpClientConnection, signal: AbortSignal): Pr
         state = authState(update.state);
       }
     }
-    const label = accountLabel(raw?.accounts);
-    return { state, ...(label ? { label } : {}) };
+    const accounts = Array.isArray(raw?.accounts) ? raw.accounts.map(asObject) : [];
+    const active = accounts.find(account => account?.active === true);
+    const current = active ?? accounts.find(account => displayText(account?.label, 120));
+    const email = displayText(active?.email, 254);
+    return { state, label:displayText(current?.label, 120),
+      ...(email && /^[^\s@/:]+@[^\s@/:]+\.[^\s@/:]+$/u.test(email) ? {email} : {}) };
   } catch (error) {
     if (signal.aborted) throw error;
     return UNKNOWN_AUTH_STATE;
@@ -251,7 +274,7 @@ async function readAuthState(conn: AcpClientConnection, signal: AbortSignal): Pr
 
 async function readQuotaState(conn: AcpClientConnection, agentId: string, signal: AbortSignal): Promise<QuotaRead> {
   try {
-    const meters = normalizeAccountMeters(await conn.request('quota/status', {}, { timeoutMs: QUOTA_STATUS_TIMEOUT_MS, signal }));
+    const meters = normalizeAccountMeters(await conn.request('quota/status', {}, { timeoutMs: QUOTA_STATUS_TIMEOUT_MS, signal }), agentId);
     if (meters.length > 0) return { quota: 'ready', meters };
     // Claude reads usage through a live query, so before the first session there are no pools.
     return { quota: agentId === CLAUDE_AGENT_ID ? 'session' : 'unavailable', meters };
@@ -260,6 +283,13 @@ async function readQuotaState(conn: AcpClientConnection, agentId: string, signal
     const code = errorCode(error);
     if (code === 'ACP_AUTH_REQUIRED') return { quota: 'unavailable', meters: [], authRequired: true };
     if (code === 'ACP_METHOD_NOT_FOUND') return { quota: 'unsupported', meters: [] };
+    const detail = asObject(error);
+    const message = asObject(detail?.rpc)?.message;
+    const wait = typeof message === 'string' ? /\bRetry-After:\s*(\d+)\b/i.exec(message)?.[1] : undefined;
+    const delay = detail?.retryAfterMs ?? (wait ? Number(wait) * 1000 : undefined);
+    if (typeof delay === 'number' && Number.isSafeInteger(delay) && delay > 0) {
+      return {quota:'failed', meters:[], retryAt:Date.now()+delay};
+    }
     return { quota: 'failed', meters: [] };
   }
 }
@@ -268,12 +298,6 @@ function authState(raw: unknown): AccountView['state'] {
   return raw === 'authenticated' || raw === 'unauthenticated' || raw === 'not_required' ? raw : 'unknown';
 }
 
-function accountLabel(accounts: unknown): string | undefined {
-  if (!Array.isArray(accounts)) return undefined;
-  const active = accounts.map(asObject).find((account) => account?.active === true && displayText(account.label, 120));
-  const first = active ?? accounts.map(asObject).find((account) => displayText(account?.label, 120));
-  return first ? displayText(first.label, 120) : undefined;
-}
 
 function remainingPercent(meter: Record<string, unknown>): number | undefined {
   const usedPercent = finiteNumber(meter.usedPercent);

@@ -48,6 +48,67 @@ export function QuotaDisplay({ items }: QuotaDisplayProps) {
   })}</div>;
 }
 
+export interface QuotaRingsProps {
+  /** 5-hour remaining percentage (0–100), or null for a missing reading. */
+  fiveHour: number | null;
+  /** Weekly remaining percentage (0–100), or null for a missing reading. */
+  weekly: number | null;
+  /** Stale last reading: renders gray rings plus a warning dot. */
+  stale?: boolean;
+  /** Optional localized accessible name; omitted keeps the glyph aria-hidden for a labeled parent control. */
+  label?: string;
+}
+
+function clampRemainingPct(value: number | null): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.min(100, Math.max(0, value));
+}
+
+function quotaRingLevel(remaining: number | null): 'normal' | 'warn' | 'low' | 'muted' {
+  if (remaining === null) return 'muted';
+  if (remaining < 5) return 'low';
+  if (remaining <= 20) return 'warn';
+  return 'normal';
+}
+
+function QuotaRingGlyph({ value, level }: { value: number | null; level: string }) {
+  const radius = 5.5;
+  const circumference = 2 * Math.PI * radius;
+  const pct = value === null ? 0 : value;
+  const dash = (circumference * pct / 100).toFixed(3) + ' ' + circumference.toFixed(3);
+  return (
+    <svg className="omni-ui-quotaRingsRing" data-level={level} width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+      <circle className="omni-ui-quotaRingsTrack" cx="7" cy="7" r={radius} />
+      {pct > 0 ? (
+        <circle className="omni-ui-quotaRingsFill" cx="7" cy="7" r={radius} strokeDasharray={dash} transform="rotate(-90 7 7)" />
+      ) : null}
+    </svg>
+  );
+}
+
+/**
+ * Two 14px remaining-quota rings (5-hour left, weekly right) for compact composer and header slots.
+ * Shares QuotaDisplay level thresholds (>20 brand, 5–20 warn, <5 danger); stale renders gray arcs plus a warn dot.
+ * The surrounding control owns the localized accessible name unless label is passed.
+ */
+export function QuotaRings({ fiveHour, weekly, stale = false, label }: QuotaRingsProps) {
+  const v5 = clampRemainingPct(fiveHour);
+  const vw = clampRemainingPct(weekly);
+  return (
+    <span
+      className="omni-ui-quotaRings"
+      data-stale={stale ? "true" : undefined}
+      role={label ? "img" : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : "true"}
+    >
+      <QuotaRingGlyph value={v5} level={quotaRingLevel(v5)} />
+      <QuotaRingGlyph value={vw} level={quotaRingLevel(vw)} />
+      {stale ? <span className="omni-ui-quotaRingsStaleDot" aria-hidden="true" /> : null}
+    </span>
+  );
+}
+
 export interface SkeletonProps { lines?: number; }
 /** Decorative placeholder. The owning region supplies aria-busy and its accessible name. */
 export function Skeleton({ lines = 3 }: SkeletonProps) {
