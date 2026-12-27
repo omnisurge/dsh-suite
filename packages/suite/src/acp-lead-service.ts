@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import { resolveCodexAccount, supportsCodexAccounts } from './acp-codex-accounts.js';
 import {
-  accountHistory, historyCursor, isAccountTarget, readCursor, readParkedThread,
+  historyCursor, isAccountTarget, leadTurnInput, readCursor, readParkedThread, stepInputId,
   type HistoryCursor, type ParkedThread,
 } from './acp-lead-handoff.js';
 import { createAcpMcpBridge, type AcpMcpBridgeHandle } from './acp-mcp-bridge.js';
@@ -106,7 +106,6 @@ import {
   collectCleanedSystemText,
   computeFullSha256,
   deserializeSystemSyncBaseline,
-  formatTranscriptHistory,
   serializeSystemSyncBaseline,
 } from './acp-lead-prompt.js';
 
@@ -248,7 +247,6 @@ interface InternalLeadSession {
   needsReconnectReminder: boolean;
   lastSyncedSystemHash: string | null;
   lastSyncedTeamEnabled: boolean | null;
-  lastSentMessageCount: number;
   lastSentMessageId: string | null;
   injectedSteerMessageIds: Set<string>;
   turnCount: number;
@@ -738,7 +736,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
       needsReconnectReminder: false,
       lastSyncedSystemHash: null,
       lastSyncedTeamEnabled: null,
-      lastSentMessageCount: 0,
       lastSentMessageId: null,
       injectedSteerMessageIds: new Set(),
       turnCount: 0,
@@ -811,7 +808,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     state.needsReconnectReminder = false;
     state.lastSyncedSystemHash = null;
     state.lastSyncedTeamEnabled = null;
-    state.lastSentMessageCount = 0;
     state.lastSentMessageId = null;
     state.injectedSteerMessageIds.clear();
   }
@@ -1213,7 +1209,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
     state.staleAfterTurn = false;
     state.historySynced = false;
     state.needsReconnectReminder = Boolean(state.acpSessionId);
-    state.lastSentMessageCount = 0;
     state.lastSentMessageId = null;
     if (!bridge && !entry && !conn) {
       return state.pendingClose ?? Promise.resolve();
@@ -1855,21 +1850,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
 
     if (!state.historySynced) {
       blocks.push({ type: 'text', text: buildInitialSystemPrompt(systemContext, cwd, teamEnabled, catalog) });
-      const nonSystem = messages.filter((m) => m.role !== 'system');
-      if (nonSystem.length > 1) {
-        const priorText = state.accountReplay
-          ? accountHistory(nonSystem.slice(0, -1))
-          : formatTranscriptHistory(nonSystem.slice(0, -1));
-        if (priorText.trim()) {
-          blocks.push({ type: 'text', text: `[先前对话历史]\n${priorText}` });
-        }
-      }
-      const latest = nonSystem[nonSystem.length - 1];
-      if (latest) {
-        const converted = await convertMessagePartsToBlocks(latest.content, conn, agentConfig.displayName, state, options.signal, isTurnDead);
-        assertCurrent();
-        blocks.push(...converted);
-      }
     } else {
       // Warm turn or post-reconnect resumed turn: propagate reconnect reminder and dynamic DSH context changes.
       if (state.needsReconnectReminder) {
@@ -1889,48 +1869,16 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
         const notice = teamEnabled ? '团队模式已启用。' : '团队模式已关闭。';
         blocks.push({ type: 'text', text: `[DSH 会话上下文更新]\n${notice}` });
       }
+    }
 
-      const trailingUnsentMessages = (list: readonly Record<string, unknown>[]): Record<string, unknown>[] => {
-        const nonSystemList = list.filter((m) => m.role !== 'system');
-        let lastAssistantIdx = -1;
-        for (let i = nonSystemList.length - 1; i >= 0; i -= 1) {
-          if (nonSystemList[i].role === 'assistant') {
-            lastAssistantIdx = i;
-            break;
-          }
-        }
-        if (lastAssistantIdx >= 0 && lastAssistantIdx < nonSystemList.length - 1) {
-          return nonSystemList.slice(lastAssistantIdx + 1);
-        }
-        return nonSystemList.length > 0 ? [nonSystemList[nonSystemList.length - 1]] : [];
-      };
-      let deltaMessages: readonly Record<string, unknown>[] = [];
-      if (state.accountReplay) {
-        const nonSystem = messages.filter(m => m.role !== 'system');
-        const priorText = accountHistory(nonSystem.slice(0, -1), state.cursor, state.replayUsage);
-        if (priorText) blocks.push({type:'text', text:'[先前对话历史]\n' + priorText});
-        deltaMessages = nonSystem.slice(-1);
-      } else if (state.lastSentMessageId) {
-        let lastIdx = -1;
-        for (let i = messages.length - 1; i >= 0; i -= 1) {
-          if (messages[i]?.id === state.lastSentMessageId) {
-            lastIdx = i;
-            break;
-          }
-        }
-        deltaMessages = lastIdx >= 0
-          ? messages.slice(lastIdx + 1).filter((m) => m.role !== 'system' && m.role !== 'assistant')
-          : trailingUnsentMessages(messages);
-      } else if (state.lastSentMessageCount > 0 && state.lastSentMessageCount < messages.length) {
-        deltaMessages = messages.slice(state.lastSentMessageCount).filter((m) => m.role !== 'system' && m.role !== 'assistant');
-      } else {
-        deltaMessages = trailingUnsentMessages(messages);
-      }
-      for (const msg of deltaMessages) {
-        const converted = await convertMessagePartsToBlocks(msg.content, conn, agentConfig.displayName, state, options.signal, isTurnDead);
-        assertCurrent();
-        blocks.push(...converted);
-      }
+    const firstId = await stepInputId(asObject(dshAgent)?.session, state.leadAfterSeq);
+    assertCurrent();
+    const { history, current } = leadTurnInput(messages, state, catalog, firstId);
+    if (history) blocks.push({ type: 'text', text: '[先前对话历史]\n' + history });
+    for (const message of current) {
+      const converted = await convertMessagePartsToBlocks(message.content, conn, agentConfig.displayName, state, options.signal, isTurnDead);
+      assertCurrent();
+      blocks.push(...converted);
     }
 
     if (blocks.length === 0) {
@@ -3184,7 +3132,6 @@ export function createAcpLeadService(deps: AcpLeadServiceDeps) {
             state.needsReconnectReminder = false;
             state.lastSyncedSystemHash = syncSnapshot.systemHash;
             state.lastSyncedTeamEnabled = syncSnapshot.teamEnabled;
-            state.lastSentMessageCount = options.messages.length + steeredMessageIds.size;
             const lastMsg = options.messages.at(-1);
             state.lastSentMessageId = lastNativeSteerId ?? (typeof lastMsg?.id === 'string' && lastMsg.id ? lastMsg.id : null);
             if (state.codexSlot) {

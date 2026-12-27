@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { additionBody, sdkSource } from './ptc-plus-sdk.js';
+import { PTC_SDK_SECTION_HEADER, additionBody, sdkSource } from './ptc-plus-sdk.js';
 import type { Context } from '@deepseek-ai/cordis';
 import { asObject } from './acp-shared.js';
 import type { AcpUsageInfo } from './acp-types.js';
@@ -12,17 +12,15 @@ import {
   isDisclosureOmittedLine,
   isDisclosureServerLine,
 } from './mcp-disclosure.js';
+import {
+  cutSpan,
+  isLineBoundaryStart,
+  stripCuaPtcResiduals,
+  stripOfficialPtcSdkSections,
+} from './acp-lead-sdk.js';
 
 const PTC_ONLY_INSTRUCTION_TEXT =
   '`run_code` is the only tool you can call directly — a tool call naming any other tool fails. Reach every tool the SDK declares below from inside the program.';
-const PTC_SDK_SECTION_HEADER = '## Writing code for run_code';
-const PTC_SDK_SECTION_MARKER = '`run_code` takes two required arguments:';
-const CUA_PERSISTENT_PTC_GUIDANCE =
-  'In persistent PTC, use the host-provided bridge initialization once and retain the returned objects; cua comes from that bridge and is not a preinstalled global. Use void await for observations that emit, and never stringify screenshot image bytes.';
-const CUA_PERSISTENT_PTC_A11Y_TAIL =
-  ' In persistent PTC, capture a large tree with const tree = await win.getAccessibilityTree({ emit: false }). Filter its lines in memory, or save it with await tools.write({ file_path: path, content: tree }) to a new workspace file. Search its contents with tools.grep({ path, pattern }) and use tools.read around a matching line. Print only the matches you need. Use element ids from the file only while that observation is current.';
-const CUA_SEND_KEY_EVENT_PREFIX = "- sendKeyEvent(key: string, direction: 'down' | 'up')";
-const CUA_PERSISTENT_PTC_INIT_HEADER = 'Persistent PTC initialization:';
 const ACP_LEAD_MAX_TRANSCRIPT_REPLAY_CHARS = 48_000;
 
 export interface AcpBridgeToolDigestItem {
@@ -45,6 +43,20 @@ export interface AcpBridgeCatalogSnapshot {
   readonly hostTools: readonly AcpBridgeToolDigestItem[];
   readonly downstreamServers: readonly AcpBridgeDownstreamDigestItem[];
   readonly activeNames: ReadonlySet<string>;
+}
+
+// DSH also uses ptc-mode for deferred tool results. Only the complete, single-block
+// environment notice belongs to a particular program. User quotes are ordinary input.
+const PTC_RESET = /^<system-reminder>\nThis session has a fresh persistent PTC environment for `(run_code|cua_run_code)`\. Recreate variables and object handles before using them\. Check files and completed external actions before repeating work\.(?: The parent session has its own environment\.)?\n<\/system-reminder>$/u;
+
+export function isUnavailablePtcReset(message: Record<string, unknown>, catalog: AcpBridgeCatalogSnapshot): boolean {
+  if (message.role !== 'user' || asObject(message.source)?.kind !== 'ptc-mode') return false;
+  const parts = message.content;
+  if (!Array.isArray(parts) || parts.length !== 1) return false;
+  const part = asObject(parts[0]);
+  if (part?.type !== 'text' || typeof part.text !== 'string') return false;
+  const notice = PTC_RESET.exec(part.text);
+  return !!notice && (!catalog.bridgeConnected || !catalog.activeNames.has(notice[1]));
 }
 
 // Titles are external metadata. Never infer one from a prompt, inherited title, or cwd.
@@ -99,43 +111,6 @@ const NATIVE_ONLY_LINES = new Set([
   'Use the grep tool — not shell grep or rg — to search file contents.',
   'Use the grep tool — not shell grep or rg — to search file contents. Use read on a matched file when you need surrounding context.',
 ]);
-
-function isLineBoundaryStart(text: string, idx: number): boolean {
-  return idx === 0 || text[idx - 1] === '\n';
-}
-
-function cutSpan(text: string, start: number, end: number): { readonly text: string; readonly nextIndex: number } {
-  let s = start;
-  while (s > 0 && text[s - 1] === '\n') {
-    if (s >= 2 && text[s - 2] === '\n') s -= 1;
-    else break;
-  }
-  let e = end;
-  while (e < text.length && text[e] === '\n') e += 1;
-  const before = text.slice(0, s);
-  const after = text.slice(e);
-  if (!before) return { text: after, nextIndex: 0 };
-  if (!after) return { text: before, nextIndex: before.length };
-  const trimmedBefore = before.replace(/\n+$/u, '');
-  return {
-    text: `${trimmedBefore}\n\n${after.replace(/^\n+/u, '')}`,
-    nextIndex: trimmedBefore.length + 2,
-  };
-}
-
-function findClosingCodeFence(text: string, fromIdx: number): number {
-  let cursor = fromIdx;
-  while (cursor < text.length) {
-    const idx = text.indexOf('\n```', cursor);
-    if (idx === -1) return -1;
-    const after = idx + 4;
-    if (after === text.length || text[after] === '\n') {
-      return idx;
-    }
-    cursor = after;
-  }
-  return -1;
-}
 
 function stripDisclosureBlocks(rawSystem: string, purposes?: Map<string, string>): string {
   let text = rawSystem.replaceAll('\r\n', '\n');
@@ -213,9 +188,10 @@ export function extractDisclosedMcpPurposes(rawSystem: string): Map<string, stri
 }
 
 /**
- * Remove DSH native `tools:ptc-only`, `tools:sdk` (TypeScript and Python), CUA persistent-PTC
- * `run_code` residuals, and progressive `# 按需加载的 MCP 服务器` prompt blocks before
- * forwarding system context to Lead ACP assistants.
+ * Remove DSH native `tools:ptc-only`, `tools:sdk` (the rc.4/rc.5 aggregate table, the
+ * 0.4.0-alpha.2 per-tool fences, and the Python projection), CUA persistent-PTC `run_code`
+ * residuals, and progressive `# 按需加载的 MCP 服务器` prompt blocks before forwarding system
+ * context to Lead ACP assistants.
  * Uses linear index scanning (zero backtracking regexes) so user instructions remain intact.
  */
 export function stripOfficialPtcAndDisclosureFromSystemPrompt(rawSystem: string, purposes?: Map<string, string>): string {
@@ -226,119 +202,8 @@ export function stripOfficialPtcAndDisclosureFromSystemPrompt(rawSystem: string,
   if (text.includes(PTC_ONLY_INSTRUCTION_TEXT)) {
     text = text.replaceAll(PTC_ONLY_INSTRUCTION_TEXT, '');
   }
-  if (text.includes(CUA_PERSISTENT_PTC_GUIDANCE)) {
-    text = text.replaceAll(CUA_PERSISTENT_PTC_GUIDANCE, '');
-  }
-  if (text.includes(CUA_PERSISTENT_PTC_A11Y_TAIL)) {
-    text = text.replaceAll(CUA_PERSISTENT_PTC_A11Y_TAIL, '');
-  }
-
-  // Strip `## Writing code for run_code` + `run_code` TS or Python SDK block.
-  let sdkSearch = 0;
-  while (sdkSearch < text.length) {
-    const headerIdx = text.indexOf(PTC_SDK_SECTION_HEADER, sdkSearch);
-    if (headerIdx === -1) break;
-    if (!isLineBoundaryStart(text, headerIdx)) {
-      sdkSearch = headerIdx + PTC_SDK_SECTION_HEADER.length;
-      continue;
-    }
-    const headerNl = text.indexOf('\n', headerIdx);
-    if (headerNl === -1) break;
-    const markerIdx = text.indexOf(PTC_SDK_SECTION_MARKER, headerNl);
-    if (markerIdx === -1 || markerIdx - headerNl > 16) {
-      sdkSearch = headerNl + 1;
-      continue;
-    }
-    const tsIdx = text.indexOf('\n```ts\n', markerIdx);
-    const pyIdx = text.indexOf('\n```python\n', markerIdx);
-    let fenceOpenIdx = -1;
-    let fenceKind: 'ts' | 'python' | null = null;
-    if (tsIdx !== -1 && (pyIdx === -1 || tsIdx < pyIdx)) {
-      fenceOpenIdx = tsIdx + 1;
-      fenceKind = 'ts';
-    } else if (pyIdx !== -1) {
-      fenceOpenIdx = pyIdx + 1;
-      fenceKind = 'python';
-    }
-    if (fenceOpenIdx === -1 || !fenceKind) {
-      sdkSearch = markerIdx + PTC_SDK_SECTION_MARKER.length;
-      continue;
-    }
-    const fenceBodyStart = text.indexOf('\n', fenceOpenIdx) + 1;
-    const sdkTailMarker = fenceKind === 'ts' ? 'declare const tools:' : 'tools: Tools';
-    const sdkTailIdx = text.indexOf(sdkTailMarker, fenceBodyStart);
-    if (sdkTailIdx === -1) {
-      const nextFence = findClosingCodeFence(text, fenceBodyStart);
-      sdkSearch = nextFence === -1 ? fenceBodyStart : nextFence + 4;
-      continue;
-    }
-    const closeMarkerIdx = findClosingCodeFence(text, sdkTailIdx);
-    if (closeMarkerIdx === -1) {
-      sdkSearch = sdkTailIdx + sdkTailMarker.length;
-      continue;
-    }
-    const afterFence = closeMarkerIdx + 4;
-    const cutEnd = afterFence < text.length && text[afterFence] === '\n' ? afterFence + 1 : afterFence;
-    const cut = cutSpan(text, headerIdx, cutEnd);
-    text = cut.text;
-    sdkSearch = cut.nextIndex;
-  }
-
-  // Strip CUA `Persistent PTC initialization:` + fenced `connectCua(...)` block.
-  let cuaInitSearch = 0;
-  while (cuaInitSearch < text.length) {
-    const headerIdx = text.indexOf(CUA_PERSISTENT_PTC_INIT_HEADER, cuaInitSearch);
-    if (headerIdx === -1) break;
-    if (!isLineBoundaryStart(text, headerIdx)) {
-      cuaInitSearch = headerIdx + CUA_PERSISTENT_PTC_INIT_HEADER.length;
-      continue;
-    }
-    const headerNl = text.indexOf('\n', headerIdx);
-    if (headerNl === -1) break;
-    const tsIdx = text.indexOf('\n```ts\n', headerIdx);
-    if (tsIdx === -1 || tsIdx - headerNl > 16) {
-      cuaInitSearch = headerNl + 1;
-      continue;
-    }
-    const fenceBodyStart = tsIdx + '\n```ts\n'.length;
-    const closeMarkerIdx = findClosingCodeFence(text, fenceBodyStart);
-    if (closeMarkerIdx === -1) {
-      cuaInitSearch = fenceBodyStart;
-      continue;
-    }
-    const fenceBody = text.slice(fenceBodyStart, closeMarkerIdx);
-    if (!fenceBody.includes('connectCua(')) {
-      cuaInitSearch = closeMarkerIdx + 4;
-      continue;
-    }
-    const afterFence = closeMarkerIdx + 4;
-    const cutEnd = afterFence < text.length && text[afterFence] === '\n' ? afterFence + 1 : afterFence;
-    const cut = cutSpan(text, headerIdx, cutEnd);
-    text = cut.text;
-    cuaInitSearch = cut.nextIndex;
-  }
-
-  // Strip macOS CUA `sendKeyEvent` bullet line that requires an active `run_code` execution.
-  let sendKeySearch = 0;
-  while (sendKeySearch < text.length) {
-    const lineIdx = text.indexOf(CUA_SEND_KEY_EVENT_PREFIX, sendKeySearch);
-    if (lineIdx === -1) break;
-    if (!isLineBoundaryStart(text, lineIdx)) {
-      sendKeySearch = lineIdx + CUA_SEND_KEY_EVENT_PREFIX.length;
-      continue;
-    }
-    const lineNl = text.indexOf('\n', lineIdx);
-    const lineEnd = lineNl === -1 ? text.length : lineNl;
-    const lineText = text.slice(lineIdx, lineEnd);
-    if (!lineText.includes('run_code')) {
-      sendKeySearch = lineEnd + 1;
-      continue;
-    }
-    const removeEnd = lineNl === -1 ? text.length : lineNl + 1;
-    const removeStart = lineNl === -1 && lineIdx > 0 && text[lineIdx - 1] === '\n' ? lineIdx - 1 : lineIdx;
-    text = text.slice(0, removeStart) + text.slice(removeEnd);
-    sendKeySearch = removeStart;
-  }
+  text = stripCuaPtcResiduals(text);
+  text = stripOfficialPtcSdkSections(text);
 
   return text.replace(/\n{3,}/gu, '\n\n').trim();
 }

@@ -1140,7 +1140,10 @@ export function attachPtcSdkDedup(
       options.onObserved?.({ ...stats, lastRunAt:new Date().toISOString(), ...(verbatim && outcome.status==='deduped' ? {
         status:'unchanged' as const, finalChars:text.length, savedChars:0, hoistedTypes:0, factoredUnions:0,
       } : {}) });
-      if (stable && state && state.sdk?.text!==text && captured && captured===target.text && outcome.status!=='skipped' && useBatches) {
+      // The per-tool renderer does not shrink, so a skipped dedup is not a reason to
+      // drop additive batches: extendSdk proves the committed base and every part byte
+      // for byte before it substitutes anything.
+      if (stable && state && state.sdk?.text!==text && captured && captured===target.text && useBatches) {
         const projected=extendSdk(captured,{...target,text},state,parts,compact,occupied);
         if (projected) {
           const active=new Set(projected.map(s=>s.name));

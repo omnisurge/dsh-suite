@@ -8,6 +8,7 @@
  */
 export const MODEL_SLOT = 'conversation.input.model'
 export const MODEL_LABEL_SLOT = 'conversation.input.model.label'
+export const MODEL_TEAM_ICON_SLOT = 'conversation.input.model.teamIcon'
 export const MODEL_OPTIONS_SLOT = 'conversation.input.model.options'
 export const MODEL_PANE_SLOT = 'conversation.input.model.pane'
 

@@ -29,7 +29,7 @@ interface FrameHeightState {
   clamped: 'limit' | 'feedback' | null;
   blockedHeight: number;
   grows: number;
-  probeOverflow: number;
+  probe: { overflow: number; step: 'partial' | 'full' } | null;
 }
 
 interface VariantAlert {
@@ -1940,7 +1940,7 @@ export function mountOmniDesignApp(rootEl: HTMLElement): void {
           clamped: null,
           blockedHeight: 0,
           grows: 0,
-          probeOverflow: 0,
+          probe: null,
         };
         frameHeightStates.set(vid, st);
         if (variantAlerts.get(vid)?.kind === 'warn') {
@@ -1949,25 +1949,27 @@ export function mountOmniDesignApp(rootEl: HTMLElement): void {
         syncVariantCardAlert(vid);
       }
 
-      // A feedback loop retains the same positive overflow when we apply only
-      // part of the requested growth. A normal animation continues independently.
+      // A slowing animation can match the partial step by chance. A viewport
+      // loop keeps the same overflow after both the partial and the full step.
       const overflow = targetPx - st.lastAppliedPx;
       const previous = st.clamped;
       const followsFrame = msg.frameHeight === st.lastAppliedPx && overflow > 0;
-      const feedback = followsFrame && st.probeOverflow === overflow;
-      st.probeOverflow = 0;
+      const matched = followsFrame && st.probe?.overflow === overflow ? st.probe.step : null;
+      st.probe = null;
       st.grows = followsFrame ? st.grows + 1 : 0;
       let next = targetPx;
       if (targetPx > MAX_FRAME_HEIGHT) {
         st.clamped = 'limit';
         next = MAX_FRAME_HEIGHT;
-      } else if (feedback || (previous === 'feedback' && targetPx === st.blockedHeight)) {
+      } else if (matched === 'full' || (previous === 'feedback' && targetPx === st.blockedHeight)) {
         st.clamped = 'feedback';
         next = st.lastAppliedPx;
       } else {
         st.clamped = null;
-        if (st.grows >= 5) {
-          st.probeOverflow = overflow;
+        if (matched === 'partial') {
+          st.probe = { overflow, step: 'full' };
+        } else if (st.grows >= 5) {
+          st.probe = { overflow, step: 'partial' };
           next = overflow === 1 ? Math.min(MAX_FRAME_HEIGHT, targetPx + 1) : st.lastAppliedPx + Math.floor(overflow / 2);
           st.grows = 0;
         }

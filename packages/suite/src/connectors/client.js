@@ -7,6 +7,11 @@
  * - Acquires `connectors.custom` at priority -10 ONLY while `watchServers` reports `available: true`.
  * - Immediately releases the seat when `available: false`, when `remote.connectors` disappears, or on dispose,
  *   restoring the official `CustomServersSection` without reload.
+ * - rc.5 passes `view` + `setView`; 0.4.0-alpha.2 passes one server `view` + `clearSelection` (no `setView`),
+ *   so the same section keeps its detail page and lets the official page own the list.
+ * - 0.4.0-alpha.2 also exposes `pluginSections` + `plugins.section.detail`: while the official connectors are
+ *   available the Suite registers one extra section (`omnisurge-connectors`, order 1) whose single `catalog`
+ *   entry renders the templates and the services the official list does not show.
  */
 import * as React from 'react';
 import {ActionGroup,Badge,Banner,Button,Card,Checkbox,Dialog,EmptyState,ListRow,Skeleton,Switch,injectStyles,showToast} from '@omnisurge/dsh-ui';
@@ -21,6 +26,8 @@ import {ConnectorDetailView} from './detail-view.js';
 export const CONNECTORS_LOCALE_NS='omnisurge.suite.connectors';
 export const CONNECTORS_CUSTOM_SLOT='connectors.custom';
 export const CONNECTORS_SLOT_PRIORITY=-10;
+/** alpha.2's own Installed-plugins section: both the section id and the `plugins.section.detail` key. */
+export const CONNECTORS_CATALOG_SECTION_ID='omnisurge-connectors';
 
 const h=React.createElement;
 const STREAM_BACKOFF_MS=[250,500,1000,2000];
@@ -134,6 +141,8 @@ export function applyConnectorsClient(rootCtx){
   };
 
   const releaseSeat=()=>{
+    officialAvailable=false;
+    syncCatalogEntry();
     const current=seatDisposer;
     if(!current)return;
     seatDisposer=null;
@@ -147,7 +156,9 @@ export function applyConnectorsClient(rootCtx){
 
   const refreshSuiteState=async(force=false)=>{
     const remote=suiteRemote;
-    if(disposed||!remote||(!force&&(!seatDisposer||mountedCount===0)))return;
+    // The alpha.2 catalog section mounts without the `connectors.custom` seat, so our own mounted UI is the
+    // condition; nothing reads while no page is shown, so no read runs resident.
+    if(disposed||!remote||(!force&&mountedCount===0))return;
     const seq=++suiteRefreshSeq;
     const settled=await Promise.allSettled([
       typeof remote.listMcpServers==='function'
@@ -246,7 +257,9 @@ export function applyConnectorsClient(rootCtx){
               officialServers:Array.isArray(list.servers)?list.servers:[],
               officialError:null,
             });
+            officialAvailable=true;
             acquireSeat();
+            syncCatalogEntry();
             void refreshSuiteState();
           }else{
             publish({
@@ -484,6 +497,98 @@ export function applyConnectorsClient(rootCtx){
     ?rootCtx.locale.register(CONNECTORS_LOCALE_NS,{en,zh})
     :null;
 
+  // alpha.2 splits Connectors into an official list plus a one-entry detail pane, and lets another plugin add
+  // its own workspace section. Register exactly one Suite section ("Suite connectors" -> one "catalog" entry)
+  // only when that API exists AND the official connectors are available; rc.5 has neither, so nothing changes
+  // there. The source is locale-reactive and holds no remote read; the section itself is released on exit, on
+  // availability loss, and on dispose.
+  let officialAvailable=false;
+  let catalogHostScope=null;
+  let catalogSlotDeclared=false;
+  let catalogDetailSeat=null;
+  let catalogSectionDisposer=null;
+  let catalogSnapshotLocale=null;
+  let catalogSnapshot=null;
+  const disposeHandle=handle=>{
+    try{
+      if(typeof handle==='function')handle();
+      else handle?.dispose?.();
+    }catch(error){
+      console.error('[suite] connectors catalog dispose failed: '+String(error?.message??error));
+    }
+  };
+  const catalogSectionSource={
+    getSnapshot(){
+      const lang=activeLocaleOf(rootCtx);
+      if(catalogSnapshot===null||catalogSnapshotLocale!==lang){
+        const t=makeTranslator(rootCtx,lang);
+        catalogSnapshotLocale=lang;
+        catalogSnapshot=Object.freeze({
+          label:t('catalogSectionTitle'),
+          entries:Object.freeze([Object.freeze({id:'catalog',label:t('catalogEntryTitle')})]),
+        });
+      }
+      return catalogSnapshot;
+    },
+    subscribe(listener){
+      const off=typeof rootCtx.locale?.subscribe==='function'?rootCtx.locale.subscribe(listener):null;
+      return ()=>{if(typeof off==='function')off();};
+    },
+  };
+  const syncCatalogEntry=()=>{
+    const want=!disposed&&Boolean(catalogHostScope&&catalogSlotDeclared&&officialAvailable);
+    if(want){
+      if(catalogDetailSeat===null){
+        try{
+          catalogDetailSeat=rootCtx.slots.register({
+            name:'plugins.section.detail',key:CONNECTORS_CATALOG_SECTION_ID,locale:CONNECTORS_LOCALE_NS,
+          },CatalogSectionDetail);
+        }catch(error){
+          console.error('[suite] connectors catalog detail registration failed: '+String(error?.message??error));
+          return;
+        }
+      }
+      if(catalogSectionDisposer===null){
+        try{
+          catalogSectionDisposer=catalogHostScope.pluginSections.register({
+            id:CONNECTORS_CATALOG_SECTION_ID,order:1,source:catalogSectionSource,
+          });
+        }catch(error){
+          console.error('[suite] connectors catalog section registration failed: '+String(error?.message??error));
+          disposeHandle(catalogDetailSeat);
+          catalogDetailSeat=null;
+        }
+      }
+      return;
+    }
+    if(catalogSectionDisposer!==null){
+      disposeHandle(catalogSectionDisposer);
+      catalogSectionDisposer=null;
+    }
+    if(catalogDetailSeat!==null){
+      disposeHandle(catalogDetailSeat);
+      catalogDetailSeat=null;
+    }
+  };
+  function CatalogSectionDetail(props){
+    const [view,setView]=React.useState({kind:'list'});
+    return h(UnifiedConnectorsSection,{view,setView,catalog:true,renderFactorySlot:props?.renderFactorySlot});
+  }
+  const catalogSectionsInject=rootCtx.inject(['pluginSections'],scope=>{
+    catalogHostScope=scope;
+    const detailInject=rootCtx.slots.inject('plugins.section.detail',()=>{
+      catalogSlotDeclared=true;
+      syncCatalogEntry();
+      return ()=>{catalogSlotDeclared=false;syncCatalogEntry();};
+    });
+    syncCatalogEntry();
+    return ()=>{
+      catalogHostScope=null;
+      syncCatalogEntry();
+      disposeHandle(detailInject);
+    };
+  });
+
   const connectorsInject=rootCtx.inject(['remote','remote.connectors'],scope=>{
     connectorsRemote=scope.remote.connectors??null;
     activeConnectorsScope=scope;
@@ -537,7 +642,16 @@ export function applyConnectorsClient(rootCtx){
     const activeLang=React.useSyncExternalStore(subscribeLocale,getLocaleSnapshot,getLocaleSnapshot);
     const view=props?.view??{kind:'list'};
     const setView=typeof props?.setView==='function'?props.setView:()=>{};
+    // alpha.2's `connectors.custom` is the section detail pane: one server view, and `clearSelection` replaces
+    // the retired `setView`. Closing the detail must ask the official page to clear its selection.
+    const clearSelection=typeof props?.clearSelection==='function'?props.clearSelection:null;
+    const closeDetail=()=>{
+      publish({pendingTemplateId:null});
+      if(clearSelection){clearSelection();return;}
+      setView({kind:'list'});
+    };
     const renderFactorySlot=props?.renderFactorySlot;
+    const catalog=props?.catalog===true;
     const t=React.useMemo(()=>makeTranslator(rootCtx,activeLang),[activeLang]);
 
     const [togglingId,setTogglingId]=React.useState(null);
@@ -709,7 +823,7 @@ export function applyConnectorsClient(rootCtx){
           templateRevision:snap.templateRevision,
           purposesSnapshot:snap.purposesSnapshot,
           renderFactorySlot,
-          onBack:()=>{publish({pendingTemplateId:null});setView({kind:'list'});},
+          onBack:closeDetail,
           onReload:reloadOfficialStream,
           onRefreshSuite:()=>refreshSuiteState(true),
           onCommitOfficialSave:commitOfficialSave,
@@ -783,12 +897,14 @@ export function applyConnectorsClient(rootCtx){
       const copy=TEMPLATE_COPY[spec.id];
       const brand=copy?t(copy.titleKey):spec.id;
       const desc=copy?t(copy.descKey):spec.url;
-      if(instances.length===0){
+      const hasInstances=instances.length>0;
+      // In the split workspace each instance already has a row in its own list.
+      if(catalog||!hasInstances){
         thirdPartyRows.push(h(ListRow,{
           key:'tpl:'+spec.id,
           title:brand,
           description:desc,
-          badge:h(Badge,{tone:'muted'},t('statusNotConnected')),
+          badge:hasInstances?undefined:h(Badge,{tone:'muted'},t('statusNotConnected')),
           'data-testid':'connector-tpl-'+spec.id,
           'data-connector-section':'third-party',
           actions:h(ActionGroup,{align:'end'},
@@ -796,9 +912,9 @@ export function applyConnectorsClient(rootCtx){
               size:'sm',
               variant:'primary',
               disabled:!canCreateFromTemplate,
-              'data-testid':'connector-connect-'+spec.id,
+              'data-testid':(hasInstances?'connector-add-another-':'connector-connect-')+spec.id,
               onClick:()=>openTemplateCreate(spec.id),
-            },t('connect')),
+            },t(hasInstances?'addAnother':'connect')),
           ),
         }));
       }else{
@@ -818,12 +934,14 @@ export function applyConnectorsClient(rootCtx){
         });
       }
     }
-    for(const item of reconciled.retiredOrUnknownItems){
+    if(!catalog)for(const item of reconciled.retiredOrUnknownItems){
       thirdPartyRows.push(renderInstanceRow(item,{
         section:'third-party',
         showTemplateLifecycle:true,
       }));
     }
+    // The catalog lists only services the official Connectors list does not show; official rows stay official.
+    const otherItems=catalog?reconciled.allItems.filter(item=>item.owner!=='official'):[];
 
     return h('div',{className:'omni-ui-tokens omni-ui-cardList','data-testid':'suite-connectors-root'},
       snap.officialStatus==='error'?h(Banner,{tone:'err',role:'alert','data-testid':'connectors-load-error'},
@@ -849,30 +967,46 @@ export function applyConnectorsClient(rootCtx){
         description:t('thirdPartyDesc'),
         'data-testid':'connectors-third-party-card',
       },
-        snap.officialStatus==='loading'&&snap.officialServers.length===0
+        !catalog&&snap.officialStatus==='loading'&&snap.officialServers.length===0
           ?h(Skeleton,{lines:3})
           :h('ul',{className:'omni-ui-list omni-ui-list--flush'},thirdPartyRows),
       ),
-      h(Card,{
-        title:t('customTitle'),
-        description:t('customDesc'),
-        'data-testid':'connectors-custom-card',
-      },
-        snap.officialStatus==='loading'&&snap.officialServers.length===0
-          ?h(Skeleton,{lines:3})
-          :reconciled.customItems.length===0
-            ?h(EmptyState,{
-              title:t('customEmptyTitle'),
-              description:t('customEmptyDesc'),
-              'data-testid':'connectors-custom-empty',
-            })
-            :h('ul',{className:'omni-ui-list omni-ui-list--flush'},
-              reconciled.customItems.map(item=>renderInstanceRow(item,{
+      catalog
+        ?(otherItems.length>0
+          ?h(Card,{
+            title:t('otherConnectionsTitle'),
+            description:t('otherConnectionsDesc'),
+            'data-testid':'connectors-other-card',
+          },
+            h('ul',{className:'omni-ui-list omni-ui-list--flush'},
+              otherItems.map(item=>renderInstanceRow(item,{
                 section:'custom',
                 showSourceBadge:true,
+                showTemplateLifecycle:true,
               })),
             ),
-      ),
+          )
+          :null)
+        :h(Card,{
+          title:t('customTitle'),
+          description:t('customDesc'),
+          'data-testid':'connectors-custom-card',
+        },
+          snap.officialStatus==='loading'&&snap.officialServers.length===0
+            ?h(Skeleton,{lines:3})
+            :reconciled.customItems.length===0
+              ?h(EmptyState,{
+                title:t('customEmptyTitle'),
+                description:t('customEmptyDesc'),
+                'data-testid':'connectors-custom-empty',
+              })
+              :h('ul',{className:'omni-ui-list omni-ui-list--flush'},
+                reconciled.customItems.map(item=>renderInstanceRow(item,{
+                  section:'custom',
+                  showSourceBadge:true,
+                })),
+              ),
+        ),
       renderStdioDialog(),
     );
   }
@@ -881,6 +1015,8 @@ export function applyConnectorsClient(rootCtx){
     disposed=true;
     stopOfficialStream();
     releaseSeat();
+    if(typeof catalogSectionsInject==='function')catalogSectionsInject();
+    else catalogSectionsInject?.dispose?.();
     if(typeof connectorsInject==='function')connectorsInject();
     else connectorsInject?.dispose?.();
     if(typeof mcpManagerInject==='function')mcpManagerInject();

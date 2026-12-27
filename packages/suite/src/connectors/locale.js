@@ -23,6 +23,10 @@ export const en = {
   // Section headers
   thirdPartyTitle: 'Third-party connectors',
   thirdPartyDesc: 'Connect curated external MCP services with prefilled endpoints and setup guides.',
+  catalogSectionTitle: 'Suite connectors',
+  catalogEntryTitle: 'Templates and other connections',
+  otherConnectionsTitle: 'Other connections',
+  otherConnectionsDesc: "Connections that aren't in the DSH connectors list appear here.",
   customTitle: 'Custom MCP',
   customDesc: 'Self-configured, imported, or advanced MCP servers managed in one place.',
   customEmptyTitle: 'No custom MCP servers yet',
@@ -238,6 +242,10 @@ export const zh = {
   // Section headers
   thirdPartyTitle: '第三方连接器',
   thirdPartyDesc: '精选外部 MCP 连接器，预填官方服务地址与配置指引，填入令牌即可连接。',
+  catalogSectionTitle: 'Suite 连接器',
+  catalogEntryTitle: '模板与其他连接',
+  otherConnectionsTitle: '其他连接',
+  otherConnectionsDesc: '这里显示未在 DSH 连接器列表中列出的连接。',
   customTitle: '自定义 MCP',
   customDesc: '统一管理自行配置、外部导入及其他扩展来源的 MCP 服务器。',
   customEmptyTitle: '还没有自定义 MCP 服务器',

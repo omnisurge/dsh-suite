@@ -1,5 +1,5 @@
 import { injectStyles, registerSettingsPluginCard, showConfirm, showToast } from '@omnisurge/dsh-ui';
-import { ACP_HANDOFF_NODE_KIND, ACP_LEAD_PROVIDER, ACP_PLUGIN_RECORD_END, ACP_SETTINGS_CARD_ID, ACP_SETTINGS_ORDER, resolveAcpReasoningControl } from '../acp-types.js';
+import { ACP_HANDOFF_NODE_KIND, ACP_LEAD_PROVIDER, ACP_PLUGIN_RECORD_END, ACP_SETTINGS_CARD_ID, ACP_SETTINGS_ORDER, isAcpReasoningBooleanOption, isAcpReasoningSelectOption, resolveAcpReasoningControl } from '../acp-types.js';
 import { resolveEffectiveAcpTaskCard } from '../appearance-types.js';
 import { EFFORT_SEAT_SERVICE } from '../effort-slider/shared.js';
 import { fillTemplate } from '../shared/client-copy.js';
@@ -22,6 +22,17 @@ import { ACP_LOCALE_NS, en, zh } from './locale.js';
 import { AcpSettingsCard } from './settings-card.js';
 import { createAcpQuotaFeed } from './account.js';
 import { AcpTaskCardNode } from './task-card-node.js';
+
+// A restored selection is a caption, not a list of available choices. In particular the
+// provider-wide model directory also contains IDs retained for *other* DSH sessions.
+function retainedEffort(lead, current) {
+  const config = lead.configOptions ?? {};
+  for (const [id, value] of Object.entries(config)) {
+    if (typeof value === 'string' && value.trim() && isAcpReasoningSelectOption({ id, type: 'select' })) return value;
+    if (typeof value === 'boolean' && isAcpReasoningBooleanOption({ id, type: 'boolean' })) return value ? 'on' : 'off';
+  }
+  return current.reasoningEffort;
+}
 
 export function createAcpLiveStore(readEvents) {
   const { match } = createAcpConversationDefinition();
@@ -682,23 +693,15 @@ export function applyAcpClient(ctx) {
           const snap = liveStore.getSnapshot();
           if (!snap.remoteReady) return null;
           const lead = sessionId ? snap.leadBySessionId.get(String(sessionId)) : undefined;
-          const resolvedAgentId = (lead?.active && lead.agentId) ? lead.agentId : (current?.model || '');
-          const catalogMatch = resolvedAgentId
-            ? snap.catalogAgents.find((a) => a && a.id === resolvedAgentId)
-            : undefined;
-          const discovered = (
-            lead?.active &&
-            lead.agentId === resolvedAgentId &&
-            Array.isArray(lead.discoveredOptions) &&
-            lead.discoveredOptions.length > 0
-          )
-            ? lead.discoveredOptions
-            : (lead?.active && lead.codexSlot ? [] : Array.isArray(catalogMatch?.discoveredOptions) ? catalogMatch.discoveredOptions : []);
-          if (discovered.length === 0) return undefined;
-          const activeConfig = (lead?.active && lead.agentId === resolvedAgentId && lead.configOptions)
-            ? lead.configOptions
-            : (catalogMatch?.defaultConfigOptions ?? undefined);
-          const resolved = resolveAcpReasoningControl(discovered, activeConfig);
+          if (!lead?.active || lead.agentId !== current.model) return null;
+          if (!lead.discoveredOptions?.length) {
+            const id = retainedEffort(lead, current);
+            return id ? {
+              efforts: [{ id, name: id }], currentEffort: id, retainedOnly: true,
+              controlKey: 'retained', preferLocalizedLabels: true,
+            } : null;
+          }
+          const resolved = resolveAcpReasoningControl(lead.discoveredOptions, lead.configOptions);
           if (!resolved) return null;
           return {
             efforts: resolved.efforts,
@@ -729,7 +732,14 @@ export function applyAcpClient(ctx) {
           if (next.provider === ACP_LEAD_PROVIDER) {
             const sameAgent = current?.provider === ACP_LEAD_PROVIDER && current.model === next.model;
             if (sameAgent) {
-              if (next.reasoningEffort !== undefined && next.reasoningEffort !== current?.reasoningEffort) {
+              // Reselecting the same assistant can carry a directory default from another session.
+              // Only the active session's own choices are eligible for a write.
+              const lead = snap.leadBySessionId.get(String(sessionId));
+              const control = lead?.active && lead.agentId === next.model
+                ? resolveAcpReasoningControl(lead.discoveredOptions, lead.configOptions)
+                : null;
+              if (next.reasoningEffort !== undefined && next.reasoningEffort !== current?.reasoningEffort &&
+                  control?.efforts.some(tier => tier.id === next.reasoningEffort)) {
                 const effortRes = await setReasoningEffort({ sessionId, reasoningEffort: next.reasoningEffort });
                 return {
                   handled: true,

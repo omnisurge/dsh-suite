@@ -208,6 +208,7 @@ export const GROUP={
   'acp-context-pressure.ts':'host',
   'acp-lead-markdown.ts':'host',
   'acp-lead-prompt.ts':'host',
+  'acp-lead-sdk.ts':'host',
   'acp-lead-pool.ts':'host',
   'acp-tools.ts':'host',
   'mime-sniff.ts':'host',

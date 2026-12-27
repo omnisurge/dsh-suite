@@ -300,6 +300,8 @@ export interface EffortSeatSelection {
 
 export interface EffortSeatControlSnapshot {
   readonly efforts: readonly EffortLevel[];
+  /** A single saved value to display while the session's choices are unknown. Never selectable. */
+  readonly retainedOnly?: boolean;
   readonly currentEffort?: string;
   readonly defaultEffort?: string;
   readonly controlKey?: string;
@@ -317,7 +319,7 @@ export interface EffortControlProvider {
   readonly subscribe?: (listener: () => void) => () => void;
   /**
    * Tri-state control lookup:
-   * - `EffortSeatControlSnapshot`: authoritative live effort tiers (`efforts.length >= 2` shows slider; `< 2` hides).
+   * - `EffortSeatControlSnapshot`: live tiers (at least two), or a read-only retained selection.
    * - `null`: authoritative "no effort tiers for this session/model" (hides slider without falling back to catalog).
    * - `undefined`: provider has no live override yet; falls back to catalog tiers while keeping `commit` ownership.
    */

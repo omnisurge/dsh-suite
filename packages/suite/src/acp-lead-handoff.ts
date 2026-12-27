@@ -1,4 +1,6 @@
-import {computeFullSha256, formatTranscriptHistory} from './acp-lead-prompt.js';
+import {
+  computeFullSha256, formatTranscriptHistory, isUnavailablePtcReset, type AcpBridgeCatalogSnapshot,
+} from './acp-lead-prompt.js';
 import type {AccountView, AcpConfigOptions, AcpContextUsage, AcpLeadSwitchAccountRequest, CodexSlot} from './acp-types.js';
 
 type Message = Record<string, unknown>;
@@ -71,8 +73,10 @@ export function historyCursor(messages: readonly Message[], steerId?: string): H
   if (last) return {count:prior.length, digest:digest(last)};
 }
 
-/** Only the switched thread uses this path. The live user message is sent separately. */
-export function accountHistory(messages: readonly Message[], cursor?: HistoryCursor, usage?: AcpContextUsage): string {
+/** Only the switched thread uses this path. Current inputs are sent separately. */
+export function accountHistory(
+  messages: readonly Message[], cursor?: HistoryCursor, usage?: AcpContextUsage, catalog?: AcpBridgeCatalogSnapshot,
+): string {
   const prior = messages.filter(visible);
   let start = 0;
   if (cursor) {
@@ -90,5 +94,79 @@ export function accountHistory(messages: readonly Message[], cursor?: HistoryCur
   // A character budget is an estimate. Reserve room for the current input, tools and response.
   // A fresh adapter has not reported its window yet: use the established replay bound.
   const budget = usage ? Math.max(0, Math.min(192_000, Math.floor((usage.size - usage.used) / 2))) : undefined;
-  return formatTranscriptHistory(prior.slice(start), budget);
+  // Resolve the cursor on the original sequence, even if it points at a suppressed notice.
+  const replay = prior.slice(start);
+  return formatTranscriptHistory(catalog ? replay.filter(m => !isUnavailablePtcReset(m, catalog)) : replay, budget);
+}
+
+interface LeadInputState {
+  readonly historySynced: boolean;
+  readonly lastSentMessageId: string | null;
+  readonly accountReplay?: boolean;
+  readonly cursor?: HistoryCursor;
+  readonly replayUsage?: AcpContextUsage;
+}
+
+// Stop can leave adjacent user inputs with no intervening assistant. Read only the open
+// step, ending at the captured request boundary (before any live steering messages).
+export async function stepInputId(session: unknown, lastSeq: number | undefined): Promise<string | undefined> {
+  const read = asRecord(session)?.readEvents;
+  if (typeof read !== 'function' || lastSeq === undefined) return;
+  let first: string | undefined;
+  for (let end = lastSeq + 1; end > 0;) {
+    const start = Math.max(0, end - 32);
+    const events: readonly Message[] = await read.call(session, start, end);
+    for (let i = events.length - 1; i >= 0; --i) {
+      const event = events[i];
+      if (event.type === 'step/start') return first;
+      if (event.type === 'step/end' || event.type === 'turn/start' || event.type === 'turn/end') return;
+      if (event.type !== 'user/message' || event.surfaceOp !== 'append') continue;
+      const id = asRecord(event.data)?.id;
+      first = typeof id === 'string' ? id : undefined;
+    }
+    end = start;
+  }
+}
+
+function liveInputStart(messages: readonly Message[], state: LeadInputState, firstId?: string): number {
+  if (firstId) {
+    const index = messages.findIndex(m => m.role === 'user' && m.id === firstId);
+    if (index >= 0) return index;
+  }
+  // Direct adapter calls can lack step events. Compaction may also replace the
+  // last committed ID and all replies with one user-role checkpoint.
+  if (state.historySynced && !state.accountReplay && state.lastSentMessageId) {
+    for (let i = messages.length - 1; i >= 0; --i) {
+      if (messages[i].id === state.lastSentMessageId) return i + 1;
+    }
+  }
+  let legacyStart: number | undefined;
+  let hasUser = false;
+  for (let i = messages.length - 1; i >= 0; --i) {
+    const message = messages[i];
+    if (message.role === 'assistant') return i + 1;
+    if (message.role !== 'user') continue;
+    const kind = asRecord(message.source)?.kind;
+    if (kind === 'compact-checkpoint') return i + 1;
+    if (kind === 'user') hasUser = true;
+    if (!kind) legacyStart ??= i;
+  }
+  // Old clients can supply an untagged transcript without any reply separator.
+  return hasUser ? 0 : legacyStart ?? 0;
+}
+
+export function leadTurnInput(
+  messages: readonly Message[], state: LeadInputState, catalog: AcpBridgeCatalogSnapshot, firstId?: string,
+) {
+  const start = liveInputStart(messages, state, firstId);
+  const forward = (m: Message) => m.role !== 'system' && !isUnavailablePtcReset(m, catalog);
+  const current = messages.slice(start).filter(m =>
+    (state.accountReplay ? m.role === 'user' : m.role !== 'assistant') && forward(m));
+  let history = '';
+  if (state.accountReplay) {
+    history = accountHistory(messages.slice(0, start), state.cursor, state.replayUsage, catalog);
+  } else if (!state.historySynced) {
+    history = formatTranscriptHistory(messages.slice(0, start).filter(forward));
+  }
+  return {history, current};
 }

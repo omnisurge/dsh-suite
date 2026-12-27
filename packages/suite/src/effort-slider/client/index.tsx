@@ -40,6 +40,7 @@ import {
   type EffortThumbSkin,
 } from '../shared.js'
 import { remoteSelectAccepted, tryDirectoryFor, unwrapCatalog, type CatalogGroup } from '../directory-bind.js'
+import { ACP_LEAD_PROVIDER } from '../../acp-types.js'
 import { injectStyles, showConfirm, showToast, Switch, Dialog, type ConfirmHandle } from '@omnisurge/dsh-ui'
 import { resolveEffectiveEffortTrack, type AppearanceThemeConfig, type AppearanceThemePatch, type AppearanceThemeUpdateResult } from '../../appearance-types.js'
 import { fillTemplate } from '../../shared/client-copy.js'
@@ -49,6 +50,7 @@ import type { SlotEntry, SlotHost } from './slot-host.js'
 import {
   isOfficialModelEntry,
   MODEL_LABEL_SLOT,
+  MODEL_TEAM_ICON_SLOT,
   MODEL_OPTIONS_SLOT,
   MODEL_PANE_SLOT,
   MODEL_SLOT,
@@ -375,13 +377,16 @@ function readSeatEffort(
   sessionId: SessionId | undefined,
   current: EffortSeatSelection | null | undefined,
 ): ResolvedSeatEffort {
+  // ACP's directory is a union across sessions. Without the session provider it
+  // can validate old selections, but cannot supply a label, choices or a write path.
+  const fallback = current?.provider === ACP_LEAD_PROVIDER ? null : undefined
   if (seatRegistry === undefined || sessionId === undefined || current === null || current === undefined) {
-    return { provider: null, control: undefined }
+    return { provider: null, control: fallback }
   }
   const sid = String(sessionId)
   const provider = seatRegistry.resolveEffortProvider(sid, current)
   if (provider === null) {
-    return { provider: null, control: undefined }
+    return { provider: null, control: fallback }
   }
   try {
     return {
@@ -389,7 +394,7 @@ function readSeatEffort(
       control: provider.getControl({ sessionId: sid, current }),
     }
   } catch {
-    return { provider, control: undefined }
+    return { provider, control: fallback }
   }
 }
 
@@ -416,6 +421,12 @@ function useSeatEffortControl(
     void seatRevision
     return readSeatEffort(seatRegistry, sessionId, current)
   }, [seatRevision, seatRegistry, sessionId, current?.provider, current?.model, current?.reasoningEffort])
+}
+
+function seatEffortCaption(control: EffortSeatControlSnapshot | null | undefined, t: EffortSliderTranslate) {
+  const id = control?.currentEffort
+  if (!control || !id) return undefined
+  return resolveEffortDisplayName(control.efforts.find(level => level.id === id), id, t, control.preferLocalizedLabels !== false)
 }
 
 function toastPluginError(t: EffortSliderTranslate, text: string): void {
@@ -689,14 +700,15 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked: externallyLo
     ),
     () => (continuousQuality === undefined || sessionId === undefined ? null : continuousQuality.snapshot(sessionId)),
   )
-  const locked = externallyLocked || continuousQualitySnapshot?.busy === true
-  const usingProviderSnapshot = seatEffort.provider !== null && seatEffort.control !== null && seatEffort.control !== undefined && seatEffort.control.efforts.length >= 2
-  const levels = seatEffort.provider !== null && seatEffort.control !== undefined
-    ? (seatEffort.control !== null && seatEffort.control.efforts.length >= 2 ? seatEffort.control.efforts : [])
+  const retainedOnly = seatEffort.control?.retainedOnly === true
+  const locked = externallyLocked || continuousQualitySnapshot?.busy === true || retainedOnly
+  const usingProviderSnapshot = seatEffort.control != null && (seatEffort.control.efforts.length >= 2 || retainedOnly)
+  const levels = seatEffort.control !== undefined
+    ? (usingProviderSnapshot ? seatEffort.control.efforts : [])
     : sliderLevels(directoryState)
   const preferLocalizedLabels = usingProviderSnapshot && seatEffort.control?.preferLocalizedLabels !== false
   const controlKey = buildSeatControlKey(seatEffort.provider, seatEffort.control)
-  const available = directoryState.current !== null && levels.length >= 2
+  const available = directoryState.current !== null && (levels.length >= 2 || (retainedOnly && levels.length === 1))
   const storeActiveEffort = usingProviderSnapshot
     ? (seatEffort.control.currentEffort ?? directoryState.current?.reasoningEffort)
     : directoryState.current?.reasoningEffort
@@ -958,7 +970,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked: externallyLo
           // switched the conversation to a different model while the directory request was in flight, that
           // index is not the new model's effort: restore the latest model's own level and do not select.
           const latestUsingProvider = latestSeat.provider !== null && latestSeat.control !== null && latestSeat.control !== undefined && latestSeat.control.efforts.length >= 2
-          const latestLevels = latestSeat.provider !== null && latestSeat.control !== undefined
+          const latestLevels = latestSeat.control !== undefined
             ? (latestUsingProvider ? latestSeat.control.efforts : [])
             : sliderLevels(latest)
           const latestIndex = Math.max(0, effectiveEffortIndex(
@@ -982,7 +994,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked: externallyLo
         }
         const freshSeat = readSeatEffort(seatRegistry, sessionId, models.current)
         const freshUsingProvider = freshSeat.provider !== null && freshSeat.control !== null && freshSeat.control !== undefined && freshSeat.control.efforts.length >= 2
-        const freshLevels = freshSeat.provider !== null && freshSeat.control !== undefined
+        const freshLevels = freshSeat.control !== undefined
           ? (freshUsingProvider ? freshSeat.control.efforts : [])
           : sliderLevels(fresh)
         const freshControlKey = buildSeatControlKey(freshSeat.provider, freshSeat.control)
@@ -1021,7 +1033,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked: externallyLo
         const settledUsingProvider = settledSeat.provider !== null && settledSeat.control !== null && settledSeat.control !== undefined && settledSeat.control.efforts.length >= 2
         const settledLevels = settledUsingProvider
           ? settledSeat.control.efforts
-          : (settledSeat.provider !== null && settledSeat.control === null ? [] : freshLevels)
+          : (settledSeat.control === null ? [] : freshLevels)
         const settledControlKey = buildSeatControlKey(settledSeat.provider, settledSeat.control)
         const observedEffort = settledUsingProvider
           ? (settledSeat.control.currentEffort ?? snapshot.current?.reasoningEffort)
@@ -1178,9 +1190,9 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked: externallyLo
   const count = levels.length
   const currentIndex = effortIndex(levels, shownEffort)
   const effortName = resolveEffortDisplayName(levels[currentIndex], shownEffort, tr, preferLocalizedLabels)
-  const isTop = currentIndex === count - 1
+  const isTop = !retainedOnly && currentIndex === count - 1
   const chibiPace = chibiPaceForEffort(levels, clampIndex(shownPreview, count))
-  const progress = shownPreview / (count - 1) * 100
+  const progress = retainedOnly ? 50 : shownPreview / (count - 1) * 100
   const style = { '--omnieff-progress': progress + '%' } as CSSProperties
   const title = error === null ? tr('effort.title', { name: effortName }) : tr('effort.titleError', { error })
 
@@ -1256,7 +1268,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked: externallyLo
               key={levels[index]?.id ?? index}
               className="omnieff-effort-tick"
               data-active={index <= currentIndex ? 'true' : undefined}
-              style={{left: `${count === 1 ? 0 : (index / (count - 1)) * 100}%`}}
+              style={{left: `${count === 1 ? 50 : (index / (count - 1)) * 100}%`}}
             />
           ))}
         </div>
@@ -1264,6 +1276,7 @@ function EffortSlider({ directory, sessionId, seatRegistry, locked: externallyLo
           ref={inputRef}
           className="omnieff-effort-input"
           type="range"
+          disabled={retainedOnly}
           min="0"
           max={count - 1}
           step="0.01"
@@ -1857,7 +1870,9 @@ function WorkModelRemoteSeat({
   const selectedGroup = current === undefined ? undefined : groups.find((group) => group.id === current.provider)
   const selectedModel = selectedGroup?.models.find((model) => model.id === current?.model)
   const modelLabel = selectedModel?.name ?? current?.model ?? tr('model.placeholder')
+  const seat = useSeatEffortControl(seatRegistry, sessionId, current ?? null)
   const effortLabel = (() => {
+    if (seat.control !== undefined) return seatEffortCaption(seat.control, tr) ?? null
     if (current?.reasoningEffort !== undefined) {
       const matched = selectedModel?.reasoning?.efforts?.find((level) => level.id === current.reasoningEffort)
       return matched?.name ?? levelName(current.reasoningEffort, tr)
@@ -2317,7 +2332,11 @@ function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost,
     () => original.getSnapshot(),
   )
   const hiddenModels = useModelFilterPredicate(modelFilter)
-  const strippedState = React.useMemo(() => stripReasoning(originalState), [originalState])
+  const seat = useSeatEffortControl(seatRegistry, sessionId, originalState.current)
+  const retainedEffort = seat.control === undefined
+    ? originalState.retainedEffort
+    : seatEffortCaption(seat.control, seatT ?? defaultEffortSliderTranslate)
+  const strippedState = React.useMemo(() => ({ ...stripReasoning(originalState), retainedEffort }), [originalState, retainedEffort])
   const filteredState = React.useMemo(() => filterModelDirectoryState(strippedState, hiddenModels), [strippedState, hiddenModels])
   useEffect(() => {
     modelFilter?.observe?.(originalState.groups)
@@ -2369,6 +2388,7 @@ function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost,
     [entry.locale, slotHost],
   )
   const labelEntries = useSlotEntries(slotHost, MODEL_LABEL_SLOT, true)
+  const teamIcons = useSlotEntries(entry.children?.[MODEL_TEAM_ICON_SLOT] ? slotHost : undefined, MODEL_TEAM_ICON_SLOT, true)
   const optionEntries = useSlotEntries(slotHost, MODEL_OPTIONS_SLOT, true)
   const paneEntries = useSlotEntries(entry.children?.[MODEL_PANE_SLOT] ? slotHost : undefined, MODEL_PANE_SLOT, true)
   const standard = React.useMemo<SlotStandardProps>(() => ({
@@ -2389,8 +2409,9 @@ function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost,
   const modelProj = (useProjection ?? fallbackProjection)('modelSelection')
   const effectiveHasHistory = Boolean(sessionHasHistory || summaryHasHistory || (modelProj && modelProj.lastUsed != null))
   const renderSlot = useCallback((key: string, owner?: Record<string, unknown>, opts?: RenderSlotOptions): ReactNode => {
-    if (key === MODEL_LABEL_SLOT || key === MODEL_PANE_SLOT) {
-      const entry = key === MODEL_LABEL_SLOT ? labelEntries[0] : paneEntries.find(item => item.options.key === opts?.entryKey)
+    if (key === MODEL_LABEL_SLOT || key === MODEL_TEAM_ICON_SLOT || key === MODEL_PANE_SLOT) {
+      const entry = key === MODEL_PANE_SLOT ? paneEntries.find(item => item.options.key === opts?.entryKey)
+        : key === MODEL_TEAM_ICON_SLOT ? teamIcons[0] : labelEntries[0]
       return entry === undefined
         ? (opts?.fallback ?? null)
         : renderSlotEntry(entry, sessionId, owner ?? {}, slotHost, standard)
@@ -2399,7 +2420,7 @@ function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost,
       return renderSlotEntries(optionEntries, sessionId, owner ?? {}, slotHost, standard)
     }
     return opts?.fallback ?? null
-  }, [labelEntries, optionEntries, paneEntries, sessionId, slotHost, standard])
+  }, [labelEntries, teamIcons, optionEntries, paneEntries, sessionId, slotHost, standard])
   const select = useCallback(async (selection: ModelSelection) => {
     const state = original.getSnapshot()
     const group = state.groups.find((candidate) => candidate.id === selection.provider)
@@ -2489,6 +2510,7 @@ function OfficialModelSeatBody({ entry, controller, sessionId, locked, slotHost,
     select,
     resolveText,
     t,
+    useProjection: standard.useProjection,
     useMobile,
     useDocumentPortal,
     renderSlot,
@@ -2634,11 +2656,12 @@ function FallbackWorkModelReady({ controller, openModelSettings, sessionId, lock
   const choice = currentModel(state)
   const seatEffort = useSeatEffortControl(seatRegistry, sessionId, state.current)
   const usingProviderSnapshot = seatEffort.provider !== null && seatEffort.control !== null && seatEffort.control !== undefined && seatEffort.control.efforts.length >= 2
-  const levels = seatEffort.provider !== null && seatEffort.control !== undefined
+  const levels = seatEffort.control !== undefined
     ? (usingProviderSnapshot ? seatEffort.control.efforts : [])
     : sliderLevels(state)
   const preferLocalizedLabels = usingProviderSnapshot && seatEffort.control?.preferLocalizedLabels !== false
   const effortName = (() => {
+    if (seatEffort.control?.retainedOnly) return seatEffortCaption(seatEffort.control, tr) ?? tr('effort.default')
     const activeEffort = usingProviderSnapshot ? (seatEffort.control.currentEffort ?? state.current?.reasoningEffort) : state.current?.reasoningEffort
     const defaultEffort = usingProviderSnapshot ? seatEffort.control.defaultEffort : choice?.reasoning?.defaultEffort
     const index = effectiveEffortIndex(levels, activeEffort, defaultEffort)
