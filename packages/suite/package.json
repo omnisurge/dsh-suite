@@ -1,7 +1,8 @@
 {
   "name": "@omnisurge/dsh-suite",
-  "version": "0.6.8",
+  "version": "0.6.9",
   "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "description": "面向 the agent harness 的扩展套件：联网搜索、手写识别、文档解析、Agent Teams 与环境。",
   "type": "module",
   "exports": {
@@ -44,6 +45,10 @@
     "./multimodal": {
       "types": "./lib/multimodal.d.ts",
       "default": "./lib/multimodal.js"
+    },
+    "./deliverable-actions": {
+      "types": "./lib/deliverable-actions.d.ts",
+      "default": "./lib/deliverable-actions.js"
     },
     "./effort-slider": {
       "types": "./lib/effort-slider.d.ts",
@@ -132,7 +137,14 @@
   },
   "files": [
     "ATTRIBUTION-effort-slider.md",
-    "components",
+    "DATA-TERMS.md",
+    "LICENSE",
+    "NOCLAUDE.md",
+    "NOTICE-MIT.txt",
+    "vendor/dsh-sdk/LICENSE",
+    "vendor/dsh-sdk/NOTICE",
+    "SERVICE-TERMS.md",
+    "components/manifest.json",
     "cordis.patch.yml",
     "lib/acp.d.ts",
     "lib/acp.js",
@@ -172,6 +184,8 @@
     "lib/acp-presets.js",
     "lib/acp-protocol.d.ts",
     "lib/acp-protocol.js",
+    "lib/acp-results.d.ts",
+    "lib/acp-results.js",
     "lib/acp-service.d.ts",
     "lib/acp-service.js",
     "lib/acp-shared.d.ts",
@@ -184,6 +198,8 @@
     "lib/acp-types.js",
     "lib/agent-teams.d.ts",
     "lib/agent-teams.js",
+    "lib/subagent-failure-notice.d.ts",
+    "lib/subagent-failure-notice.js",
     "lib/ambient.d.ts",
     "lib/ambient.js",
     "lib/appearance.d.ts",
@@ -234,10 +250,14 @@
     "lib/connector-templates.js",
     "lib/connector-templates-store.d.ts",
     "lib/connector-templates-store.js",
+    "lib/connector-tasks.d.ts",
+    "lib/connector-tasks.js",
     "lib/development.d.ts",
     "lib/development.js",
     "lib/dsh-home.d.ts",
     "lib/dsh-home.js",
+    "lib/deliverable-actions.d.ts",
+    "lib/deliverable-actions.js",
     "lib/effort-slider.d.ts",
     "lib/effort-slider.js",
     "lib/model-plus.d.ts",
@@ -266,6 +286,12 @@
     "lib/environment-notes.js",
     "lib/github-release.d.ts",
     "lib/github-release.js",
+    "lib/github-actions.d.ts",
+    "lib/github-actions.js",
+    "lib/github-cli.d.ts",
+    "lib/github-cli.js",
+    "lib/github-connection.d.ts",
+    "lib/github-connection.js",
     "lib/heal.d.ts",
     "lib/heal.js",
     "lib/host.d.ts",
@@ -387,7 +413,10 @@
     "lib/types.js",
     "lib/upgrade.d.ts",
     "lib/upgrade.js",
-    "locale",
+    "locale/detail.en.md",
+    "locale/detail.zh.md",
+    "locale/en.json",
+    "locale/zh.json",
     "README.md"
   ],
   "dsh": {
@@ -420,6 +449,10 @@
       },
       {
         "version": "0.4.0-rc.1",
+        "gateScope": "macOS arm64, isolated official desktop and package integration"
+      },
+      {
+        "version": "0.4.1-alpha.1",
         "gateScope": "macOS arm64, isolated official desktop and package integration"
       }
     ],

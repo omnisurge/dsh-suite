@@ -216,15 +216,16 @@ export function parseSums(text:string):Map<string,string>{
  * a downgrade, an unlisted archive, a foreign package or a differently pinned runtime is refused. */
 export class SuiteUpgrade {
  constructor(private readonly deps:UpgradeDeps,private readonly mode:()=>Promise<'release'|'source'>,private readonly logger:(message:string,detail:Record<string,unknown>)=>void){}
- private remoteProbe:ReleaseProbeOutcome|null=null;
+ private remoteProbe:(ReleaseProbeOutcome&{checkedRuntime:string})|null=null;
  private discoveryCache:DiscoveryCache|null=null;
  private channel(){
   const source=this.deps.source?.();
   const key=source?updateSourceKey(source):null;
-  if(this.remoteProbe?.sourceKey!==key)this.remoteProbe=null;
+  const runtime=this.deps.runtimeVersion?.()??'';
+  if(this.remoteProbe&&(this.remoteProbe.sourceKey!==key||this.remoteProbe.checkedRuntime!==runtime))this.remoteProbe=null;
   const github=(source?.kind??this.deps.sourceKind?.()??(this.deps.fetchRelease?'github':'local'))==='github';
   const directory=github?(this.deps.fetchedDirectory?.()??''):this.deps.releaseDirectory();
-  return {source,key,github,directory,probe:this.remoteProbe};
+  return {source,key,runtime,github,directory,probe:this.remoteProbe};
  }
  private async effectiveCurrentVersion():Promise<string|null>{
   try{return (await this.deps.currentManifest()).version;}
@@ -235,13 +236,14 @@ export class SuiteUpgrade {
  /** An explicit check refreshes metadata; status/receipts never start a request. */
  async check():Promise<UpgradeStatus>{
   if((await this.mode())!=='release')return this.statusCore(null);
-  const {github,directory}=this.channel();
+  const {github,directory,key,runtime}=this.channel();
   if(!github||!directory)return this.statusCore(null);
   const currentVersion=await this.effectiveCurrentVersion();
   if(currentVersion===null)return this.statusCore(null);
   if(this.deps.probeRelease){
-   const probe=await this.deps.probeRelease({currentVersion,runtimeVersion:this.deps.runtimeVersion?.()??''});
-   if(probe.sourceKey===this.channel().key)this.remoteProbe=probe;
+   const probe=await this.deps.probeRelease({currentVersion,runtimeVersion:runtime});
+   const active=this.channel();
+   if(probe.sourceKey===key&&active.key===key&&active.runtime===runtime)this.remoteProbe={...probe,checkedRuntime:runtime};
   }else if(this.deps.fetchRelease){
    const outcome=await this.deps.fetchRelease({currentVersion});
    if(outcome.code!==null)return this.statusCore({directory,code:outcome.code,diagnostic:outcome.diagnostic});
@@ -285,7 +287,7 @@ export class SuiteUpgrade {
   // without awaiting a promise is how a release install was misreported as a source checkout.
   let mode:'release'|'source'='release';
   try{mode=await this.mode();}catch(error){this.logger('SUITE_UPGRADE_MODE_UNREADABLE',{message:String(error)});}
-  const {directory,github,source,key,probe}=this.channel();
+  const {directory,github,source,key,probe,runtime}=this.channel();
   // The loaded package may have been replaced on disk while this Host is still the old generation. Its
   // packageRoot can briefly point at bytes the installer has already moved; that must not hide the durable
   // install record. Fall back to the profile's installed version, which is exactly the fact the record
@@ -311,10 +313,11 @@ export class SuiteUpgrade {
   if(mode!=='release')return {...base,latest:null,refusals:[{directory,code:'UPGRADE_SOURCE_MODE',diagnostic:'this Host reports a linked source tree, so release candidates are not installable from here'}],canUpgrade:false};
   if(!directory&&github)return {...base,latest:null,refusals:[],canUpgrade:false};
   if(!isAbsolute(directory))return {...base,latest:null,refusals:[{directory,code:'UPGRADE_DIRECTORY_INVALID',diagnostic:'the release directory must be an absolute path'}],canUpgrade:false};
-  const context={sourceKey:key,runtime:this.deps.runtimeVersion?.()??''};
+  const context={sourceKey:key,runtime};
   const {candidates,refusals}=await this.discover(directory,effectiveVersion,github,source,context);
-  if(probe?.state==='refused'){
-   const {code,diagnostic,blockedRelease}=probe;
+  if(probe?.state==='refused'||(probe?.state==='available'&&probe.blockedRelease)){
+   const {blockedRelease}=probe;
+   const {code,diagnostic}=probe.state==='refused'?probe:{code:'UPGRADE_RUNTIME_UNVERIFIED',diagnostic:null};
    if(!blockedRelease||(blockedRelease.runtimeVersion===context.runtime&&compareVersions(blockedRelease.version,effectiveVersion)>0)){
     refusals.unshift({directory,code,diagnostic,...(blockedRelease&&{blockedRelease})});
    }

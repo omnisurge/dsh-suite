@@ -209,7 +209,13 @@ export function apply(ctx,inputs={}){
        h(DiagnosticDisclosure,{title:t('raw'),preTestId:'searxng-setup-report',text:setupError.raw})),
       h(Result,{t,report,revision:live.revision,reportRevision})));
    }
+   function EngineSummary({t}){
+    const saved=React.useSyncExternalStore(subscribe,snapshot,snapshot);
+    const group=saved.value?.engineGroup??'default';
+    return saved.status==='ready'&&groups.includes(group)?t('group_'+group):t('loading');
+   }
    function Form({t,view}){
+    if(view==='center-summary')return h(EngineSummary,{t});
     if(view==='summary')return t('summary');
     if(view!==undefined&&view!=='page')return null;
     return h(SearchPage,{t});
@@ -228,7 +234,7 @@ export function apply(ctx,inputs={}){
        // whileServed is the sole served-state owner: a non-void disposer prevents repeat registration,
        // removes the card when the Host stops serving NS, and permits registration on re-enable.
        // A plugin-lifetime boolean would retain a dead card (or suppress its replacement) instead.
-       return registerSettingsPluginCard(inner,{id:NS,order:20,label:()=>t('title'),locale:LOCALE,inject:()=>({t})},Form);
+       return registerSettingsPluginCard(inner,{id:NS,order:20,label:()=>t('title'),locale:LOCALE,inject:()=>({t})},Form,inputs.settingsHost);
      }),'searxng: self-service configuration (one settings card per settings namespace)');
    };
    // Three separate facts, in this order and never as each other's precondition (ADR-028 §11.4 / §5.8):

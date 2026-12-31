@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "version": "0.1.0",
+  "module": "@omnisurge/dsh-sdk/mcp",
+  "scope": "public",
+  "payloadSha256": "1d9d5b6979d89613cb6e7b1ed7a362eac1f489bbdf82b7148b0eb8c419bd1271",
+  "source": "d6f528921adfa5f666b8ef3c1b9cca84fe7d8dcac7b972c903747ffdd5230fd9",
+  "files": {
+    "LICENSE": "3a4e678174099d4c32f609b42b91a37def16c6afda3e8a31f0bea08c0aeb17f3",
+    "NOTICE": "80b037510a09083263a6cd2b762f32638eea0cd52fbfe1a8438f5efc6bb553a0",
+    "dist/mcp.d.ts": "5a7253e98ce988841bd34732c95b8e28b8c489013f2261183e90a0d28c54dadf",
+    "dist/mcp.js": "2f9eff1c18db957c8098e5784fe60b5c3e889d1fa2a29a9340a05197bc774829",
+    "package.json": "ef6c1007fdac8a7b2f02b2836b14060d6661fb45475087700ef6cfc05c27a071",
+    "src/mcp.ts": "58e440d4d07fbf2b8d643d5df5dca617a919e60dcca7f83602ac8cd6aab0843c"
+  }
+}

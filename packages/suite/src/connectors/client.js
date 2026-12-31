@@ -22,6 +22,7 @@ import {unwrapRemoteResult} from '../shared/client-remote.js';
 import {TEMPLATE_COPY,en,zh} from './locale.js';
 import {reconcileConnectors,redactDiagnostic,summaryOfItem} from './model.js';
 import {ConnectorDetailView} from './detail-view.js';
+import {GithubDrawer, githubEntry} from './github.js';
 
 export const CONNECTORS_LOCALE_NS='omnisurge.suite.connectors';
 export const CONNECTORS_CUSTOM_SLOT='connectors.custom';
@@ -614,9 +615,11 @@ export function applyConnectorsClient(rootCtx){
 
   const suiteInject=rootCtx.inject(['remote','remote.omnisurgeSkillsMcp'],scope=>{
     suiteRemote=scope.remote.omnisurgeSkillsMcp??null;
+    const reset=scope.on('connection/reset',()=>publish({githubGeneration:(state.githubGeneration??0)+1}));
     publish({suiteAvailable:Boolean(suiteRemote),templateSnapshotReady:false,templateReadFailed:false});
     void refreshSuiteState();
     return ()=>{
+      reset();
       suiteRemote=null;
       publish({
         suiteAvailable:false,
@@ -655,6 +658,7 @@ export function applyConnectorsClient(rootCtx){
     const t=React.useMemo(()=>makeTranslator(rootCtx,activeLang),[activeLang]);
 
     const [togglingId,setTogglingId]=React.useState(null);
+    const [githubOpen,openGithub]=React.useState(false);
     const [listNotice,setListNotice]=React.useState(null);
     const [stdioPrompt,setStdioPrompt]=React.useState(null);
     const [stdioAck,setStdioAck]=React.useState(false);
@@ -836,6 +840,8 @@ export function applyConnectorsClient(rootCtx){
       );
     }
 
+    const builds=h(Button,{variant:'link',size:'sm','data-testid':'github-builds-open',
+      onClick:()=>openGithub(true)},githubEntry(activeLang));
     const renderInstanceRow=(item,options={})=>{
       const badge=statusBadgeFor(t,item.state);
       const sourceKey=options.showSourceBadge?sourceBadgeKeyFor(item.owner):null;
@@ -867,6 +873,7 @@ export function applyConnectorsClient(rootCtx){
         'data-connector-section':options.section,
         'data-connector-owner':item.owner,
         actions:h(ActionGroup,{align:'end'},
+          options.githubBuilds?builds:null,
           item.toggleable?h(Switch,{
             label:'',
             'aria-label':fill(t('enabledLabel'),{name:item.name}),
@@ -908,6 +915,7 @@ export function applyConnectorsClient(rootCtx){
           'data-testid':'connector-tpl-'+spec.id,
           'data-connector-section':'third-party',
           actions:h(ActionGroup,{align:'end'},
+              spec.id==='github'?builds:null,
             h(Button,{
               size:'sm',
               variant:'primary',
@@ -924,6 +932,7 @@ export function applyConnectorsClient(rootCtx){
             :brand+' · '+item.name;
           thirdPartyRows.push(renderInstanceRow(item,{
             section:'third-party',
+            githubBuilds:spec.id==='github'&&idx===0,
             displayTitle,
             metaPrefix:instances.length===1&&item.name===spec.defaultName?item.name:undefined,
             fallbackDescription:desc,
@@ -1007,6 +1016,7 @@ export function applyConnectorsClient(rootCtx){
                 })),
               ),
         ),
+      githubOpen?h(GithubDrawer,{lang:activeLang,remote:suiteRemote,wire:snap.githubGeneration,onClose:()=>openGithub(false)}):null,
       renderStdioDialog(),
     );
   }

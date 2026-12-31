@@ -472,7 +472,7 @@ export function createOcrWire({namespace,credentials,liveness=null,readTimeoutMs
   documentParseSetEnabled:enabled=>json('documentParseSetEnabled',()=>remote().documentParseSetEnabled(enabled),actionTimeoutMs),
  };
 }
-export function apply(ctx){
+export function apply(ctx,settingsHost){
  ctx.effect(()=>ctx.locale.register(NS,{en,zh}),'omnisurge: OCR card locale');
  ctx.effect(()=>{injectStyles();},'omnisurge: OCR card token sheet');
  const namespaceRef={current:null};
@@ -595,7 +595,7 @@ export function apply(ctx){
    const shouldMount=!snap.tracked||snap.active===true;
    if(shouldMount){
     if(!cardDispose){
-     cardDispose=registerSettingsPluginCard(inner,{id:NS,order:40,label:()=>t('title'),locale:NS,inject:()=>({t,wire})},OcrCard);
+     cardDispose=registerSettingsPluginCard(inner,{id:NS,order:40,label:()=>t('title'),locale:NS,inject:()=>({t,wire})},OcrCard,settingsHost);
     }
    }else if(cardDispose){
     const d=cardDispose;cardDispose=null;disposeHandle(d);

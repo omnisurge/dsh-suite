@@ -37,6 +37,8 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - name: Verify the bundled MCP source and notices
+        run: node scripts/shared/sdk-mcp.mjs
       - name: Install
         run: pnpm install --frozen-lockfile
       - name: Build

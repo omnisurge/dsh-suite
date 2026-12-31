@@ -14,7 +14,7 @@ import type { AdviceReport, AdviceRequest, ClassEdit, ClassResult, ClassSignal, 
 import type { OcrCapabilities, OcrImageAttachment, OcrRecognizeResult, OcrRenderResult } from '@omnisurge/dsh-suite/ocr-types'
 import type { SetupCheck, SetupInspection } from '@omnisurge/dsh-suite/searxng'
 import type { SshConnectionDraft, SshConnectionsCatalog, SshDeleteResult, SshSaveMode, SshSaveResult, SshTestInput, SshTestResult, SshTrustHostKeyInput } from '@omnisurge/dsh-suite/ssh-types'
-import type { ComponentSetStatus, ConnectorTemplatesSnapshot, ConnectorTemplatesWriteResult, ContinuousQualityStatus, DevelopmentStatus, EffortSliderStateFrame, HealRecord, HostLivenessFrame, McpProbeResult, McpPurposeSnapshot, McpPurposeWriteResult, McpServerCatalog, McpServerDraft, McpServerMutation, PtcSdkDedupStatus, SecretInspectRefResponse, SecretRejectRequest, SecretRejectResponse, SecretRequestsStreamFrame, SecretSubmitRequest, SecretSubmitResponse, SetupExpectedConfiguration, SetupSettingsOwner, SkillCacheRefreshBridgeStatus, SkillDocument, SkillDraft, SkillMutation, SkillsCatalog, SkillScope, TeamModeStatus, UpgradeResult, UpgradeStatus } from '@omnisurge/dsh-suite/types'
+import type { ComponentSetStatus, ConnectorTemplatesSnapshot, ConnectorTemplatesWriteResult, ContinuousQualityStatus, DevelopmentStatus, EffortSliderStateFrame, GithubConnectionInput, GithubConnectionReply, HealRecord, HostLivenessFrame, McpProbeResult, McpPurposeSnapshot, McpPurposeWriteResult, McpServerCatalog, McpServerDraft, McpServerMutation, PtcSdkDedupStatus, SecretInspectRefResponse, SecretRejectRequest, SecretRejectResponse, SecretRequestsStreamFrame, SecretSubmitRequest, SecretSubmitResponse, SetupExpectedConfiguration, SetupSettingsOwner, SkillCacheRefreshBridgeStatus, SkillDocument, SkillDraft, SkillMutation, SkillsCatalog, SkillScope, TeamModeStatus, UpgradeResult, UpgradeStatus } from '@omnisurge/dsh-suite/types'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertRemoteNamespace$6f6d6e697375726765416370 {
@@ -106,6 +106,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     clearMcpPurpose: (input: { rowId: string; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
     createSkill: (draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
     followSkillsMcpState: (signal?: AbortSignal) => RemoteStreamHandle<HostLivenessFrame, never>
+    githubConnection: (input: GithubConnectionInput, signal?: AbortSignal) => Promise<RemoteResult<GithubConnectionReply>>
     listMcpServers: () => Promise<RemoteResult<McpServerCatalog>>
     listSkills: (options: { cwd?: string; }) => Promise<RemoteResult<SkillsCatalog>>
     probeMcpServer: (rowId: string) => Promise<RemoteResult<McpProbeResult>>
@@ -220,6 +221,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'omnisurgeSkillsMcp/clearMcpPurpose': (input: { rowId: string; expectedRevision: number; }) => Promise<RemoteResult<McpPurposeWriteResult>>
     'omnisurgeSkillsMcp/createSkill': (draft: SkillDraft) => Promise<RemoteResult<SkillMutation>>
     'omnisurgeSkillsMcp/followSkillsMcpState': (signal?: AbortSignal) => RemoteStreamHandle<HostLivenessFrame, never>
+    'omnisurgeSkillsMcp/githubConnection': (input: GithubConnectionInput, signal?: AbortSignal) => Promise<RemoteResult<GithubConnectionReply>>
     'omnisurgeSkillsMcp/listMcpServers': () => Promise<RemoteResult<McpServerCatalog>>
     'omnisurgeSkillsMcp/listSkills': (options: { cwd?: string; }) => Promise<RemoteResult<SkillsCatalog>>
     'omnisurgeSkillsMcp/probeMcpServer': (rowId: string) => Promise<RemoteResult<McpProbeResult>>
@@ -345,6 +347,7 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'omnisurgeSkillsMcp/clearMcpPurpose': TypertRemoteMethod<{ readonly 'input': { rowId: string; expectedRevision: number; } }, McpPurposeWriteResult>
   readonly 'omnisurgeSkillsMcp/createSkill': TypertRemoteMethod<{ readonly 'draft': SkillDraft }, SkillMutation>
   readonly 'omnisurgeSkillsMcp/followSkillsMcpState': TypertRemoteMethod<{  }, HostLivenessFrame, 'stream'>
+  readonly 'omnisurgeSkillsMcp/githubConnection': TypertRemoteMethod<{ readonly 'input': GithubConnectionInput }, GithubConnectionReply>
   readonly 'omnisurgeSkillsMcp/listMcpServers': TypertRemoteMethod<{  }, McpServerCatalog>
   readonly 'omnisurgeSkillsMcp/listSkills': TypertRemoteMethod<{ readonly 'options': { cwd?: string; } }, SkillsCatalog>
   readonly 'omnisurgeSkillsMcp/probeMcpServer': TypertRemoteMethod<{ readonly 'rowId': string }, McpProbeResult>

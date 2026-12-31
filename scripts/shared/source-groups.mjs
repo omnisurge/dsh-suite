@@ -8,6 +8,9 @@
 export const GROUP={
   'client.js':'client',
   'suite/locale.js':'client',
+  'suite/quick-dock.js':'client',
+  'suite/management-center.js':'client',
+  'suite/center-inventory.js':'client',
   'suite/upgrade-flow.js':'client',
   'shared/DiagnosticDisclosure.js':'client',
   'failure-view.js':'client',
@@ -22,6 +25,8 @@ export const GROUP={
   'tools/client-format.js':'client',
   'tools/oauth-control.js':'client',
   'connectors/locale.js':'client',
+  'connectors/github.js':'client',
+  'connectors/github-locale.js':'client',
   'connectors/detail-view.js':'client',
   'connectors/client.js':'client',
   'model-plus/client.js':'client',
@@ -34,6 +39,7 @@ export const GROUP={
   'connectors/model.js':'shared',
   'connector-templates.ts':'shared',
   'connector-templates-store.ts':'host',
+  'connector-tasks.ts':'host',
   'secret-input/locale.js':'client',
   'secret-input/panel.js':'client',
   'secret-input/client.js':'client',
@@ -62,6 +68,8 @@ export const GROUP={
   'ocr/client.js':'client',
   // ADR-086：文档解析设置卡。Client 只走官方 remote 与库组件，不碰 node:*。
   'document-parse/client.js':'client',
+  'deliverable-actions/actions.tsx':'client',
+  'deliverable-actions/client.js':'client',
   // ADR-088：思考强度滑块的 Client 产品皮；canvas/chibi/轨道沿用既有产品皮肤，
   // 按 ADR-028 对会话域皮肤的裁定不走通用 dsh-ui 控件集。
   'effort-slider/shared.ts':'client',
@@ -128,6 +136,7 @@ export const GROUP={
   // ADR-091：文档解析的产品文案（工具描述 + 常驻提示词段）。纯常量、无 import，所以测试能直接取源。
   'document-parse-presence.ts':'host',
   'multimodal.ts':'host',
+  'deliverable-actions.ts':'host',
   'effort-slider.ts':'host',
   'model-plus.ts':'host',
   'model-classification.ts':'host',
@@ -153,6 +162,7 @@ export const GROUP={
 
   'skills-mcp.ts':'host',
   'agent-teams.ts':'host',
+  'subagent-failure-notice.ts':'host',
   'task-context.ts':'host',
   // ADR-169：持续质量模式的纯规则（提示段文本 / 推理强度比较）。
   'continuous-quality.ts':'host',
@@ -201,6 +211,7 @@ export const GROUP={
   'acp-account-wire.ts':'host',
   'acp-account-cli.ts':'host',
   'acp-runtime.ts':'host',
+  'acp-results.ts':'host',
   'acp-service.ts':'host',
   'acp-lead-service.ts':'host',
   'acp-lead-handoff.ts':'host',
@@ -221,6 +232,9 @@ export const GROUP={
   // 官方 DSH home 解析（DSH_HOME / ~/.dsh）：skills 根与抓取根共用一份，避免各自漂移（review 0.2.2-1 F1）。
   'dsh-home.ts':'host',
   'github-release.ts':'host',
+  'github-actions.ts':'host',
+  'github-cli.ts':'host',
+  'github-connection.ts':'host',
   'heal.ts':'host',
   'host.ts':'host',
   'index.ts':'host',

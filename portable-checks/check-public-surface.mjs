@@ -17,6 +17,27 @@ test('public root exposes build and portable checks', async () => {
   assert.equal(pkg.scripts['test:cli-web-host'], 'node portable-checks/check-cli-web-host.mjs');
 });
 
+test('source license and separate terms accompany the Suite', async () => {
+  const suite = await readJson(join(root, 'packages/suite/package.json'));
+  assert.equal(suite.license, 'SEE LICENSE IN LICENSE');
+  assert.equal((await readJson(join(root,'package.json'))).license, suite.license);
+  const license = await readFile(join(root,'LICENSE'),'utf8');
+  assert.match(license,/Omnisurge Source Available License 1[.]0/);
+  assert.match(license,/NoClaude/);
+  assert.match(await readFile(join(root,'NOCLAUDE.md'),'utf8'),/Anthropic/);
+  const pkg = await readJson(join(root,'package.json'));
+  assert.equal(pkg.devDependencies['@omnisurge/dsh-sdk'],'file:./vendor/dsh-sdk');
+  assert.doesNotMatch(await readFile(join(root,'pnpm-lock.yaml'),'utf8'),/\.scratch\/sdk/);
+  for (const path of ['NOCLAUDE.md','vendor/dsh-sdk/LICENSE','vendor/dsh-sdk/NOTICE']) assert.ok(suite.files.includes(path),path);
+  const notices = ['DATA-TERMS.md','SERVICE-TERMS.md','NOTICE-MIT.txt','ATTRIBUTION-effort-slider.md'];
+  for (const name of notices) {
+    assert.ok(suite.files.includes(name), name);
+    const text = await readFile(join(root,'packages/suite',name),'utf8');
+    if (name.endsWith('-TERMS.md')) assert.match(text,/蒸馏/);
+    else assert.match(text,/Permission is hereby granted/);
+  }
+});
+
 test('suite package keeps runtime metadata', async () => {
   const pkg = await readJson(join(root, 'packages/suite/package.json'));
   assert.equal(pkg.name, '@omnisurge/dsh-suite');

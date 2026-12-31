@@ -7,6 +7,7 @@
  * 不用官方 TypeScript 类型：这些形状随 rc 线变化，Host 只按公开方法名与字段名读取，缺失即视为不可用。
  */
 import {RemoteError} from '@deepseek-ai/dsh-typert-protocol';
+import type {McpPurposeRow} from './mcp-purpose.js';
 import type {McpCatalogIssue,McpRuntimeStatus,McpServerDraft,McpServerState,McpServerTransport} from './types.js';
 
 export const MCP_MANAGER_MODULE='@deepseek-ai/dsh-mcp-manager';
@@ -17,6 +18,7 @@ export type ManagedPathOp={op:'set';path:readonly string[];value:unknown}|{op:'u
 
 export interface ManagedViewLike{name?:unknown;configured?:unknown;status?:unknown;}
 export interface ManagedManagerLike{
+ config?:{servers?:{get():unknown}};
  list():ManagedViewLike[];
  probe(name:string,options?:{signal?:AbortSignal}):Promise<unknown>;
  restart(name:string):Promise<void>;
@@ -70,6 +72,37 @@ function readManagedDescriptor(authority:ManagedAuthority):ManagedDescriptorRead
 }
 export function managedDescriptor(authority:ManagedAuthority):{revision:number;servers:Record<string,Record<string,unknown>>}|null{
  return readManagedDescriptor(authority).descriptor;
+}
+
+/** The manager's volatile configuration excludes registrations and retained cleanup records.
+ * Read only names and switches. Never reuse the value across calls or use it for editing. */
+function liveRows(manager:ManagedManagerLike):McpPurposeRow[]|null{
+ try{
+  const servers=asRecord(manager.config?.servers?.get());
+  if(!servers)return null;
+  const proto=Object.getPrototypeOf(servers);
+  if(proto!==Object.prototype&&proto!==null)return null;
+  const rows:McpPurposeRow[]=[];
+  for(const name of Object.keys(servers).sort()){
+   const enabled=asRecord(servers[name])?.enabled;
+   if(typeof enabled!=='boolean')return null;
+   rows.push({rowId:MANAGED_ROW_PREFIX+name,serverName:name,enabled});
+  }
+  return rows;
+ }catch{
+  // A manager being replaced may no longer serve its volatile reference. Use Settings below.
+  return null;
+ }
+}
+
+export function managedToolRows(authority:ManagedAuthority,uniqueManager:boolean):{rows:McpPurposeRow[];issue:McpCatalogIssue|null}{
+ const rows=uniqueManager?liveRows(authority.manager):null;
+ if(rows!==null)return {rows,issue:null};
+ const {descriptor,issue}=readManagedDescriptor(authority);
+ if(!descriptor)return {rows:[],issue};
+ return {issue:null,rows:Object.keys(descriptor.servers).sort().map(name=>({
+  rowId:MANAGED_ROW_PREFIX+name,serverName:name,enabled:descriptor.servers[name].enabled!==false,
+ }))};
 }
 
 export function managedViews(authority:ManagedAuthority):Map<string,ManagedViewLike>{

@@ -26,6 +26,37 @@ export type {
 export interface HostLivenessFrame {
  readonly active:boolean;
 }
+
+export interface GithubConnectionInput {
+  action: 'status' | 'accounts' | 'repositories' | 'connect' | 'disable' | 'check';
+  revision?: string;
+  workspaceId?: string;
+  login?: string;
+  page?: number;
+  accountId?: string;
+  repository?: string;
+  repositoryId?: string;
+}
+
+export interface GithubConnectionReply {
+  code: string;
+  revision?: string;
+  projects?: {id: string; title: string}[];
+  binding?: {workspaceId: string; login: string; repository: string};
+  accounts?: string[];
+  repositories?: {id: string; name: string}[];
+  accountId?: string;
+  report?: {
+    status: 'ok' | 'empty' | 'partial' | 'blocked' | 'cancelled' | 'failed';
+    code: string;
+    data?: {
+      limit: number; listed: number; checked: number; passed: number; cancelled: number; windowsJobs: number;
+      runId?: number; attempt?: number; url?: string; failures?: number; evidence?: string;
+      jobs?: {jobId: number; steps: number[]; url: string}[];
+    };
+  };
+}
+
 /** ADR-151: liveness stream frame emitted by `@omnisurge/dsh-suite/effort-slider` to gate the composer seat. */
 export type EffortSliderStateFrame = HostLivenessFrame;
 

@@ -1,0 +1,47 @@
+Omnisurge DSH SDK 0.1.0 · @omnisurge/dsh-sdk/mcp
+Copyright (c) 2026 Omnisurge
+授权编号 OMNISURGE-SDK-MCP-0.1.0-SUITE-01
+
+本次交付仅供随 DSH Suite 公开源码、构建、集成、必要修改、运行代码内联和再分发。适用随附 LICENSE 中的专项授权及《Omnisurge 源码可用许可协议 1.0》全文。Suite 的项目级许可不替代这份模块许可。分发源码或安装包时一并提供两份声明，标明对本模块的修改。
+
+本模块来自 Omnisurge DSH SDK 0.1.0。原始文件清单和 SHA-256 见 manifest.json。
+  src/mcp.ts      MCP 实例状态及归属观察源码
+  dist/mcp.js     由上述源码生成的运行代码
+  dist/mcp.d.ts   由上述源码生成的类型声明
+  package.json    本地集成所需的包描述，仅导出 ./mcp
+
+本模块无随附的第三方实现、外部类型文件或运行依赖。代码读取宿主提供的状态字段，未打包 DSH、Cordis、MCP 协议库或编译器。宿主、构建工具及 Suite 中另行集成的材料各依其适用许可。
+
+历史声明附件 NOTICE-MIT.txt
+以下仅保留原有权利，不将整个 SDK 或本次新增授权改为 MIT。凡已合法取得其他许可的相同材料，仍依原许可行使权利。
+
+Prior MIT notice for previously licensed material
+
+以下原文仅适用于已经按 MIT 许可交付的材料。保留此声明不会将新增的受限内容改为 MIT 许可。
+This notice preserves the existing grant for material previously distributed under MIT. It grants no additional rights to new material.
+
+Suite 既有材料可与此前发布的源码对照，包括下列 MIT 版本。
+https://github.com/omnisurge/dsh-suite/tree/v0.6.8
+https://github.com/omnisurge/dsh-suite/blob/v0.6.8/LICENSE
+
+MIT License
+
+Copyright (c) 2026 Omnisurge
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

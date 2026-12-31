@@ -440,6 +440,7 @@ function TeamModeCard({ t, wire, view }) {
 
   const available = st.phase === 'ready' && status && status.available === true;
   const persisted = !!(status && status.defaultEnabled === true);
+  if (view === 'center-summary') return available ? t(persisted ? 'teamCurrentOn' : 'teamCurrentOff') : t('teamTitle');
   const summaryText = available
     ? (persisted ? t('teamSummaryOn') : t('teamSummaryOff'))
     : t('teamSummary');
@@ -761,7 +762,7 @@ function NotesCard({ t, wire, view }) {
             h(Button, { variant: 'default', 'data-testid': 'notes-retry', onClick: () => void load() }, t('reload')))));
 }
 
-export function apply(ctx) {
+export function apply(ctx, settingsHost) {
   ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'omnisurge: teams cards locale');
   ctx.effect(() => registerCapabilityOnContext(ctx, { id: 'agent-teams', order: 70, titleKey: 'capTeamsTitle', entryKey: 'capTeamsEntry' }), 'omnisurge: teams capability');
   ctx.effect(() => { injectStyles(); }, 'omnisurge: teams cards token sheet');
@@ -778,8 +779,8 @@ export function apply(ctx) {
   ctx.effect(() => ctx.inject(['configForms'], (inner) => {
     const t = inner.locale.bind(NS);
     return inner.configForms.whileServed([NS], () => {
-      const a = registerSettingsPluginCard(inner, { id: NS + '-team', order: 30, label: () => t('teamTitle'), locale: NS, inject: () => ({ t, wire }) }, TeamModeCard);
-      const c = registerSettingsPluginCard(inner, { id: NS + '-notes', order: 32, label: () => t('notesTitle'), locale: NS, inject: () => ({ t, wire }) }, NotesCard);
+      const a = registerSettingsPluginCard(inner, { id: NS + '-team', order: 30, label: () => t('teamTitle'), locale: NS, inject: () => ({ t, wire }) }, TeamModeCard, settingsHost);
+      const c = registerSettingsPluginCard(inner, { id: NS + '-notes', order: 32, label: () => t('notesTitle'), locale: NS, inject: () => ({ t, wire }) }, NotesCard, settingsHost);
       return () => { a(); c(); };
     });
   }), 'omnisurge: two settings cards for team mode / notes (ADR-097, ADR-169)');

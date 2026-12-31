@@ -7,6 +7,9 @@ export interface SidebarUpdateActionProps {
   readonly label: string;
   readonly title: ReactNode;
   readonly wide?: boolean;
+  readonly dockKind?: "available" | "busy" | "restart" | "refresh" | "pending" | "failed";
+  /** Use a full-width, two-line summary on the management overview. */
+  readonly summary?: { mark: ReactNode; detail: ReactNode; action: string };
   readonly tone?: SidebarUpdateTone;
   readonly badge?: ReactNode;
   readonly version?: ReactNode;
@@ -43,14 +46,23 @@ function anchorSurface(trigger: HTMLButtonElement, surface: HTMLDivElement): () 
     const chromeTop = parseFloat(computed.getPropertyValue("--omni-frame-chrome-top")) || 0;
     const overlayTop = parseFloat(computed.getPropertyValue("--omni-frame-overlay-top")) || 0;
     const topClearance = Math.max(edge, overlayTop, chromeTop + edge);
-    const left = `${Math.max(edge, Math.min(wide ? bounds.left : bounds.right + 12, view.innerWidth - width - edge))}px`;
+    // The overview is near the top of the page. Anchor to its action end and
+    // give the content the larger space so the install controls remain visible.
+    const summary = !tooltip && trigger.parentElement?.dataset.summary === "true";
+    const dock = trigger.dataset.action === "update";
+    const below = (summary || (dock && !tooltip)) && view.innerHeight - bounds.bottom > bounds.top - topClearance;
+    const start = summary ? bounds.right - width : wide ? bounds.left :
+      dock && bounds.left > view.innerWidth / 2 ? bounds.left - width - 12 : bounds.right + 12;
+    const left = `${Math.max(edge, Math.min(start, view.innerWidth - width - edge))}px`;
     const bottom = `${Math.max(edge, Math.min(view.innerHeight - (tooltip ? (bounds.top + bounds.bottom + height) / 2 : wide ? bounds.top - edge : bounds.bottom), view.innerHeight - topClearance - edge))}px`;
-    surface.style.setProperty("--omni-update-left", left);
-    surface.style.setProperty("--omni-update-bottom", bottom);
+    for (const element of [surface, backing]) {
+      element.style.setProperty("--omni-update-left", left);
+      element.style.setProperty("--omni-update-bottom", bottom);
+      element.toggleAttribute("data-below", below);
+      if (below) element.style.setProperty("--omni-update-top", `${Math.max(topClearance, bounds.bottom + edge)}px`);
+    }
     const hidden = surface.closest("[hidden]") !== null || computed.display === "none";
     if (backing.hidden !== hidden) backing.hidden = hidden;
-    backing.style.setProperty("--omni-update-left", left);
-    backing.style.setProperty("--omni-update-bottom", bottom);
     backing.style.setProperty("--omni-update-width", `${width}px`);
     backing.style.setProperty("--omni-update-height", `${height}px`);
   };
@@ -75,8 +87,8 @@ function anchorSurface(trigger: HTMLButtonElement, surface: HTMLDivElement): () 
   };
 }
 
-/** Update entry for the wide footer row or collapsed sidebar rail. Business status stays with the consumer. */
-export function SidebarUpdateAction({ label, title, wide = true, tone = "warn", badge, version, description,
+/** Update entry for an overview summary, footer row or rail. Business status stays with the consumer. */
+export function SidebarUpdateAction({ label, title, dockKind, wide = !dockKind, summary, tone = "warn", badge, version, description,
   progress, progressLabel, children, testId, popoverTestId }: SidebarUpdateActionProps) {
   const id = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -123,17 +135,18 @@ export function SidebarUpdateAction({ label, title, wide = true, tone = "warn", 
 
   const percentage = typeof progress === "number" && Number.isFinite(progress) ? Math.max(0, Math.min(100, progress)) : undefined;
   return (
-    <div className="omni-ui-sidebarUpdate" data-wide={wide}>
+    <div className="omni-ui-sidebarUpdate" data-wide={wide} data-summary={summary ? true : undefined}>
       <button
         type="button"
         ref={triggerRef}
         className="omni-ui-sidebarUpdateTrigger"
+        data-action={dockKind ? "update" : undefined}
         data-testid={testId}
         data-tone={tone}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
-        aria-label={label}
+        aria-label={summary ? label + " · " + summary.action : label}
         aria-describedby={showTooltip ? `${id}-tooltip` : undefined}
         onClick={() => { if (open) close(); else setOpen(true); }}
         onFocus={() => setFocused(true)}
@@ -148,6 +161,19 @@ export function SidebarUpdateAction({ label, title, wide = true, tone = "warn", 
           }
         }}
       >
+        {dockKind ? (
+          <span className="omni-ui-dockMark" data-update={dockKind} aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M19.5 8A8.5 8.5 0 1 0 20 15M12 17V7m-4 4 4-4 4 4"/>
+            </svg>
+            <span>{dockKind === "failed" ? "!" : dockKind === "pending" ? "…" :
+              dockKind === "restart" || dockKind === "refresh" ? "↻" : null}</span>
+          </span>
+        ) : summary ? <>
+          {summary.mark}
+          <span className="omni-ui-centerUpdateText"><strong>{title}</strong><span>{summary.detail}</span></span>
+          <span className="omni-ui-centerUpdateLink">{summary.action}<span aria-hidden="true">›</span></span>
+        </> : <>
         {!wide ? (
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
             <path d="M8 2v8m-3-3 3 3 3-3M3 11v2h10v-2" />
@@ -155,6 +181,7 @@ export function SidebarUpdateAction({ label, title, wide = true, tone = "warn", 
         ) : null}
         <span aria-hidden="true" className={tone === "busy" ? "omni-ui-badgeSpin" : "omni-ui-sidebarUpdateDot"} />
         {wide ? <><span className="omni-ui-sidebarUpdateLabel">{label}</span><span className="omni-ui-sidebarUpdateChevron" aria-hidden="true">›</span></> : null}
+        </>}
       </button>
       {showTooltip ? <div ref={tooltipRef} id={`${id}-tooltip`} className="omni-ui-sidebarUpdateTooltip" role="tooltip">{label}</div> : null}
       {open ? (

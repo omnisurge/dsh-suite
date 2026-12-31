@@ -33,6 +33,7 @@ export const PTC_PLUS_TREE_SHA256: Readonly<Record<string,string>> = Object.free
   '0.3.0-rc.4': 'c1561ccb0a80f85a8c6b300dfacd01a7585d04529071ec1feb3378ac9323a519',
   '0.3.0-rc.5': 'c1561ccb0a80f85a8c6b300dfacd01a7585d04529071ec1feb3378ac9323a519',
   '0.4.0-rc.1': '8453e0c930270bee6b48aad5f2930b5b8bd407d28bb3e2cfbf9b52082082553d',
+  '0.4.1-alpha.1': '86dfaaaa6fffe17105aec59b05cc1aba889f05597fa35acb5d612c8281742b71',
   '0.4.0-alpha.2': '8453e0c930270bee6b48aad5f2930b5b8bd407d28bb3e2cfbf9b52082082553d',
 });
 const reviewedTrees = new Set(Object.values(PTC_PLUS_TREE_SHA256));

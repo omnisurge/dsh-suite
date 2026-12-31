@@ -1,18 +1,23 @@
-import type {Context} from '@deepseek-ai/cordis';
+import type {Context, Volatile} from '@deepseek-ai/cordis';
+import z from '@deepseek-ai/schemastery';
+import {createConnectorTasks} from './connector-tasks.js';
+import {attachGithubActions, githubBindingSchema, type GithubBinding} from './github-actions.js';
+import {GithubConnection} from './github-connection.js';
+import type {GithubConnectionInput, GithubConnectionReply} from './types.js';
 import {Remote,TypertRemoteService} from '@deepseek-ai/dsh-typert-protocol';
 import {isAbsolute} from 'node:path';
 import {resolveDshHome} from './dsh-home.js';
 import {readSkillsCatalog} from './skills-catalog.js';
-import {CLIENT_ADAPTERS,SUITE_V2_CLIENT,SUITE_OAUTH_CLIENT,addMcpServer,loopbackOrigin,mcpRowsOf,probeMcpServer,readMcpServers,removeMcpServer,setMcpServerEnabled,updateMcpServer,withProfileLock} from './mcp-servers.js';
+import {CLIENT_ADAPTERS,SUITE_V2_CLIENT,SUITE_OAUTH_CLIENT,addMcpServer,loopbackOrigin,mcpToolRows,probeMcpServer,readMcpServers,removeMcpServer,setMcpServerEnabled,updateMcpServer,withProfileLock} from './mcp-servers.js';
 import type {LoaderLike,ToolsLike} from './mcp-servers.js';
 import {createToolCatalog,type ToolCatalog} from './tool-catalog.js';
 import {createPurposeStore,PURPOSE_SECTION_NAME,PURPOSE_SECTION_ORDER,purposeUnavailable} from './mcp-purpose.js';
-import type {PurposeStore} from './mcp-purpose.js';
+import type {McpPurposeRow,PurposeStore} from './mcp-purpose.js';
 import {createConnectorTemplatesStore,connectorTemplatesUnavailable,type ConnectorTemplatesStore} from './connector-templates-store.js';
 import {createDisclosureStore,type DisclosureStore} from './mcp-disclosure-store.js';
 import {DISCLOSURE_SECTION_NAME,DISCLOSURE_SECTION_ORDER,createMcpDisclosureController,type DisclosureAgentLike,type McpDisclosureController} from './mcp-disclosure.js';
 import {registerMcpDisclosureTools} from './mcp-disclosure-tool.js';
-import {MANAGED_ROW_PREFIX,discoverManagedAuthority,managedCatalog} from './mcp-managed.js';
+import {discoverManagedAuthority} from './mcp-managed.js';
 import {createSkill,readSkill,removeSkill,updateSkill} from './skills-manage.js';
 import type {SkillContext,SkillRegistryLike} from './skills-manage.js';
 import type {ConnectorTemplatesSnapshot,ConnectorTemplatesWriteResult,HostLivenessFrame,McpDisclosureConfigInput,McpDisclosureSnapshot,McpDisclosureWriteResult,McpProbeResult,McpPurposeServer,McpPurposeSnapshot,McpPurposeWriteResult,McpServerCatalog,McpServerDisclosurePolicy,McpServerDraft,McpServerMutation,SkillDocument,SkillDraft,SkillMutation,SkillScope,SkillsCatalog} from './types.js';
@@ -25,7 +30,13 @@ declare module '@deepseek-ai/cordis' {
 }
 export const inject=['tools'];
 declare module '@deepseek-ai/cordis' {interface Context {omnisurgeSkillsMcp:SkillsMcpHost;}}
-export function apply(ctx:Context){new SkillsMcpHost(ctx);}
+export const Config=z.object({githubActions:githubBindingSchema});
+export function apply(ctx:Context,config?:{githubActions:Volatile<GithubBinding>}){
+ new SkillsMcpHost(ctx,config?.githubActions);
+ const tasks=createConnectorTasks(ctx);
+ ctx.provide('omnisurgeConnectors',tasks);
+ if(config?.githubActions)attachGithubActions(ctx,tasks,config.githubActions);
+}
 
 export class SkillsMcpHost extends TypertRemoteService {
  readonly version:string='__OMNISURGE_PACKAGE_VERSION__';
@@ -39,8 +50,11 @@ export class SkillsMcpHost extends TypertRemoteService {
  private readonly mcpDisclosureStore:DisclosureStore;
  private readonly mcpDisclosure:McpDisclosureController;
 
- constructor(ctx:Context){
+ private readonly github?:GithubConnection;
+
+ constructor(ctx:Context,githubActions?:Volatile<GithubBinding>){
   super(ctx,'omnisurgeSkillsMcp');
+  if(githubActions)this.github=new GithubConnection(ctx,ctx.fiber.entry?.options.id??'',githubActions);
   this.catalog=createToolCatalog(ctx);
   ctx.effect(()=>()=>{
    this.skillsAbort.abort();
@@ -53,12 +67,7 @@ export class SkillsMcpHost extends TypertRemoteService {
    profileDir:()=>this.profileDir(),
    loader:()=>ctx.get('loader'),
    // One row-identification rule for the whole plugin: the catalog's own, never a second table (D3).
-   rowsOf:loader=>{
-    const rows=mcpRowsOf(loader as LoaderLike|undefined);
-    const authority=this.managedAuthority();
-    if(authority)for(const row of managedCatalog(authority))rows.push({rowId:MANAGED_ROW_PREFIX+row.name,serverName:row.name,enabled:row.entry.enabled!==false});
-    return rows;
-   },
+   rowsOf:loader=>mcpToolRows(ctx,loader as LoaderLike|undefined),
   });
   // The read belongs to the plugin's effect scope, not to the constructor body: no IO at construction, and a
   // construction torn down before the read resolves disposes with the plugin. Still exactly one read.
@@ -80,8 +89,8 @@ export class SkillsMcpHost extends TypertRemoteService {
   this.mcpDisclosure=createMcpDisclosureController({
    store:this.mcpDisclosureStore,
    tools:this.catalog??ctx.tools,
-   knownServers:()=>this.knownMcpServerNames(),
-   purposesByServer:()=>this.purposesByServerName(),
+   serverRows:()=>mcpToolRows(ctx,ctx.get('loader') as LoaderLike|undefined),
+   purposesByServer:rows=>this.purposesByServerName(rows),
    warn:(message,detail)=>{ctx.logger?.warn?.(message,detail);},
   });
   ctx.effect(()=>this.mcpDisclosure.attach(ctx),'omnisurge:mcp-disclosure: lifecycle sync and per-agent restrict');
@@ -91,6 +100,12 @@ export class SkillsMcpHost extends TypertRemoteService {
    searchTools:(input,agent)=>this.mcpDisclosure.searchTools(input,agent as DisclosureAgentLike|undefined),
    loadTools:(agent,input)=>this.mcpDisclosure.loadTools(agent as DisclosureAgentLike|undefined,input),
   }),'omnisurge: mcp disclosure agent tools');
+ }
+
+ @Remote
+ async githubConnection(input:GithubConnectionInput,signal?:AbortSignal):Promise<GithubConnectionReply>{
+  if(!this.github)return {code:'SETTINGS_UNAVAILABLE'};
+  return this.github.request(this.ctx,input,signal);
  }
 
  @Remote({mode:'stream'})
@@ -314,27 +329,12 @@ export class SkillsMcpHost extends TypertRemoteService {
   });
  }
 
- private knownMcpRows():{rowId:string;serverName:string;enabled:boolean}[]{
-  try{
-   const rows=mcpRowsOf(this.lookup('loader') as LoaderLike|undefined);
-   const authority=this.managedAuthority();
-   if(authority)for(const row of managedCatalog(authority))rows.push({rowId:MANAGED_ROW_PREFIX+row.name,serverName:row.name,enabled:row.entry.enabled!==false});
-   return rows;
-  }catch{return [];}
- }
-
- private knownMcpServerNames():string[]{
-  const names=new Set<string>();
-  for(const row of this.knownMcpRows())if(typeof row.serverName==='string'&&row.serverName.length>0)names.add(row.serverName);
-  return [...names];
- }
-
- private purposesByServerName():Record<string,string>{
+ private purposesByServerName(rows:readonly McpPurposeRow[]):Record<string,string>{
   try{
    const truth=this.purposes.snapshot();
    if(truth.unreadable!==undefined||truth.routing===false)return {};
    const mapped:Record<string,string>={};
-   for(const row of this.knownMcpRows()){
+   for(const row of rows){
     if(!row.enabled)continue;
     const purpose=truth.purposes[row.rowId];
     if(typeof purpose==='string'&&purpose.length>0)mapped[row.serverName]=purpose;

@@ -5,11 +5,15 @@ import {TYPERT_REMOTE as REMOTE} from '../lib/typert.remote-client.js';
 import {developmentReadiness} from './src/readiness.js';
 import {apply as applySearchClient, inject as SEARCH_CLIENT_INJECT} from './src/search/client.js';
 import {applyToolsPanel} from './src/tools/client.js';
+import {applyQuickDock} from './src/suite/quick-dock.js';
+import {applyManagementCenter,provideCenterSettings} from './src/suite/management-center.js';
 import {applySecretInputClient, SECRET_INPUT_CAPABILITY} from './src/secret-input/client.js';
 import {applyAcpClient} from './src/acp/client.js';
+import {applyDeliveryActions} from './src/deliverable-actions/client.js';
 import {applyAppearanceClient} from './src/appearance/client.js';
 import {applyModelPlus} from './src/model-plus/client.js';
 import {applyConnectorsClient} from './src/connectors/client.js';
+import {applyGithubClient} from './src/connectors/github.js';
 import {apply as applyTeamsCard, inject as TEAMS_CARD_INJECT} from './src/teams/client.js';
 import {apply as applyOcrCard, inject as OCR_CARD_INJECT} from './src/ocr/client.js';
 import {apply as applyEffortSlider, inject as EFFORT_SLIDER_INJECT} from './src/effort-slider/client/index.tsx';
@@ -127,23 +131,28 @@ export default {
     const capabilityRegistry=createCapabilityRegistry();
     const hasCapabilityProvider=typeof rootCtx.provide==='function';
     if(hasCapabilityProvider)rootCtx.provide(CAPABILITY_REGISTRY_SERVICE,capabilityRegistry.service);
+    // Cards such as ACP register synchronously, before this apply's provided
+    // services become visible to lookups on another injection scope.
+    const settingsHost=hasCapabilityProvider?guard('settings contributions',()=>provideCenterSettings(rootCtx)):undefined;
     rootCtx.effect(()=>()=>capabilityRegistry.clear(),'omnisurge: capability registry');
     // Independent ownership: the carried module's settings card is registered by its own effect, at the
     // top level of apply. Nothing about the token sheet, the remote mount or the Suite page below can
     // suppress it, and removing this line removes exactly one contribution.
-    guard('searxng client contribution',()=>rootCtx.effect(()=>{const contribution=rootCtx.inject(SEARCH_CLIENT_INJECT,inner=>{applySearchClient(inner,{remote:REMOTE,flow:SEARCH_FLOW});});return()=>contribution.dispose();},'omnisurge: searxng client contribution'));
+    guard('searxng client contribution',()=>rootCtx.effect(()=>{const contribution=rootCtx.inject(SEARCH_CLIENT_INJECT,inner=>{applySearchClient(inner,{remote:REMOTE,flow:SEARCH_FLOW,settingsHost});});return()=>contribution.dispose();},'omnisurge: searxng client contribution'));
     // The library owns the token sheet (ADR-028); it is registered on the plugin's own context so the
     // styles follow this plugin's lifetime, independent of the Remote mount and of the management page.
     // Agent Teams / 环境笔记：同一套独立 owner 规则——卡片在自己的 effect 里注册，本行删掉
     // 就只少这一张卡，不影响 token sheet、Remote 挂载或套件管理页。
-    guard('teams settings card',()=>rootCtx.effect(()=>{const contribution=rootCtx.inject(TEAMS_CARD_INJECT,inner=>{applyTeamsCard(inner);});return()=>contribution.dispose();},'omnisurge: teams card contribution'));
-    guard('ocr settings card',()=>rootCtx.effect(()=>{const contribution=rootCtx.inject(OCR_CARD_INJECT,inner=>{applyOcrCard(inner);});return()=>contribution.dispose();},'omnisurge: ocr card contribution'));
+    guard('teams settings card',()=>rootCtx.effect(()=>{const contribution=rootCtx.inject(TEAMS_CARD_INJECT,inner=>{applyTeamsCard(inner,settingsHost);});return()=>contribution.dispose();},'omnisurge: teams card contribution'));
+    guard('ocr settings card',()=>rootCtx.effect(()=>{const contribution=rootCtx.inject(OCR_CARD_INJECT,inner=>{applyOcrCard(inner,settingsHost);});return()=>contribution.dispose();},'omnisurge: ocr card contribution'));
     const remoteState={mountError:null};
     const refreshAppearance=guard('appearance client',()=>applyAppearanceClient(rootCtx,{mountError:()=>remoteState.mountError}));
+    guard('delivery file actions',()=>applyDeliveryActions(rootCtx));
     guard('model plus',()=>applyModelPlus(rootCtx));
     guard('model plus capability',()=>rootCtx.effect(()=>registerCapabilityOnContext(rootCtx,MODEL_PLUS_CAPABILITY),'omnisurge: model plus capability'));
     // ADR-161: shadow official `connectors.custom` at priority -10 only while `remote.connectors` reports available.
     guard('unified connectors client',()=>rootCtx.effect(()=>applyConnectorsClient(rootCtx),'omnisurge: unified connectors client'));
+    guard('GitHub builds',()=>rootCtx.effect(()=>applyGithubClient(rootCtx),'omnisurge: GitHub settings and tool cards'));
     // ADR-088 / ADR-151: shadow the official conversation.input.model seat at priority -100 only while
     // `omnisurge-effort-slider` Host stream is active. The official ui-model-selection plugin stays loaded:
     // it owns modelDirectories and /model; disposing the child scope tears down the seat & `omnisurgeEffortSeat`
@@ -259,7 +268,7 @@ export default {
     guard('secret-input panel',()=>rootCtx.inject(['slots','locale','remote','sidebarRight','sidebarRightTabs'],ctx=>applySecretInputClient(ctx,{mountError:()=>remoteState.mountError})));
     guard('secret-input capability',()=>rootCtx.effect(()=>registerCapabilityOnContext(rootCtx,SECRET_INPUT_CAPABILITY),'omnisurge: secret-input capability'));
     // ADR-138: external ACP delegation settings card, live run stream, and inline conversation task cards.
-    guard('acp delegation client',()=>rootCtx.inject(['slots','locale','remote'],ctx=>applyAcpClient(ctx)));
+    guard('acp delegation client',()=>rootCtx.inject(['slots','locale','remote'],ctx=>applyAcpClient(ctx,settingsHost)));
     guard('omnidesign capability',()=>rootCtx.effect(()=>registerCapabilityOnContext(rootCtx,OMNIDESIGN_CAPABILITY),'omnisurge: omnidesign capability'));
     guard('design provider',()=>rootCtx.inject(['remote','remote.pluginManager','sidebarRight'],ctx=>{
      let panel,revision=0;
@@ -357,8 +366,7 @@ export default {
        const text=typeof dict[key]==='string'?dict[key]:(typeof en[key]==='string'?en[key]:key);
        return fillTemplate(text,values);
       };
-       // One snapshot per loaded Client contribution. A sidebar mount has no polling of its own; it
-       // can surface an ambient result or a durable install verdict even before the settings page opens.
+       // The dock and settings share one snapshot and one ambient check.
        const initialHandoff=readUpgradeHandoff();
        let update={upgrade:null,channel:initialHandoff?.channel||'public-stable',receipt:null,install:null,reconnecting:Boolean(initialHandoff),handoff:initialHandoff};
        const listeners=new Set();
@@ -517,7 +525,14 @@ export default {
         return ()=>{stopped=true;disposed=true;ambientNotice?.close();closeUpgradeDialog();progressToast?.close();clearTimeout(reloadTimer);if(timer!==null)clearTimeout(timer);document.removeEventListener('visibilitychange',onReturn);window.removeEventListener('focus',onReturn);};
       },'suite ambient upgrade discovery');
       ctx.effect(()=>ctx.locale.register(NS,{en,zh}),'suite manager: locale');
-      function Manager({t:translate}){
+      guard('suite center',()=>ctx.inject(['layout'],inner=>applyManagementCenter(inner,{
+       locale:NS,language:ambientLanguage,Maintenance:Manager,
+       readUpdate:getUpdate,subscribeUpdate,
+      })));
+      guard('suite dock',()=>ctx.inject(['layout','uiWorkspace'],inner=>applyQuickDock(inner,NS,{
+       subscribeUpdate,readUpdate:getUpdate,describeUpdate,renderUpdate,
+      })));
+      function Manager({t:translate,maintenance=false}){
         const {upgrade:sharedUpgrade,receipt:upgradeReceipt,install,reconnecting,handoff}=React.useSyncExternalStore(subscribeUpdate,getUpdate,getUpdate);
         const upgradeBusy=install!==null;
         const [state,setState]=React.useState(null),[components,setComponents]=React.useState(null),[multimodal,setMultimodal]=React.useState(null),[readIssue,setReadIssue]=React.useState(null),[confirmed,setConfirmed]=React.useState(false);
@@ -1311,11 +1326,14 @@ export default {
         toggleTestId:'suite-developer-toggle',
         description:translate('developerHint')
        },developerPanel);
+       if(maintenance)return h(React.Fragment,null,statusCard,upgradeCard,noticesCard,
+        h(Disclosure,{title:translate('centerCompatibility')},
+         h('p',null,fillTemplate(translate('centerObserved'),{version:runtime.version??translate('loadedUnknown')})),
+         h('p',null,fillTemplate(translate('centerVerified'),{versions:runtime.verified.join(' · ')}))));
        return h('div',{'data-testid':'suite-development-manager','className':'omni-ui-tokens omni-ui-pageContent'},
         statusCard,upgradeCard,noticesCard,componentsCard,developerCard);
       }
-      function SidebarUpdate({wide,t}){
-       const {upgrade,channel,receipt,install,navigation,handoff}=React.useSyncExternalStore(subscribeUpdate,getUpdate,getUpdate);
+      function describeUpdate({upgrade,receipt,install,handoff},t){
        const reconcilingHandoff=!install&&!receiptPhase(receipt)&&Boolean(handoff)&&(!upgrade||(upgrade.lastInstall?.phase==='installing'&&upgrade.lastInstall?.target===handoff.target));
        const phase=install?'busy':receiptPhase(receipt)??(reconcilingHandoff?'reconciling':'available');
        const latest=upgrade?.latest;
@@ -1335,25 +1353,39 @@ export default {
        };
        const [tone,label,title,description]=words[phase];
        const word=key=>fillTemplate(t(key),values);
-       return h(SidebarUpdateAction,{wide,tone,label:word(label),title:word(title),description:word(description),
-        version:phase==='available'?(values.current?values.current+' → '+values.version:values.version):values.version,
+       const kind=hostHotSwitched?'refresh':tone==='neutral'||phase==='reconciling'?'pending':phase;
+       const version=phase==='available'&&values.current?values.current+' → '+values.version:values.version;
+       return {phase,kind,tone,label:word(label),title:word(title),description:word(description),version};
+      }
+      function OverviewUpdate({t}){
+       const snapshot=React.useSyncExternalStore(subscribeUpdate,getUpdate,getUpdate);
+       const notice=describeUpdate(snapshot,t);
+       return notice ? renderUpdate(snapshot,notice,t) : null;
+      }
+      function renderUpdate(snapshot,notice,t){
+       const {upgrade,channel,navigation}=snapshot;
+       const {phase,kind,tone,label,title,description,version}=notice;
+       const action=phase==='available'?'centerViewUpdate':phase==='busy'?'centerProgress':phase==='failed'?'centerReason':'centerDetails';
+       return h(SidebarUpdateAction,{tone,label:label+' · '+t(action),title,description,version,dockKind:kind,
         badge:h(Badge,{tone:channel==='public-stable'?'muted':'warn'},t(CHANNEL_BADGES[channel])),
-        progress:phase==='busy'||phase==='reconciling'?'indeterminate':undefined,progressLabel:word(label),
-        testId:'suite-sidebar-update',popoverTestId:'suite-sidebar-update-dialog'},close=>h(ActionGroup,null,
-         phase==='available'&&h(Button,{variant:'primary',size:'sm','data-testid':'suite-sidebar-update-install',onClick:()=>{
-          close();confirmUpgrade(latest,values.current,channel,upgrade.checkedSource,{translate:t});
+        progress:tone==='busy'?'indeterminate':undefined,progressLabel:label,
+        testId:'suite-overview-update',popoverTestId:'suite-overview-update-dialog'},close=>h(ActionGroup,null,
+         phase==='available'&&h(Button,{variant:'primary',size:'sm','data-testid':'suite-overview-update-install',onClick:()=>{
+          close();confirmUpgrade(upgrade.latest,upgrade.currentVersion,channel,upgrade.checkedSource,{translate:t});
          }},t('sidebarUpdateInstall')),
-         phase==='restart'&&hostHotSwitched&&h(Button,{variant:'primary',size:'sm','data-testid':'suite-sidebar-update-refresh',onClick:()=>{
+         kind==='refresh'&&h(Button,{variant:'primary',size:'sm','data-testid':'suite-overview-update-refresh',onClick:()=>{
           close();reloadAppWindow();
          }},t('upgradeRefreshUi')),
-         phase==='restart'&&!hostHotSwitched&&h(Button,{size:'sm',className:'omni-ui-btnRestartRequired',disabled:true,'data-testid':'suite-sidebar-update-restart'},t('upgradeRestartRequiredBtn')),
-         navigation&&h(Button,{size:'sm','data-testid':'suite-sidebar-update-settings',onClick:()=>{
+         kind==='restart'&&h(Button,{size:'sm',className:'omni-ui-btnRestartRequired',disabled:true,'data-testid':'suite-overview-update-restart'},t('upgradeRestartRequiredBtn')),
+         navigation&&h(Button,{size:'sm','data-testid':'suite-overview-update-settings',onClick:()=>{
           close();navigation.openBundle('@omnisurge/dsh-suite');
          }},t('sidebarUpdateSettings')),
-         h(Button,{variant:'ghost',size:'sm','data-testid':'suite-sidebar-update-close',onClick:close},t(phase==='restart'?'sidebarUpdateAcknowledge':'upgradeCancel'))));
+         h(Button,{variant:'ghost',size:'sm','data-testid':'suite-overview-update-close',onClick:close},t(phase==='restart'?'sidebarUpdateAcknowledge':'upgradeCancel'))));
       }
       ctx.inject(['pluginNavigation'],inner=>{publishUpdate({navigation:inner.pluginNavigation});return()=>publishUpdate({navigation:null});});
-      ctx.slots.inject('sidebar.footer.action',()=>ctx.slots.register({name:'sidebar.footer.action',id:'omnisurge-suite-update',locale:NS,label:'sidebarUpdateSettings'},SidebarUpdate));
+      ctx.slots.inject('omnisurge.suite.update',()=>ctx.slots.register({
+       name:'omnisurge.suite.update',locale:NS,
+      },OverviewUpdate));
       ctx.slots.inject('plugins.bundle.config',()=>ctx.slots.register({name:'plugins.bundle.config',key:'@omnisurge/dsh-suite',locale:NS},Manager));
      });
      return ()=>contribution?.dispose?.();

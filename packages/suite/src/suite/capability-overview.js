@@ -15,6 +15,10 @@ const INTERNAL_COMPONENTS = new Set(['login-gateway']);
 
 export const MODEL_PLUS_CAPABILITY = Object.freeze({id: 'model-plus', order: 82, titleKey: 'capModelPlusTitle', entryKey: 'capModelPlusEntry'});
 
+export const DELIVERY_CAPABILITY = Object.freeze({
+  id:'deliverable-actions', order:90, titleKey:'capDeliveryTitle', entryKey:'capDeliveryEntry',
+});
+
 export const OMNIDESIGN_CAPABILITY = Object.freeze({
   id: 'omnidesign',
   order: 100,
@@ -43,6 +47,7 @@ export const BUILTIN_CAPABILITIES = Object.freeze([
   Object.freeze({id: 'effort-slider', order: 80, titleKey: 'capEffortTitle', entryKey: 'capEffortEntry', badgeKey: 'capBadgeReady', tone: 'ok'}),
   MODEL_PLUS_CAPABILITY,
   Object.freeze({id: 'appearance', order: 85, titleKey: 'capAppearanceTitle', entryKey: 'capAppearanceEntry', badgeKey: 'capBadgeReady', tone: 'ok'}),
+  DELIVERY_CAPABILITY,
   OMNIDESIGN_CAPABILITY,
 ]);
 

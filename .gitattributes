@@ -1,0 +1,2 @@
+# The SDK delivery manifest pins the original bytes on every checkout.
+vendor/dsh-sdk/** -text

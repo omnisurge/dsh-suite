@@ -361,7 +361,7 @@ export function createAcpLiveStore(readEvents) {
   };
 }
 
-export function applyAcpClient(ctx) {
+export function applyAcpClient(ctx, settingsHost) {
   ctx.effect(() => {
     injectStyles();
   }, 'omnisurge acp styles');
@@ -821,6 +821,7 @@ export function applyAcpClient(ctx) {
           inject: () => ({ t, readRemote, liveStore }),
         },
         AcpSettingsCard,
+        settingsHost,
       ),
     'omnisurge acp settings card',
   );

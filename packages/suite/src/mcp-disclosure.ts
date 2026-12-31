@@ -14,6 +14,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import limits from './limits.json' with { type: 'json' };
 import type { DisclosureStore } from './mcp-disclosure-store.js';
+import type { McpPurposeRow } from './mcp-purpose.js';
 import type {
   McpDisclosureMode,
   McpDisclosureSnapshot,
@@ -115,8 +116,8 @@ export interface McpDisclosureControllerDeps {
   store: DisclosureStore;
   globalTools?: () => readonly DisclosureToolEntry[];
   tools?: DisclosureAgentToolsLike;
-  knownServers?: () => readonly string[];
-  purposesByServer?: () => Readonly<Record<string, string>>;
+  serverRows?: () => readonly McpPurposeRow[];
+  purposesByServer?: (rows: readonly McpPurposeRow[]) => Readonly<Record<string, string>>;
   warn?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
@@ -395,30 +396,31 @@ export function createMcpDisclosureController(deps: McpDisclosureControllerDeps)
     }
   };
 
-  const readKnownServers = (): readonly string[] => {
+  const readServerRows = (): readonly McpPurposeRow[] => {
     try {
-      return typeof deps.knownServers === 'function' ? deps.knownServers() ?? [] : [];
+      return deps.serverRows?.() ?? [];
     } catch {
+      deps.warn?.('SUITE_MCP_TOOL_DIRECTORY_UNAVAILABLE');
       return [];
     }
   };
 
-  const readPurposesByServer = (): Readonly<Record<string, string>> | undefined => {
+  const readPurposesByServer = (rows: readonly McpPurposeRow[]): Readonly<Record<string, string>> | undefined => {
     try {
-      return typeof deps.purposesByServer === 'function' ? deps.purposesByServer() : undefined;
+      return deps.purposesByServer?.(rows);
     } catch {
       return undefined;
     }
   };
 
-  const evaluation = (): DisclosureEvaluation => {
+  const evaluation = (rows = readServerRows()): DisclosureEvaluation => {
     const state = deps.store.snapshot();
     return evaluateDisclosurePolicy({
       mode: state.mode,
       threshold: state.threshold,
       servers: state.servers,
       tools: readGlobalTools(),
-      knownServers: readKnownServers(),
+      knownServers: rows.map(row => row.serverName),
       ...(state.unreadable !== undefined ? { unreadable: state.unreadable } : {}),
     });
   };
@@ -534,10 +536,12 @@ export function createMcpDisclosureController(deps: McpDisclosureControllerDeps)
 
   const syncAllAgents = (): void => {
     if (disposed) return;
-    const evalResult = evaluation();
+    // Installing a restriction can emit tools/change while the only agent is already syncing.
+    let evalResult: DisclosureEvaluation | undefined;
     for (const agent of [...liveAgents]) {
       const state = agentStates.get(agent);
       if (state === undefined || state.syncing) continue;
+      evalResult ??= evaluation();
       applyRestrictionFor(agent, state, evalResult);
     }
   };
@@ -731,9 +735,9 @@ export function createMcpDisclosureController(deps: McpDisclosureControllerDeps)
     input: { query?: string; server?: string; limit?: number; includeLoaded?: boolean },
     agent?: DisclosureAgentLike,
   ): McpSearchToolsResult => {
-    const evalResult = evaluation();
+    const rows = readServerRows();
+    const evalResult = evaluation(rows);
     const state = agent && typeof agent === 'object' ? agentStates.get(agent) : undefined;
-    const purposes = readPurposesByServer();
 
     const isHiddenForAgent = (tool: ParsedDisclosureTool): boolean =>
       evalResult.hiddenToolNames.has(tool.publicName) && !isToolUnlockedForAgent(state, tool);
@@ -760,6 +764,7 @@ export function createMcpDisclosureController(deps: McpDisclosureControllerDeps)
     }
 
     const candidates = includeLoaded ? evalResult.allTools : hiddenForAgent;
+    const purposes = readPurposesByServer(rows);
     const filtered: McpSearchToolEntry[] = [];
     for (const tool of candidates) {
       if (serverFilter !== null && tool.serverName !== serverFilter) continue;
@@ -855,9 +860,10 @@ export function createMcpDisclosureController(deps: McpDisclosureControllerDeps)
     },
     sectionText() {
       try {
+        const rows = readServerRows();
         return renderDisclosureSection({
-          evaluation: evaluation(),
-          purposesByServer: readPurposesByServer(),
+          evaluation: evaluation(rows),
+          purposesByServer: readPurposesByServer(rows),
         });
       } catch {
         return '';

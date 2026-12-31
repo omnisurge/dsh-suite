@@ -1,3 +1,4 @@
+import {observeMcpEntry,type McpEntry,type McpOwner} from '@omnisurge/dsh-sdk/mcp';
 /** MCP server management: read the live server rows, and route writes to the owner of the runtime.
  *
  * Two facts decide the design. (1) The write target depends on the runtime: rc.2+ delegates generic static
@@ -13,16 +14,17 @@
  * Secrets: `headers`/`env` values exist only inside the write path. They are never returned, logged, or
  * embedded in an error message; the catalog carries counts only. */
 import {RemoteError} from '@deepseek-ai/dsh-typert-protocol';
+import type {Context} from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-typert-protocol/types';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {copyFile,mkdir,open,readFile,rename,stat,unlink,writeFile} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {isMap,isSeq,parseDocument} from 'yaml';
-import {MANAGED_ROW_PREFIX,managedCatalogRead,managedEntryFromDraft,managedProbe,managedStatusOf,managedWrite} from './mcp-managed.js';
+import {MANAGED_ROW_PREFIX,MCP_MANAGER_MODULE,discoverManagedAuthority,managedCatalogRead,managedEntryFromDraft,managedProbe,managedStatusOf,managedToolRows,managedWrite} from './mcp-managed.js';
 import type {ManagedAuthority} from './mcp-managed.js';
 import {failureOf,fileStateOf} from './mcp-purpose.js';
-import type {PurposeRemoval,PurposeStoreLike} from './mcp-purpose.js';
+import type {McpPurposeRow,PurposeRemoval,PurposeStoreLike} from './mcp-purpose.js';
 import type {McpCatalogIssue,McpDraftInvalidDetail,McpProbeResult,McpPurposePartialDetail,McpPurposeWriteFailureDetail,McpRuntimeState,McpRuntimeStatus,McpServerCatalog,McpServerDraft,McpServerEntry,McpServerKind,McpServerMutation,McpServerState,McpServerTransport,McpWriteFailureDetail} from './types.js';
 export type {McpProbeResult,McpRuntimeStatus,McpServerCatalog,McpServerDraft,McpServerEntry,McpServerMutation} from './types.js';
 
@@ -237,14 +239,28 @@ export function loadedEntries(loader:LoaderLike|undefined):LoaderEntryLike[] {
 /** ADR-032 D3: the row set the purpose section may name. It reuses the catalog's own identification
  * (`loadedEntries` + `serverNameOf` + `stateOf`) instead of adding a second table; `enabled:false` rows are
  * still addressable by the page, they are just never shown in the section. */
-export function mcpRowsOf(loader:LoaderLike|undefined):{rowId:string;serverName:string;enabled:boolean}[] {
- const rows:{rowId:string;serverName:string;enabled:boolean}[]=[];
+export function mcpRowsOf(loader:LoaderLike|undefined):McpPurposeRow[] {
+ const rows:McpPurposeRow[]=[];
  for(const entry of loadedEntries(loader)){
   const rowId=typeof entry.options.id==='string'?entry.options.id:null;
   if(rowId===null)continue;
   const serverName=serverNameOf(entry);
   if(serverName===null)continue;
   rows.push({rowId,serverName,enabled:entry.options.disabled!==true&&stateOf(entry)!=='disabled'});
+ }
+ return rows;
+}
+/** One loader snapshot per operation. Discover the manager before filtering to local profile entries. */
+export function mcpToolRows(ctx:Context,loader:LoaderLike|undefined):McpPurposeRow[]{
+ if(!loader)return [];
+ const entries=[...loader.entries()];
+ const managers=entries.map(entry=>entry.options).filter(options=>options.name===MCP_MANAGER_MODULE);
+ const authority=discoverManagedAuthority(managers,name=>ctx.get(name as never));
+ const rows=mcpRowsOf({entries:()=>entries});
+ if(authority){
+  const managed=managedToolRows(authority,managers.length===1);
+  if(managed.issue)ctx.logger?.warn?.('SUITE_MCP_TOOL_DIRECTORY_UNAVAILABLE',managed.issue.code);
+  rows.push(...managed.rows);
  }
  return rows;
 }
@@ -381,6 +397,7 @@ export async function readProfilePackage(profileDir:string|null):Promise<Record<
 export async function readMcpServers(ctx:McpServerContext):Promise<McpServerCatalog> {
  ctx.signal?.throwIfAborted();
  const entries=loadedEntries(ctx.loader);
+ const owners=new Map<string,McpOwner>();
  const toolNames=toolNamesOf(ctx.tools);
  const profilePackage=await readProfilePackage(ctx.profileDir);
  const reload=reloadModeOf(profilePackage);
@@ -407,6 +424,10 @@ export async function readMcpServers(ctx:McpServerContext):Promise<McpServerCata
   const headers=config.headers;
   const env=config.env;
   const state=stateOf(entry);
+  if(ctx.runtime&&state==='running'&&transport==='streamable-http'&&CLIENT_ADAPTERS[clientPackage]){
+   const {owner}=observeMcpEntry(entry as McpEntry);
+   if(owner)owners.set(entry.options.id,owner);
+  }
   // ADR-126 D1: when official manager is present, local profile patch rows for Suite clients or
   // @deepseek-ai/dsh-mcp-client are editable in-place; official connectors server rows, bundle-provided and legacy/unknown rows stay read-only.
   const editable=authority==='official'&&profileRow!==undefined&&isEditablePatchSource(clientPackage,clientSource);
@@ -505,6 +526,14 @@ export async function readMcpServers(ctx:McpServerContext):Promise<McpServerCata
  }
  servers.sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
  await readRuntimes(ctx,servers);
+ if(owners.size){
+  const live=new Map(loadedEntries(ctx.loader).map(row=>[row.options.id,row]));
+  for(const server of servers){
+   if(server.managed||!server.runtime)continue;
+   const owner=owners.get(server.rowId);
+   if(owner&&observeMcpEntry(live.get(server.rowId) as McpEntry|undefined,owner).state!=='running')server.runtime=null;
+  }
+ }
  return {servers,reload,authority,issue:catalogIssue};
 }
 

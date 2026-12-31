@@ -2,6 +2,12 @@
 
 面向 DeepSeek Harness 的实用扩展套件。一次安装，按需在官方插件页或侧栏中开启使用。
 
+## 许可
+
+本次交付的自有新增和修改部分适用 Omnisurge 源码可用许可协议 1.0（见源码根目录或安装包内的 LICENSE）。允许商用、二次开发和正常 AI 辅助使用。NoClaude 声明限制为模型训练、微调或蒸馏采集和使用材料。[历史 MIT 权利](./NOTICE-MIT.txt)及[第三方署名](./ATTRIBUTION-effort-slider.md)仍然保留。安装套件不自动开通受控接口，也不代表接受另行约定的[数据条款](./DATA-TERMS.md)或[服务条款](./SERVICE-TERMS.md)。
+
+本包内联了 DSH SDK 的 MCP 状态读取代码，模块源码未修改。该部分适用独立的 `vendor/dsh-sdk/LICENSE` 和 `vendor/dsh-sdk/NOTICE`，两份文件随源码和安装包一起提供。
+
 ## 包含能力
 
 | 能力 | 简介 | 使用入口 |

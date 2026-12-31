@@ -1,21 +1,27 @@
-MIT License
-
+Omnisurge 源码可用许可协议 1.0
+Omnisurge Source Available License 1.0
 Copyright (c) 2026 Omnisurge
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+一、适用范围
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+本许可适用于随本许可交付的 Omnisurge DSH Suite 自有新增和修改部分，以及权利人明确指定的其他软件和文档。历史 MIT 授权、第三方许可和法律另行允许的使用保持不变。
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+二、使用和分发
+
+个人和企业可以为个人或商业目的，在全球免费、非独占地使用、复制、修改、合并、编译、托管、销售和分发软件及修改版。分发全部或实质部分时，应随附本许可，保留版权、署名和第三方声明，标明所作修改。接收方依本许可享有相同权利。
+
+三、NoClaude
+
+未经权利人事先书面同意，不得把本许可覆盖的代码、文档或其改写内容用于模型训练、微调或蒸馏，也不得为此批量采集、委托采集或提供训练样本。此条明确适用于 Anthropic 及其代理方，也适用于其他模型提供商。
+
+四、正常开发
+
+欢迎用 Claude 或其他 AI 工具读写代码、调试和检索。项目索引、自动化测试、备份和正常的智能体调用均可照常进行。服务商仍须遵守第三条。用户自有数据的权利不变，受控数据及在线服务按各自适用的约定使用。
+
+五、其他约定
+
+另有书面约定的，在其范围内优先适用。新许可不追溯改变已授予的权利。在法律允许的范围内，软件按现状提供，不作适销性、特定用途适用性或不侵权担保。
+
+六、作者自有产品
+
+权利人可在自己开发或控制的产品之间自由复用、修改、内嵌和分发自己有权处分的代码，无需申请、登记或逐版审批。需要向其他主体说明授权时，可一次写明产品、模块和用途，范围不变就长期有效。第三方材料和已有的专项授权仍按原约定处理。

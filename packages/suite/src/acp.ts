@@ -38,8 +38,7 @@ import {
  type AcpUpgradeCliRequest,
  type AcpUpgradeCliResult,
 } from './acp-types.js';
-import {MANAGED_ROW_PREFIX,discoverManagedAuthority,managedCatalog} from './mcp-managed.js';
-import {mcpRowsOf,type LoaderLike} from './mcp-servers.js';
+import {mcpToolRows,type LoaderLike} from './mcp-servers.js';
 
 export const name='omnisurge-acp';
 export const inject=['tools'];
@@ -130,24 +129,10 @@ export class AcpHost extends TypertRemoteService {
 
  private knownMcpServerNames():string[]{
   try{
-   const loader=this.lookup('loader') as (LoaderLike&{entries?:()=>Iterable<{options?:{id?:unknown;name?:unknown}}>})|undefined;
-   const rows=mcpRowsOf(loader);
-   if(typeof loader?.entries==='function'){
-    const entries=[...loader.entries()].map(entry=>{
-     const options=entry?.options??{};
-     return {id:options.id,name:options.name};
-    });
-    const authority=discoverManagedAuthority(entries,serviceName=>this.lookup(serviceName));
-    if(authority){
-     for(const row of managedCatalog(authority)){
-      rows.push({rowId:MANAGED_ROW_PREFIX+row.name,serverName:row.name,enabled:row.entry.enabled!==false});
-     }
-    }
-   }
-   const names=new Set<string>();
-   for(const row of rows)if(typeof row.serverName==='string'&&row.serverName.length>0)names.add(row.serverName);
-   return [...names];
+   const rows=mcpToolRows(this.ctx,this.lookup('loader') as LoaderLike|undefined);
+   return [...new Set(rows.map(row=>row.serverName))];
   }catch{
+   this.ctx.logger?.warn?.('SUITE_MCP_TOOL_DIRECTORY_UNAVAILABLE');
    return [];
   }
  }

@@ -9,6 +9,7 @@ import type {ContinuousQualityRecord} from './continuous-quality.js';
 import type {SshService} from './ssh-service.js';
 import {TEAM_MODE_ORDER,TEAM_MODE_SECTION,officialAgentTeamEntryOf,teamModeSectionText} from './team-mode.js';
 import type {AgentTeamEntryLike} from './team-mode.js';
+import {registerSubagentFailureNotice} from './subagent-failure-notice.js';
 import {registerEnvironmentTool} from './tool.js';
 import type {ContinuousQualityStatus,EnvironmentNoteDraft,EnvironmentNoteReadEntry,EnvironmentNoteReadFilter,EnvironmentNoteReadResult,EnvironmentNoteRememberResult,EnvironmentNoteSshOption,EnvironmentNotesStatePayload,TeamModeStatus} from './types.js';
 
@@ -17,11 +18,10 @@ import type {ContinuousQualityStatus,EnvironmentNoteDraft,EnvironmentNoteReadEnt
 export const name='omnisurge-agent-teams';
 export const inject=['tools'];
 
-/** ADR-169：极限模式退役后本行没有用户可见配置，但两张设置卡的生命周期必须跟随 Host 行。
- * 官方的 SettingsService 只服务带 schema 的命名空间；这个 volatile 标记只负责把命名空间留在
- * describe 里，从不读取/写入用户配置，也不作为产品状态。 */
+/** ADR-169：volatile 标记仅让设置卡跟随 Host 行。补偿开关由插件配置单独控制。 */
 export const Config=z.object({
  rowLifecycle:z.boolean().default(false).description('Internal row lifecycle marker; never a user preference (ADR-169).').volatile(),
+ subagentFailureNotice:z.boolean().default(true).description('Notify the parent when a failed team subagent still has pending input.'),
 });
 
 interface ConfigEditorEntryLike{options?:{id?:unknown;name?:unknown;config?:unknown;};}
@@ -32,8 +32,76 @@ interface ConfigEditorLike{
  edit?:(entry:ConfigEditorEntryLike,change:(current:Record<string,unknown>,inherited:Record<string,unknown>)=>Record<string,unknown>)=>Promise<unknown>;
 }
 
+type MemoryScope={workspaceId:string;projectId:string;sessionId:string;sourceGeneration?:string;grantRevision?:number};
+type MemoryRequest=MemoryScope & {consumer:'environment'};
+interface CandidateSource{
+ readonly version:number;
+ readonly enabled:boolean;
+ capabilities?():{versions:number[]};
+ readSnapshot?(request:MemoryRequest):{schema:string;scope:MemoryRequest;snapshot:{changeCursor:string};
+  candidates:Array<{id:string;quote:string;kindHint:string;origin:string;review:string;contextIds:string[]}>};
+ read(request:MemoryRequest):{schema:string;workspaceId:string;projectId:string;candidates:Array<{id:string;source:{sessionId:string;quote:string}}>};
+ decisions(request:MemoryRequest):Array<{id:string}>;
+}
+
+function memoryDrafts(memory:CandidateSource,request:MemoryRequest){
+ const {workspaceId,sessionId,projectId,sourceGeneration,grantRevision}=request;
+ if(sourceGeneration!==undefined||grantRevision!==undefined){
+  if(!sourceGeneration||!Number.isSafeInteger(grantRevision)||!memory.capabilities?.().versions.includes(2)||!memory.readSnapshot)throw Error('MEMORY_VERSION_UNSUPPORTED');
+  const packet=memory.readSnapshot(request),scope=packet.scope;
+  if(packet.schema!=='omnisurge.memory-candidates/v2'||scope.consumer!=='environment'||scope.workspaceId!==workspaceId||
+     scope.projectId!==projectId||scope.sessionId!==sessionId||scope.sourceGeneration!==sourceGeneration||
+     scope.grantRevision!==grantRevision)throw Error('MEMORY_SCOPE_MISMATCH');
+  const rows=packet.candidates.map(({id,quote,kindHint,origin,review,contextIds})=>{
+   if(kindHint!=='convention'||origin!=='self'||review!=='needed'||contextIds.length)throw Error('MEMORY_SCOPE_MISMATCH');
+   return {id,quote};
+  });
+  return {cursor:packet.snapshot.changeCursor,rows};
+ }
+ const packet=memory.read(request);
+ if(packet.schema!=='omnisurge.memory-candidates/v1'||packet.projectId!==projectId||packet.workspaceId!==workspaceId)throw Error('MEMORY_SCOPE_MISMATCH');
+ const rows=packet.candidates.map(({id,source})=>{
+  if(source.sessionId!==sessionId)throw Error('MEMORY_SCOPE_MISMATCH');
+  return {id,quote:source.quote};
+ });
+ return {cursor:null,rows};
+}
+
+/** Trusted in-process preview only. Nothing is appended to a prompt or saved to the notebook. */
+function registerMemoryPreview(ctx:Context,profile:()=>string|null):void{
+ ctx.inject(['omnisurgeMemoryCandidates' as never],scope=>{
+  const memory=scope.get('omnisurgeMemoryCandidates' as never) as CandidateSource|undefined;
+  if(!memory?.enabled||memory.version!==1)return;
+  scope.provide('omnisurgeEnvironmentCandidates' as never,{
+   async list({workspaceId,sessionId,projectId,sourceGeneration,grantRevision}:MemoryScope){
+    if(!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(projectId))throw Error('ENVIRONMENT_PROJECT_REQUIRED');
+    const request:MemoryRequest={workspaceId,sessionId,projectId,sourceGeneration,grantRevision,consumer:'environment'};
+    const {cursor,rows}=memoryDrafts(memory,request);
+    const ignored=new Set(memory.decisions(request).map(item=>item.id));
+    const result=[];
+    for(const {id,quote} of rows){
+     if(ignored.has(id))continue;
+     const draft:EnvironmentNoteDraft={scope:'project:'+projectId,kind:'convention',name:'memory-'+id.slice(0,16),
+      summary:quote,fields:{rule:quote}};
+     const check=await previewEnvironmentNoteWrite(notesPathOf(profile()),draft);
+     result.push({id,draft,check});
+    }
+    // A workspace change or a revoked grant during asynchronous validation invalidates the result.
+    if(memoryDrafts(memory,request).cursor!==cursor)throw Error('MEMORY_SNAPSHOT_STALE');
+    const reviewed=new Set(memory.decisions(request).map(item=>item.id));
+    return result.filter(item=>!reviewed.has(item.id));
+   },
+  } as never);
+ });
+}
+
 declare module '@deepseek-ai/cordis' {interface Context {omnisurgeAgentTeams:AgentTeamsHost;}}
-export function apply(ctx:Context){new AgentTeamsHost(ctx);}
+export function apply(ctx:Context,config:{subagentFailureNotice?:boolean}={}){
+ new AgentTeamsHost(ctx);
+ if(config.subagentFailureNotice!==false){
+  ctx.inject(['agents' as never,'subagents' as never,'agentTeams' as never],registerSubagentFailureNotice);
+ }
+}
 
 export class AgentTeamsHost extends TypertRemoteService {
  readonly version:string='__OMNISURGE_PACKAGE_VERSION__';
@@ -81,6 +149,7 @@ export class AgentTeamsHost extends TypertRemoteService {
   });
   this.registerContinuousQualitySection(ctx);
   this.registerEnvironmentNotesSection(ctx);
+  registerMemoryPreview(ctx,()=>this.profileDir());
   this.registerTeamModeSection(ctx);
   // ADR-065 / ADR-119 / ADR-129：让 lead 把任务中学到的环境/基础设施事实记进环境笔记（结构化、非秘；秘值只写引用），并支持按需读取与写前预检。
   ctx.effect(()=>registerEnvironmentTool(ctx,{

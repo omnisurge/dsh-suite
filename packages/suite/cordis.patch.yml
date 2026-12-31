@@ -51,3 +51,7 @@
     - id: preset-ptc-plus
       name: '@omnisurge/dsh-suite/ptc-plus'
       config: {}
+    - id: omnisurge-deliverable-actions
+      name: '@omnisurge/dsh-suite/deliverable-actions'
+      disabled: true
+      config: {}

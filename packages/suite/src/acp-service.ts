@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createAcpAccounts } from './acp-account.js';
+import { connectAcpResults } from './acp-results.js';
 import { resolveCodexAccount, supportsCodexAccounts } from './acp-codex-accounts.js';
 import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
@@ -402,6 +403,7 @@ function redactCliDiagnostic(raw: unknown, maxChars = ACP_MAX_OUTPUT_CHARS): str
 
 export function createAcpService(deps: AcpServiceDeps) {
   const store = new AcpAgentStore(deps.profileDir);
+  const results = connectAcpResults(deps.ctx);
   let resolvedAppendRecord: AppendPluginRecordFn | null = deps.appendRecord ?? null;
   const loadAppendRecord = createAppendPluginRecordLoader(deps.ctx, deps.appendRecord);
 
@@ -1964,6 +1966,8 @@ export function createAcpService(deps: AcpServiceDeps) {
     // cancelling/status synchronously, and without this the old turn would overwrite the new one.
     const turnEpoch = run.cancelEpoch;
     const quotaOwner = 'worker:' + run.runId + ':' + run.turnCount;
+    const result = results.open({ parentSessionId: run.parentSessionId, agentId: run.agentId, runId: run.runId, turn: run.turnCount });
+    let collecting: AcpClientConnection | undefined;
     let quotaSlot: CodexSlot | undefined;
     const isRunStopped = (): boolean =>
       disposed || run.cancelling || run.status === 'stopped' || run.cancelEpoch !== turnEpoch;
@@ -2022,6 +2026,7 @@ export function createAcpService(deps: AcpServiceDeps) {
         conn.setHandlers({
           onSessionUpdate: params => {
             if (!turnIsCurrent()) return;
+            if (collecting === conn && run.acpSessionId && !isTurnDead()) result?.push(params, run.acpSessionId);
             if (applySessionUpdate(run, params, connRedact)) {
               turnHadActivity = true;
             }
@@ -2106,8 +2111,10 @@ export function createAcpService(deps: AcpServiceDeps) {
       run.lastEventAt = Date.now();
       let promptRes: AcpPromptResult;
       try {
+        collecting = conn;
         promptRes = await conn.prompt(sessionId, promptText);
       } catch (err) {
+        collecting = undefined;
         // ADR-145 D2: a warm connection that survived session/cancel can still refuse the next
         // prompt. Retry once on a cold connection, but only when this attempt produced neither a
         // session update nor a permission request, and was not itself interrupted by acp_steer.
@@ -2128,8 +2135,10 @@ export function createAcpService(deps: AcpServiceDeps) {
         if (isRunStopped()) return toSnapshot(run);
         if (run.steerInterrupting) throw err;
         if (run.cancelEpoch === turnEpoch) run.promptInFlight = true;
+        collecting = conn;
         promptRes = await conn.prompt(sessionId, promptText);
       }
+      collecting = undefined;
       if (isRunStopped()) return toSnapshot(run);
       if (promptRes.usage) run.usage = promptRes.usage;
       if (isRunStopped()) return toSnapshot(run);
@@ -2155,6 +2164,7 @@ export function createAcpService(deps: AcpServiceDeps) {
       run.status = 'done';
       run.waitingKind = undefined;
       run.stopReason = redact(promptRes.stopReason);
+      result?.finish(redact, promptRes.stopReason);
       run.summary = sanitizeAcpDisplayText(redact(run.outputTail), 120) || '外部编程助手已完成本轮任务';
       run.updatedAt = Date.now();
       run.revision += 1;
@@ -2971,6 +2981,7 @@ export function createAcpService(deps: AcpServiceDeps) {
     if (disposed) return;
     disposed = true;
     stopCredentialUpdates();
+    await results.dispose();
     if (streamBroadcastTimer) {
       clearTimeout(streamBroadcastTimer);
       streamBroadcastTimer = null;

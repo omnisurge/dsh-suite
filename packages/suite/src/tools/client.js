@@ -20,7 +20,7 @@
  * Remote still leaves the user a page that names the reason (AGENTS 5.8).
  */
 import * as React from 'react';
-import {PageHead,SectionTabs,injectStyles,showConfirm} from '@omnisurge/dsh-ui';
+import {IconButton,PageHead,SectionTabs,injectStyles,showConfirm} from '@omnisurge/dsh-ui';
 import {CLIENT_ACTION_TIMEOUT_MS,CLIENT_READ_TIMEOUT_MS,RemoteTimeoutError,boundedRemoteCall} from '../remote-timeout.js';
 import {assertRemoteEnvelope} from '../shared/client-remote.js';
 import {clock,codeOf,failure,reason,refusalKind} from './client-format.js';
@@ -232,9 +232,7 @@ export function ToolsPanel(props){
       activeTab.onActivate();
     }
   },[tab,panel,start,activeTab,requestedTab,notify]);
-  const select=nextId=>{
-    nextId=canonicalToolsTabId(nextId);
-    if(panel.tab===nextId)return;
+  const leave=proceed=>{
     if(dirtyRef.current===true){
       if(confirmRef.current!==null)confirmRef.current.close();
       confirmRef.current=showConfirm({
@@ -247,15 +245,26 @@ export function ToolsPanel(props){
         onConfirm:()=>{
           confirmRef.current=null;
           dirtyRef.current=false;
-          panel.tab=nextId;
-          notify();
+          proceed();
         },
       });
       return;
     }
-    panel.tab=nextId;
-    notify();
+    proceed();
   };
+  const select=nextId=>{
+    const next=canonicalToolsTabId(nextId);
+    if(panel.tab!==next)leave(()=>{panel.tab=next;notify();});
+  };
+  const page=React.useRef(null);
+  const [dockMode,setMode]=React.useState(null);
+  const dock=props.getDock?.();
+  const requestLeave=React.useRef(leave);
+  React.useLayoutEffect(()=>{requestLeave.current=leave;});
+  React.useLayoutEffect(()=>dock?.attachPanel({
+    id:TOOLS_PANEL_ID,element:page.current,setMode,
+    requestLeave:proceed=>requestLeave.current(proceed),
+  }),[dock]);
   const tabOptions=tabs.map(item=>({
     id:item.id,
     label:typeof item.label==='function'?item.label(t):String(item.label??item.id),
@@ -263,7 +272,7 @@ export function ToolsPanel(props){
   }));
   // A main-panel page root, not the settings column: .omni-ui-page fills the panel and carries the page
   // padding (.omni-ui is the 760px settings bar width — using it here is what shifted 0.1.4's content).
-  return h('div',{className:'omni-ui-tokens omni-ui-page','data-testid':'tools-panel'},
+  return h('div',{ref:page,className:'omni-ui-tokens omni-ui-page','data-testid':'tools-panel','data-quick-dock':dockMode},
     h(PageHead,{title:t('title'),description:t('intro'),windowDrag:true,'data-testid':'skills-page-head'}),
     h('div',{className:'omni-ui-pageInner','data-testid':'tools-panel-inner'},
       h(SectionTabs,{value:tab,ariaLabel:t('tabsLabel'),panelIdPrefix:'tools',options:tabOptions,onChange:select}),
@@ -538,7 +547,13 @@ export function applyToolsPanel(ctx,options={}){
   // The official plugin navigation is optional: a fixture or a window that did not mount it must still get a
   // page, and the tools tab then explains where Connectors live instead of offering a dead button.
   let pluginNavigation=null;
-  const face={panel,subscribe,getRevision,start:read,notify,tSkills,mutate:call,tabRegistry,navigation:()=>pluginNavigation};
+  let dock=null;
+  ctx.inject(['omnisurgeQuickDock'],inner=>{
+    dock=inner.omnisurgeQuickDock;
+    notify();
+    return()=>{dock=null;notify();};
+  });
+  const face={panel,subscribe,getRevision,start:read,notify,tSkills,mutate:call,tabRegistry,navigation:()=>pluginNavigation,getDock:()=>dock};
   const TOOLS_TABS=BUILTIN_TOOLS_TABS.filter(item=>item.id!=='ssh');
   const SSH_TAB=BUILTIN_TOOLS_TABS.find(item=>item.id==='ssh');
 
@@ -567,6 +582,10 @@ export function applyToolsPanel(ctx,options={}){
         label:()=>t('nav'),
         locale:TOOLS_LOCALE_NS,
       },ToolsPanelIcon)),
+      ctx.slots.inject('omnisurge.dock.panels',()=>ctx.slots.register({
+        name:'omnisurge.dock.panels',id:TOOLS_PANEL_ID,order:5,label:()=>t('nav'),locale:TOOLS_LOCALE_NS,
+      },({openPanel})=>h(IconButton,{size:'rail',title:t('nav'),'aria-label':t('nav'),
+        'data-testid':'suite-dock-tools',onClick:()=>openPanel(TOOLS_PANEL_ID)},h(ToolsPanelIcon)))),
     ];
   };
   const setToolsActive=next=>{

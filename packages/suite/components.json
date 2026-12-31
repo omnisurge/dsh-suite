@@ -131,5 +131,14 @@
     "display": {"en": "PTC Plus", "zh": "PTC Plus"},
     "runtime": {"service": "omnisurgePtcPlus", "versionField": "version", "dispatch": null},
     "export": "./ptc-plus"
+  },
+  {
+    "id": "deliverable-actions",
+    "rowId": "omnisurge-deliverable-actions",
+    "source": "packages/suite/src/deliverable-actions",
+    "display": {"en": "Delivery card optimization", "zh": "交付文件卡片优化"},
+    "defaultEnabled": false,
+    "runtime": null,
+    "export": "./deliverable-actions"
   }
 ]

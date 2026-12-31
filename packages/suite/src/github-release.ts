@@ -37,6 +37,9 @@ export const FETCH_CODES:readonly FetchCode[]=['FETCH_NETWORK_UNREACHABLE','FETC
  * Anything outside that is refused with its own code rather than silently followed. */
 const REDIRECT_HOSTS=new Set(['github.com','api.github.com','release-assets.githubusercontent.com','objects.githubusercontent.com']);
 const MAX_REDIRECT_HOPS=3;
+// At most one listing and ten pairs of sums/manifest, inside the Client's 25s check window.
+const MAX_PROBE_RELEASES=10;
+const MAX_PROBE_MS=20_000;
 /** One URL as a developer diagnostic may see it: no query, no fragment (a signed asset URL keeps its
  * signature in the query), no credentials. */
 export function describeUrl(value:string):string{
@@ -92,6 +95,7 @@ class FetchFailure extends Error {
  constructor(readonly code:string,message:string){super(message);this.name='FetchFailure';}
 }
 
+interface ReleaseListing {tag_name?:unknown;draft?:unknown;prerelease?:unknown;assets?:unknown;}
 interface SelectedRelease {version:string;archiveName:string;archiveUrl:string;archiveDigest:string|null;sumsUrl:string;manifestUrl:string|null;}
 /** Host-only capability produced by probe. Never project asset URLs or the whole object to the Client. */
 export interface ReleaseDownloadCandidate {
@@ -99,7 +103,7 @@ export interface ReleaseDownloadCandidate {
  archiveUrl:string;sumsUrl:string;verifiedRuntimes:string[];
 }
 export type ReleaseProbeOutcome={sourceKey:string;directory:string|null}&(
- {state:'available';candidate:ReleaseDownloadCandidate}|{state:'up-to-date';version?:string}|{state:'refused';code:string;diagnostic:string|null;blockedRelease?:BlockedRelease}
+ {state:'available';candidate:ReleaseDownloadCandidate;blockedRelease?:BlockedRelease}|{state:'up-to-date';version?:string}|{state:'refused';code:string;diagnostic:string|null;blockedRelease?:BlockedRelease}
 );
 
 export class GitHubReleaseFetcher {
@@ -118,28 +122,46 @@ export class GitHubReleaseFetcher {
   const sourceKey=updateSourceKey(source),context={sourceKey,directory};
   if(directory===null||source.kind!=='github')return {...context,state:'up-to-date'};
   const budgets=this.budgets();
+  const deadline=performance.now()+MAX_PROBE_MS;
+  const nextBudget=()=>{
+   const remaining=deadline-performance.now();
+   if(this.aborted())throw new FetchFailure('FETCH_ABORTED','the release check was cancelled');
+   if(remaining<=0)throw new FetchFailure('FETCH_NETWORK_UNREACHABLE','the release check timed out');
+   return {...budgets,metadataTimeoutMs:Math.min(budgets.metadataTimeoutMs,Math.ceil(remaining))};
+  };
   try{
    if(source.owner===''||source.repo==='')throw new FetchFailure('FETCH_ASSET_MISSING','the update source names no repository');
    const current=request.currentVersion??await this.options.currentVersion();
    const token=await this.resolveToken(source);
-   const release=await this.readRelease(source,token,budgets);
-   if(!release)return {...context,state:'up-to-date'};
-   const {version,archiveName:filename,archiveUrl,sumsUrl}=release;
-   if(compareReleaseVersions(version,current)<=0)return {...context,state:'up-to-date',version};
-   const {digest:suiteSha256}=await this.checksum(token,sumsUrl,filename,budgets);
-   if(release.archiveDigest!==null&&release.archiveDigest!==suiteSha256)throw new FetchFailure('FETCH_CHECKSUM_MISMATCH','the release asset digest disagrees with '+SUMS_ASSET);
-   let suiteBytes=0,runtimes:string[]=[];
-   if(release.manifestUrl!==null){
-    const text=await this.downloadText(token,release.manifestUrl,budgets.metadataBytes,budgets.metadataTimeoutMs);
-    let manifest;
-    try{manifest=JSON.parse(text);}catch{throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the release manifest is not readable JSON');}
-    const entry=Array.isArray(manifest?.packages)?manifest.packages.find((pkg:{name?:unknown})=>pkg?.name===SUITE_PACKAGE):null;
-    if(!entry||entry.filename!==filename||entry.version!==version||entry.sha256!==suiteSha256)throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the release manifest does not describe the selected Suite archive');
-    suiteBytes=Number.isSafeInteger(entry.bytes)&&entry.bytes>=0?entry.bytes:0;
-    runtimes=verifiedRuntimes(entry.verifiedRuntimes,manifest.targetDsh);
-    assertVerifiedRuntime(runtimes,request.runtimeVersion??'',version);
+   let newestRefusal:UnverifiedRuntimeError|undefined;
+   for await(const release of this.releases(source,token,current,nextBudget)){
+    const {version,archiveName:filename,archiveUrl,sumsUrl}=release;
+    if(compareReleaseVersions(version,current)<=0)return {...context,state:'up-to-date',version};
+    // A legacy API head may defer verification to inspect(). It cannot establish a compatible alternative.
+    if(newestRefusal&&release.manifestUrl===null)throw new FetchFailure('UPGRADE_RUNTIME_UNDECLARED','no compatibility manifest for '+version);
+    const {digest:suiteSha256}=await this.checksum(token,sumsUrl,filename,nextBudget());
+    if(release.archiveDigest!==null&&release.archiveDigest!==suiteSha256)throw new FetchFailure('FETCH_CHECKSUM_MISMATCH','the release asset digest disagrees with '+SUMS_ASSET);
+    let suiteBytes=0,runtimes:string[]=[];
+    if(release.manifestUrl!==null){
+     const text=await this.downloadText(token,release.manifestUrl,budgets.metadataBytes,nextBudget().metadataTimeoutMs);
+     let manifest;
+     try{manifest=JSON.parse(text);}catch{throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the release manifest is not readable JSON');}
+     const entry=Array.isArray(manifest?.packages)?manifest.packages.find((pkg:{name?:unknown})=>pkg?.name===SUITE_PACKAGE):null;
+     if(!entry||entry.filename!==filename||entry.version!==version||entry.sha256!==suiteSha256)throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the release manifest does not describe the selected Suite archive');
+     suiteBytes=Number.isSafeInteger(entry.bytes)&&entry.bytes>=0?entry.bytes:0;
+     runtimes=verifiedRuntimes(entry.verifiedRuntimes,manifest.targetDsh);
+     try{assertVerifiedRuntime(runtimes,request.runtimeVersion??'',version);}
+     catch(error){
+      if(!(error instanceof UnverifiedRuntimeError&&error.blockedRelease))throw error;
+      newestRefusal??=error;
+      continue;
+     }
+    }
+    return {...context,state:'available',...(newestRefusal&&{blockedRelease:newestRefusal.blockedRelease}),
+     candidate:{sourceKey,version,filename,directory:join(directory,version),suiteSha256,suiteBytes,archiveUrl,sumsUrl,verifiedRuntimes:runtimes}};
    }
-   return {...context,state:'available',candidate:{sourceKey,version,filename,directory:join(directory,version),suiteSha256,suiteBytes,archiveUrl,sumsUrl,verifiedRuntimes:runtimes}};
+   if(newestRefusal)throw newestRefusal;
+   return {...context,state:'up-to-date'};
   }catch(error){
    const blockedRelease=error instanceof UnverifiedRuntimeError?error.blockedRelease:undefined;
    return {...context,state:'refused',...this.failure(error,directory),...(blockedRelease&&{blockedRelease})};
@@ -258,48 +280,69 @@ export class GitHubReleaseFetcher {
    return webRelease(repository,tag);
   });
  }
- private async readPublicAtomRelease(repository:string,budgets:ReleaseFetchBudgets):Promise<SelectedRelease|null>{
+ private async readPublicAtom(repository:string,budgets:ReleaseFetchBudgets):Promise<ReleaseListing[]>{
   const atom=repository+'/releases.atom';
   const feed=await this.request(atom,{method:'GET',redirect:'error',headers:{accept:'application/atom+xml,application/xml,text/xml'}},budgets.metadataTimeoutMs,async response=>{
    this.ensureOk(response);
    return this.readText(response,budgets.metadataBytes);
   });
-  let highest:string|null=null;
+  const entries:ReleaseListing[]=[];
   // Literal XML fragments in release notes and comments are not feed links.
   const elements=feed.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g,'');
   for(const match of elements.matchAll(/<link\b[^<>]*?\shref\s*=\s*(["'])([^"'<>]+)\1[^<>]*>/g)){
    const tag=repositoryTag(resolveLink(match[2],atom),repository);
-   if(tag&&(highest===null||compareReleaseVersions(tag.replace(/^v/,''),highest.replace(/^v/,''))>0))highest=tag;
+   if(tag)entries.push({tag_name:tag});
   }
-  return highest===null?null:webRelease(repository,highest);
+  return entries;
  }
- private async readRelease(source:UpdateSource,token:string|null,budgets:ReleaseFetchBudgets):Promise<SelectedRelease|null>{
+ /** Only a verified runtime miss advances this iterator. Stable discovery keeps latest as its ceiling,
+  * and a compatible head never incurs a list request. Do not inspect the assets of unselected releases. */
+ private async *releases(source:UpdateSource,token:string|null,current:string,nextBudget:()=>ReleaseFetchBudgets):AsyncGenerator<SelectedRelease>{
   const path='/'+encodeURIComponent(source.owner)+'/'+encodeURIComponent(source.repo);
-  if(token===null){
-   const repository='https://github.com'+path;
-   return source.channel==='stable'?this.readPublicStableWebRelease(repository,budgets):this.readPublicAtomRelease(repository,budgets);
-  }
+  const repository='https://github.com'+path;
   const stable=source.channel==='stable';
-  const url=GITHUB_API_ORIGIN+'/repos'+path+'/releases'+(stable?'/latest':'?per_page=30');
-  const release=await this.request(url,{headers:this.headers(token,'application/vnd.github+json'),method:'GET'},budgets.metadataTimeoutMs,async response=>{
+  let head:string|undefined;
+  if(stable){
+   const latest=token===null?await this.readPublicStableWebRelease(repository,nextBudget())
+    :this.apiRelease((await this.readApi(path,token,true,nextBudget()))[0],true);
+   if(!latest)return;
+   head=latest.version;
+   yield latest;
+  }
+  const entries=token===null?await this.readPublicAtom(repository,nextBudget()):await this.readApi(path,token,false,nextBudget());
+  const byVersion=new Map<string,ReleaseListing>();
+  for(const entry of entries){
+   const version=releaseTag(entry?.tag_name)?.replace(/^v/,'');
+   if(!version||entry.draft===true||byVersion.has(version))continue;
+   if(stable&&(entry.prerelease===true||version.includes('-')))continue;
+   if(head&&compareReleaseVersions(version,head)>=0)continue;
+   byVersion.set(version,entry);
+  }
+  let checked=head?1:0;
+  for(const version of [...byVersion.keys()].sort((a,b)=>compareReleaseVersions(b,a))){
+   if(checked>=MAX_PROBE_RELEASES||(checked>0&&compareReleaseVersions(version,current)<=0))break;
+   const entry=byVersion.get(version)!;
+   checked++;
+   yield token===null?webRelease(repository,String(entry.tag_name)):this.apiRelease(entry,stable);
+  }
+ }
+ private async readApi(path:string,token:string,latest:boolean,budgets:ReleaseFetchBudgets):Promise<ReleaseListing[]>{
+  const url=GITHUB_API_ORIGIN+'/repos'+path+'/releases'+(latest?'/latest':'?per_page=30');
+  return this.request(url,{headers:this.headers(token,'application/vnd.github+json'),method:'GET'},budgets.metadataTimeoutMs,async response=>{
    this.ensureOk(response);
    const text=await this.readText(response,budgets.metadataBytes);
    let payload;
    try{payload=JSON.parse(text);}catch{throw new FetchFailure('FETCH_ASSET_MISSING','the release source returned no readable JSON');}
-   if(stable){
+   if(latest){
     if(!payload||typeof payload!=='object'||Array.isArray(payload))throw new FetchFailure('FETCH_ASSET_MISSING','the release source returned no release object');
-    return payload as {tag_name?:unknown;assets?:unknown};
+    return [payload];
    }
    if(!Array.isArray(payload))throw new FetchFailure('FETCH_ASSET_MISSING','the release source returned no release list');
-   let highest:string|null=null,selected:{tag_name?:unknown;assets?:unknown}|null=null;
-   for(const entry of payload){
-    if(entry?.draft===true)continue;
-    const version=releaseTag(entry?.tag_name)?.replace(/^v/,'');
-    if(version&&(highest===null||compareReleaseVersions(version,highest)>0)){highest=version;selected=entry;}
-   }
-   return selected;
+   return payload;
   });
-  if(release===null)return null;
+ }
+ private apiRelease(release:ReleaseListing,stable:boolean):SelectedRelease{
+  if(release.draft===true||(stable&&release.prerelease===true))throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the release is ineligible for the configured channel');
   const assets=(Array.isArray(release.assets)?release.assets:[]).filter((entry):entry is {name?:unknown;url?:unknown;digest?:unknown}=>entry!==null&&typeof entry==='object');
   const archives=assets.filter(asset=>typeof asset.name==='string'&&ARCHIVE_NAME.test(asset.name));
   if(archives.length!==1)throw new FetchFailure('FETCH_ASSET_MISSING','the release carries '+archives.length+' Suite archives; exactly one is required');
@@ -308,7 +351,7 @@ export class GitHubReleaseFetcher {
   const archive=archives[0];
   const tag=typeof release.tag_name==='string'?release.tag_name.trim():'';
   const archiveName=String(archive.name),version=ARCHIVE_NAME.exec(archiveName)![1];
-  if(source.channel==='stable'&&version.includes('-'))throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the stable release names a prerelease archive');
+  if(stable&&version.includes('-'))throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the stable release names a prerelease archive');
   if(tag.replace(/^v/,'')!==version)throw new FetchFailure('FETCH_COMPONENT_MANIFEST_MISMATCH','the release tag and archive version disagree');
   const manifest=assets.find(asset=>asset.name==='manifest.json');
   return {

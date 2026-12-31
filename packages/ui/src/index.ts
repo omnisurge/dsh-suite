@@ -33,6 +33,7 @@ export {
   type CapsuleSwitchProps,
 } from "./CapsuleSwitch.js";
 export { SidebarUpdateAction, type SidebarUpdateActionProps, type SidebarUpdateTone } from "./SidebarUpdateAction.js";
+export { QuickDock, type QuickDockProps } from "./QuickDock.js";
 export { IconButton, type IconButtonProps, type IconButtonSize } from "./IconButton.js";
 export { SegmentBar, type SegmentBarProps, type SegmentOption } from "./SegmentBar.js";
 export {
